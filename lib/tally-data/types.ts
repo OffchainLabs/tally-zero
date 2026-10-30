@@ -223,7 +223,8 @@ export type IndexerRetryableLeg = {
   txHash: string | null;
   /** Null when the indexer has not resolved it */
   ticketId?: string | null;
-  status: IndexerRetryableStatus;
+  /** Older indexer deployments do not report it */
+  status?: IndexerRetryableStatus;
   /** The L1 execution transaction that created the ticket */
   creationTxHash?: string | null;
 };
