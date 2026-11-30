@@ -54,7 +54,7 @@ export function ExecuteTimelockButton({
   operation: input,
   onSuccess,
 }: ExecuteTimelockButtonProps) {
-  const { isConnected } = useAccount();
+  const { address, isConnected } = useAccount();
   const [customSalt, setCustomSalt] = useState("");
 
   // Keyed on content, so a caller rebuilding the object each render does not
@@ -64,8 +64,10 @@ export function ExecuteTimelockButton({
     () => JSON.parse(executionKey) as TimelockExecution,
     [executionKey]
   );
+  // An indexer operation names its chain. A discovered one comes from
+  // CallScheduled logs read off the L2 provider, so it is on Arbitrum.
   const chainId = execution.chainId ?? l2ChainId();
-  const { ensure } = useEnsureChain(chainId);
+  const { isWrongNetwork, isSwitching, ensure } = useEnsureChain(chainId);
   const client = usePublicClient({ chainId });
 
   const knownSalt = useMemo(() => findKnownSalt(execution), [execution]);
@@ -129,6 +131,7 @@ export function ExecuteTimelockButton({
     isError: isEstimateError,
     isLoading: isEstimating,
   } = useEstimateGas({
+    account: address,
     to: prepared?.to,
     data: prepared?.data,
     value: prepared?.value,
@@ -162,6 +165,8 @@ export function ExecuteTimelockButton({
     }
   }, [sendError]);
 
+  // The switch button replaces Execute while the wallet is elsewhere; `ensure`
+  // covers a wallet that moved since the last render.
   const handleExecute = async () => {
     if (!prepared || isEstimateError) return;
     try {
@@ -271,6 +276,19 @@ export function ExecuteTimelockButton({
     return (
       <Button size="sm" variant="outline" disabled>
         Executed ✓
+      </Button>
+    );
+  }
+
+  if (isWrongNetwork) {
+    return (
+      <Button
+        size="sm"
+        onClick={() => void ensure().catch(() => {})}
+        disabled={isSwitching}
+      >
+        {isSwitching && <ReloadIcon className="h-3 w-3 mr-1 animate-spin" />}
+        {chainId === l2ChainId() ? "Switch to Arbitrum" : "Switch to Ethereum"}
       </Button>
     );
   }

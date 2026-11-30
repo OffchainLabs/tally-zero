@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ParsedProposal } from "@/types/proposal";
 
@@ -18,6 +18,15 @@ vi.mock("wagmi", () => ({
   useAccount: () => ({ address: undefined, isConnected: false }),
   useReadContract: mocks.useReadContract,
 }));
+
+// The row is on the local testnode L1 (1337), which a build only accepts with
+// NEXT_PUBLIC_LOCAL_CHAINS=1.
+vi.hoisted(() => {
+  vi.stubEnv("NEXT_PUBLIC_LOCAL_CHAINS", "1");
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const L1_GOVERNOR = "0x00000000000000000000000000000000003c3c3c";
 
@@ -60,7 +69,7 @@ describe("MobileProposalCard", () => {
     );
 
     expect(html).toContain("Recover the DAO");
-    expect(html).toContain(">L1 Voting<");
+    expect(html).toContain(">L1<");
     expect(html).toContain(`govId=eip155:1337:${L1_GOVERNOR}`);
     // Executed on L1, retryable still pending on Arbitrum.
     expect(html).toContain("Executing");
