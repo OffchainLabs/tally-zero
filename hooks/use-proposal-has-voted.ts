@@ -7,21 +7,21 @@ import { useAccount, useReadContract } from "wagmi";
 export function useProposalHasVoted({
   proposalId,
   governorAddress,
-  enabled = true,
+  chainId,
 }: {
   proposalId: string;
   governorAddress: `0x${string}`;
-  /** Set false to skip the read, e.g. for a governor not on Arbitrum One */
-  enabled?: boolean;
+  /** The governor's chain; the read ignores the wallet's chain */
+  chainId: number;
 }) {
   const { address, isConnected } = useAccount();
   const accountAddress = address ?? zeroAddress;
   const canReadAccountData = isConnected && !!address;
 
   const { data, isLoading } = useReadContract({
-    ...readHasVoted(proposalId, accountAddress, governorAddress),
+    ...readHasVoted(proposalId, accountAddress, governorAddress, chainId),
     query: {
-      enabled: enabled && canReadAccountData,
+      enabled: canReadAccountData,
     },
   });
 

@@ -5,6 +5,27 @@ import { memo } from "react";
 import { getGovernorTypeFromName, type GovernorType } from "@/config/governors";
 import { cn } from "@/lib/utils";
 
+// Keyed by GovernorType so a new governor kind fails the build here instead of
+// falling through to another governor's label.
+const BADGE_VARIANTS: Record<GovernorType, { label: string; classes: string }> =
+  {
+    core: {
+      label: "Core",
+      classes:
+        "bg-arb-brand/15 text-arb-brand ring-arb-brand/30 hover:bg-arb-brand/25",
+    },
+    treasury: {
+      label: "Treasury",
+      classes:
+        "bg-arb-accent2/15 text-arb-accent2 ring-arb-accent2/30 hover:bg-arb-accent2/25",
+    },
+    l1: {
+      label: "L1",
+      classes:
+        "bg-arb-yellow/15 text-arb-yellow ring-arb-yellow/30 hover:bg-arb-yellow/25",
+    },
+  };
+
 interface GovernorBadgeProps {
   governorName: string;
   /** Size variant: "sm" for mobile cards, "default" for table cells */
@@ -12,31 +33,8 @@ interface GovernorBadgeProps {
   className?: string;
 }
 
-const GOVERNOR_BADGES: Record<GovernorType, { label: string; color: string }> =
-  {
-    // Core = brand blue
-    core: {
-      label: "Core",
-      color:
-        "bg-arb-brand/15 text-arb-brand ring-arb-brand/30 hover:bg-arb-brand/25",
-    },
-    // Treasury = accent teal-green
-    treasury: {
-      label: "Treasury",
-      color:
-        "bg-arb-accent2/15 text-arb-accent2 ring-arb-accent2/30 hover:bg-arb-accent2/25",
-    },
-    // L1 voting = violet, apart from both Arbitrum One governors
-    l1: {
-      label: "L1 Voting",
-      color:
-        "bg-violet-500/15 text-violet-600 ring-violet-500/30 hover:bg-violet-500/25 dark:text-violet-300",
-    },
-  };
-
 /**
- * Displays a styled badge indicating which governor a proposal is from: Core,
- * Treasury, or the L1 voting governor.
+ * Displays a styled badge indicating which governor a proposal is from (Core, Treasury or L1 voting)
  * Uses glassmorphism design with governor-specific accent colors
  */
 export const GovernorBadge = memo(function GovernorBadge({
@@ -44,7 +42,7 @@ export const GovernorBadge = memo(function GovernorBadge({
   size = "default",
   className,
 }: GovernorBadgeProps) {
-  const badge = GOVERNOR_BADGES[getGovernorTypeFromName(governorName)];
+  const variant = BADGE_VARIANTS[getGovernorTypeFromName(governorName)];
 
   const sizeClasses =
     size === "sm"
@@ -58,11 +56,12 @@ export const GovernorBadge = memo(function GovernorBadge({
         "inline-flex items-center rounded-md font-semibold uppercase",
         "backdrop-blur-md ring-1 ring-inset transition-all duration-200",
         sizeClasses,
-        badge.color,
+        // Governor-specific colors: Core = brand blue, Treasury = accent teal-green, L1 = yellow
+        variant.classes,
         className
       )}
     >
-      {badge.label}
+      {variant.label}
     </span>
   );
 });

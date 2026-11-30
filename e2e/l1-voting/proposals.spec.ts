@@ -82,7 +82,7 @@ test("list: L1 voting proposals appear with their governor", async ({
 }) => {
   test.setTimeout(10 * 60_000);
   const list = await recordedPage(browser, null, "/proposals");
-  await expect(list.getByText("L1 Voting").first()).toBeVisible({
+  await expect(list.getByText("L1", { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   });
   await expect(list.getByText("active list case").first()).toBeVisible({

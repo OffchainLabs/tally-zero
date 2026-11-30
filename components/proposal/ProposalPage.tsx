@@ -18,6 +18,7 @@ import { isL1VotingChainId } from "@/config/chains";
 import { proposalSchema } from "@/config/schema";
 import { useProposalById } from "@/hooks/use-proposal-by-id";
 import { useProposalLifecycleStatus } from "@/hooks/use-proposal-lifecycle-status";
+import { isL1VotingProposal } from "@/lib/l1-voting";
 import {
   buildGovernorId,
   buildProposalPath,
@@ -90,8 +91,7 @@ function ProposalPageBody({
   requestedGovId: string | null;
   requestedTab: ProposalTab;
 }) {
-  const searchParams = useSearchParams();
-  const governorRef = parseGovernorRef(searchParams.get("govId"));
+  const governorRef = parseGovernorRef(requestedGovId);
 
   // A governor id on an L1 chain is the L1 voting governor, which the Arbitrum
   // One reads below know nothing about.
@@ -111,6 +111,8 @@ function ProposalPageBody({
     <ArbitrumProposalPage
       proposalId={proposalId}
       initialProposal={initialProposal}
+      requestedGovId={requestedGovId}
+      requestedTab={requestedTab}
     />
   );
 }
@@ -134,9 +136,13 @@ function ProposalPageFrame({ children }: { children: React.ReactNode }) {
 function ArbitrumProposalPage({
   proposalId,
   initialProposal,
+  requestedGovId,
+  requestedTab,
 }: {
   proposalId: string;
   initialProposal: ParsedProposal | null;
+  requestedGovId: string | null;
+  requestedTab: ProposalTab;
 }) {
   const router = useRouter();
   const governorAddress = useMemo(
@@ -187,10 +193,14 @@ function ArbitrumProposalPage({
     const liveTabRaw = liveParams.get("tab");
     const liveActiveTab = normalizeProposalTab(liveTabRaw) ?? "description";
 
-    const canonicalGovId = buildGovernorId(proposal.contractAddress);
+    const canonicalGovId = buildGovernorId(
+      proposal.contractAddress,
+      proposal.networkId
+    );
     const canonicalUrl = buildProposalPath({
       proposalId: proposal.id,
       governorAddress: proposal.contractAddress,
+      chainId: proposal.networkId,
       tab: liveActiveTab,
     });
     const isTabCanonical =
@@ -214,6 +224,7 @@ function ArbitrumProposalPage({
       const nextUrl = buildProposalPath({
         proposalId: proposal.id,
         governorAddress: proposal.contractAddress,
+        chainId: proposal.networkId,
         tab,
       });
 
@@ -349,6 +360,7 @@ function ProposalPageContent({
           <ProposalVoteSummaryCard
             proposalId={proposal.id}
             governorAddress={proposal.contractAddress}
+            isL1Voting={isL1VotingProposal(proposal)}
             votes={proposal.votes}
             startBlock={proposal.startBlock}
             endBlock={proposal.endBlock}
