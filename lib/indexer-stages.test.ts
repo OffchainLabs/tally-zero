@@ -58,7 +58,7 @@ describe("indexer stages source", () => {
 
   it("always uses the indexer for L1 voting proposals", () => {
     expect(usesIndexerStages({ governorType: "L1_VOTING" })).toBe(true);
-    expect(usesIndexerStages({ networkId: "1337" })).toBe(true);
+    expect(usesIndexerStages({ networkId: "1" })).toBe(true);
   });
 
   it("uses the indexer for every proposal under the flag", () => {

@@ -1,7 +1,7 @@
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
-import { L1_VOTING_CHAIN_IDS } from "@/config/chains";
-import { getL1VotingGovernor } from "@/config/governors";
+import { l1VotingChainIds } from "@/config/chains";
 import { isValidAddress } from "@/lib/address-utils";
+import { governorChainId } from "@/lib/l1-voting";
 
 export const PROPOSAL_TABS = [
   "description",
@@ -11,12 +11,6 @@ export const PROPOSAL_TABS = [
 ] as const;
 
 export type ProposalTab = (typeof PROPOSAL_TABS)[number];
-
-/** Chains a governor id may name: Arbitrum One, and the L1 voting chains */
-const GOVERNOR_ID_CHAIN_IDS: readonly number[] = [
-  ARBITRUM_CHAIN_ID,
-  ...L1_VOTING_CHAIN_IDS,
-];
 
 const GOVERNOR_ID_PATTERN = /^eip155:(\d+):(.+)$/;
 
@@ -40,18 +34,14 @@ export function normalizeProposalTab(
 }
 
 /**
- * CAIP-style governor id. The chain defaults to Arbitrum One, or to the chain an
- * L1 voting governor was registered with from the indexer.
+ * CAIP-style governor id. Pass the proposal's own chain (`networkId`) whenever
+ * there is one; `governorChainId` says what happens without it.
  */
 export function buildGovernorId(
   governorAddress: string,
   chainId?: number | string
 ): string {
-  const chain =
-    chainId ??
-    getL1VotingGovernor(governorAddress)?.chainId ??
-    ARBITRUM_CHAIN_ID;
-  return `eip155:${chain}:${governorAddress}`;
+  return `eip155:${governorChainId(chainId, governorAddress)}:${governorAddress}`;
 }
 
 /** Governor address and chain from a governor id, or null when invalid */
@@ -63,7 +53,10 @@ export function parseGovernorRef(
 
   const chainId = Number(match[1]);
   const governorAddress = match[2];
-  if (!GOVERNOR_ID_CHAIN_IDS.includes(chainId)) return null;
+  // Chains a governor id may name: Arbitrum One, and the L1 voting chains
+  if (chainId !== ARBITRUM_CHAIN_ID && !l1VotingChainIds().includes(chainId)) {
+    return null;
+  }
   if (!isValidAddress(governorAddress)) return null;
 
   return { governorAddress, chainId };
