@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { registerL1VotingGovernor } from "@/config/governors";
 
@@ -9,6 +9,15 @@ import {
   parseGovernorId,
   parseGovernorRef,
 } from "./proposal-url";
+
+// These cases include the local testnode L1 (1337), which a build only
+// accepts with NEXT_PUBLIC_LOCAL_CHAINS=1.
+vi.hoisted(() => {
+  vi.stubEnv("NEXT_PUBLIC_LOCAL_CHAINS", "1");
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("proposal-url", () => {
   const governorAddress = "0xf07DeD9dC292157749B6Fd268E37DF6EA38395B9";
@@ -90,6 +99,26 @@ describe("proposal-url", () => {
     const l1Governor = "0x00000000000000000000000000000000000e11e1";
     const proposalId = "42";
 
+    describe("with the local chains off", () => {
+      afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.stubEnv("NEXT_PUBLIC_LOCAL_CHAINS", "1");
+        vi.resetModules();
+      });
+
+      it("rejects an eip155:1337 governor id", async () => {
+        vi.stubEnv("NEXT_PUBLIC_LOCAL_CHAINS", "0");
+        vi.resetModules();
+        const url = await import("./proposal-url");
+
+        expect(url.parseGovernorRef(`eip155:1337:${l1Governor}`)).toBeNull();
+        expect(url.parseGovernorRef(`eip155:1:${l1Governor}`)).toEqual({
+          governorAddress: l1Governor,
+          chainId: 1,
+        });
+      });
+    });
+
     it("parses eip155:1 and eip155:1337 governor ids", () => {
       expect(parseGovernorRef(`eip155:1:${l1Governor}`)).toEqual({
         governorAddress: l1Governor,
@@ -149,6 +178,51 @@ describe("proposal-url", () => {
       expect(buildGovernorId(registered)).toBe(`eip155:42161:${registered}`);
       registerL1VotingGovernor(registered, 1);
       expect(buildGovernorId(registered)).toBe(`eip155:1:${registered}`);
+    });
+
+    it("builds an unregistered governor's id on the chain it is given", () => {
+      expect(buildGovernorId(l1Governor, 1)).toBe(`eip155:1:${l1Governor}`);
+      expect(buildGovernorId(l1Governor, "1")).toBe(`eip155:1:${l1Governor}`);
+    });
+
+    it("prefers the given chain over the registered one", () => {
+      const registered = "0x00000000000000000000000000000000000f22f2";
+      registerL1VotingGovernor(registered, 1);
+      expect(buildGovernorId(registered, 1337)).toBe(
+        `eip155:1337:${registered}`
+      );
+      expect(buildGovernorId(registered, "42161")).toBe(
+        `eip155:42161:${registered}`
+      );
+    });
+
+    it("treats an empty or non-numeric chain as not given", () => {
+      expect(buildGovernorId(governorAddress, "")).toBe(governorId);
+      expect(buildGovernorId(governorAddress, "mainnet")).toBe(governorId);
+      expect(buildGovernorId(governorAddress, NaN)).toBe(governorId);
+    });
+
+    it("round-trips a governor id through the parser", () => {
+      expect(parseGovernorRef(buildGovernorId(l1Governor, 1))).toEqual({
+        governorAddress: l1Governor,
+        chainId: 1,
+      });
+      expect(parseGovernorRef(buildGovernorId(governorAddress))).toEqual({
+        governorAddress,
+        chainId: 42161,
+      });
+
+      const path = buildProposalPath({
+        proposalId,
+        governorAddress: l1Governor,
+        chainId: "1337",
+        tab: "stages",
+      });
+      const govId = new URLSearchParams(path.split("?")[1]).get("govId");
+      expect(parseGovernorRef(govId)).toEqual({
+        governorAddress: l1Governor,
+        chainId: 1337,
+      });
     });
   });
 });

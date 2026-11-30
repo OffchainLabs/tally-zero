@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { UseL1ProposalResult } from "@/hooks/use-l1-proposal";
 
@@ -9,6 +9,15 @@ import { ProposalPage } from "./ProposalPage";
 const L1_GOVERNOR = "0x00000000000000000000000000000000000E11e1";
 const VOTER = "0x1111111111111111111111111111111111111111";
 const DELEGATE = "0x2222222222222222222222222222222222222222";
+
+// The governor ids here are on the local testnode L1 (1337), which a build
+// only accepts with NEXT_PUBLIC_LOCAL_CHAINS=1.
+vi.hoisted(() => {
+  vi.stubEnv("NEXT_PUBLIC_LOCAL_CHAINS", "1");
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const mocks = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
@@ -110,7 +119,7 @@ describe("ProposalPage for an L1 voting proposal", () => {
   it("shows the governor, state, title and description", () => {
     const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
 
-    expect(html).toContain("L1 Voting");
+    expect(html).toContain(">L1<");
     expect(html).toMatch(
       /data-testid="l1-proposal-state"[^>]*data-state="ACTIVE"|data-state="ACTIVE"[^>]*data-testid="l1-proposal-state"/
     );
