@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { isElectionProposal } from "@gzeoneth/gov-tracker";
 
 import { Button } from "@/components/ui/Button";
-import { isTreasuryGovernor } from "@/config/governors";
+import { getGovernorType } from "@/config/governors";
 import { useL1BlockTimestamps } from "@/hooks/use-l1-block-timestamps";
 import {
   getAllStageTypes,
@@ -32,6 +32,8 @@ interface ProposalStagesProps {
   proposalId: string;
   creationTxHash: string;
   governorAddress: string;
+  /** From `isL1VotingProposal`; left out, the address is looked up instead */
+  isL1Voting?: boolean;
   l1RpcUrl?: string;
   currentL1Block?: number;
   /** Vote start block from the ProposalCreated event (proposalSnapshot) */
@@ -44,6 +46,7 @@ export default function ProposalStages({
   proposalId,
   creationTxHash,
   governorAddress,
+  isL1Voting,
   l1RpcUrl,
   currentL1Block,
   startBlock,
@@ -64,13 +67,18 @@ export default function ProposalStages({
     proposalId,
     creationTxHash,
     governorAddress,
+    isL1Voting,
     enabled: true,
     l1RpcUrl,
     currentL1Block,
   });
 
-  const isTreasuryProposal = isTreasuryGovernor(governorAddress);
-  const governorType = isTreasuryProposal ? "treasury" : "core";
+  // Unknown addresses keep the Core timings, as before. An L1 voting proposal
+  // never gets here (it has no gov-tracker stages), but keeps its own type
+  // rather than borrowing Core's if it does.
+  const governorType = isL1Voting
+    ? "l1"
+    : (getGovernorType(governorAddress) ?? "core");
 
   const allStageTypes = getAllStageTypes();
   const stageMap = useMemo(
@@ -111,7 +119,7 @@ export default function ProposalStages({
         if (isDefeated) {
           return currentIdx <= votingIdx;
         }
-        if (isTreasuryProposal) {
+        if (governorType === "treasury") {
           return currentIdx <= l2ExecutedIdx;
         }
         return true;
@@ -125,7 +133,7 @@ export default function ProposalStages({
           getStageEstimatedDays(meta.type, meta.estimatedDays, governorType) ??
           meta.estimatedDays,
       }));
-  }, [allStageTypes, isDefeated, isTreasuryProposal, isElection, governorType]);
+  }, [allStageTypes, isDefeated, isElection, governorType]);
 
   // Real timestamps for already-mined voting boundary blocks, so past
   // voting dates are exact instead of extrapolated at 12s per block.

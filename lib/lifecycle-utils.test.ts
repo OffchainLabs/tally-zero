@@ -1,14 +1,21 @@
 import { areAllStagesComplete, getLifecyclePhase } from "@gzeoneth/gov-tracker";
 import { describe, expect, it } from "vitest";
 
-import { GOVERNORS } from "@/config/governors";
+import {
+  GOVERNORS,
+  isL1VotingGovernor,
+  registerL1VotingGovernor,
+} from "@/config/governors";
+import { L1_EXECUTION_PHASES } from "@/lib/l1-voting";
 import type { ProposalStage, StageType } from "@/types/proposal-stage";
 
 import {
   formatCurrentState,
   formatStageName,
   getEffectiveDisplayState,
+  getL1DisplayState,
   getStateStyle,
+  getTotalStages,
   isProposalFullyExecuted,
 } from "./lifecycle-utils";
 
@@ -311,6 +318,134 @@ describe("lifecycle-utils", () => {
       expect(getEffectiveDisplayState(null, [], CORE_GOVERNOR).display).toBe(
         "Unknown"
       );
+    });
+  });
+});
+
+describe("L1 voting proposals", () => {
+  const L1_GOVERNOR = "0x00000000000000000000000000000000000c11c1";
+  registerL1VotingGovernor(L1_GOVERNOR, 1);
+
+  // Never registered: what the caller says about the proposal has to be enough
+  const UNREGISTERED_L1_GOVERNOR = "0x00000000000000000000000000000000000c22c2";
+
+  it("counts the execution phases as stages, not Core's or Treasury's", () => {
+    expect(getTotalStages(L1_GOVERNOR)).toBe(L1_EXECUTION_PHASES.length);
+    expect(getTotalStages(CORE_GOVERNOR)).toBe(7);
+    expect(getTotalStages(TREASURY_GOVERNOR)).toBe(4);
+  });
+
+  it("never reads Executed as a Core round trip", () => {
+    const result = getEffectiveDisplayState("Executed", [], L1_GOVERNOR, true);
+    expect(result.state).toBe("Executed");
+    expect(result.isInProgress).toBe(false);
+    expect(result.totalStages).toBe(L1_EXECUTION_PHASES.length);
+  });
+
+  it("takes the caller's word for it over the registry", () => {
+    expect(isL1VotingGovernor(UNREGISTERED_L1_GOVERNOR)).toBe(false);
+    expect(getTotalStages(UNREGISTERED_L1_GOVERNOR, true)).toBe(
+      L1_EXECUTION_PHASES.length
+    );
+    expect(
+      getEffectiveDisplayState(
+        "Executed",
+        [],
+        UNREGISTERED_L1_GOVERNOR,
+        true,
+        true
+      ).totalStages
+    ).toBe(L1_EXECUTION_PHASES.length);
+
+    // The address alone would say Core: 7 stages, and Executing while tracked
+    expect(getTotalStages(CORE_GOVERNOR, true)).toBe(
+      L1_EXECUTION_PHASES.length
+    );
+    const status = getEffectiveDisplayState(
+      "Executed",
+      [],
+      CORE_GOVERNOR,
+      true,
+      true
+    );
+    expect(status).toMatchObject({
+      state: "Executed",
+      isInProgress: false,
+      totalStages: L1_EXECUTION_PHASES.length,
+    });
+
+    // And a registered address is not L1 when the caller says otherwise
+    expect(getTotalStages(L1_GOVERNOR, false)).toBe(4);
+  });
+
+  describe("getL1DisplayState", () => {
+    it("passes pre-execution states through", () => {
+      expect(getL1DisplayState("active", null).state).toBe("Active");
+      expect(getL1DisplayState("Succeeded", null).display).toBe("Passed");
+      expect(getL1DisplayState("Queued", "L1_TIMELOCK_PENDING")).toMatchObject({
+        state: "Queued",
+        isInProgress: false,
+        phaseLabel: "Queued in the L1 timelock",
+      });
+    });
+
+    it("reads Executed as Executing until the retryable is done", () => {
+      expect(
+        getL1DisplayState("Executed", "L2_RETRYABLE_PENDING")
+      ).toMatchObject({
+        display: "Executing",
+        state: "Executing",
+        isInProgress: true,
+        phaseLabel: "Retryable ticket pending on Arbitrum",
+      });
+      expect(getL1DisplayState("Executed", "FULLY_EXECUTED")).toMatchObject({
+        state: "Executed",
+        isInProgress: false,
+        phaseLabel: "Fully executed",
+      });
+    });
+
+    it("keeps the governor's answer when execution was cancelled", () => {
+      expect(
+        getL1DisplayState("Executed", "L2_RETRYABLE_PENDING", true).state
+      ).toBe("Executed");
+    });
+
+    it("keeps Executed when the indexer has no phase", () => {
+      expect(getL1DisplayState("Executed", null).state).toBe("Executed");
+    });
+
+    it("keeps the phase label on a cancelled execution", () => {
+      expect(
+        getL1DisplayState("Executed", "L2_RETRYABLE_PENDING", true)
+      ).toEqual({
+        display: "Executed",
+        state: "Executed",
+        isInProgress: false,
+        phaseLabel: "Retryable ticket pending on Arbitrum",
+      });
+    });
+
+    it("treats a phase it does not know as no phase", () => {
+      expect(getL1DisplayState("Executed", "L2_TIMELOCK_PENDING")).toEqual({
+        display: "Executed",
+        state: "Executed",
+        isInProgress: false,
+        phaseLabel: null,
+      });
+    });
+
+    it("reads FULLY_EXECUTED as Executed, cancelled or not", () => {
+      for (const cancelled of [false, true]) {
+        expect(
+          getL1DisplayState("Executed", "FULLY_EXECUTED", cancelled)
+        ).toEqual({
+          display: "Executed",
+          state: "Executed",
+          isInProgress: false,
+          phaseLabel: "Fully executed",
+        });
+      }
     });
   });
 });
