@@ -23,9 +23,13 @@ import {
 import { Button } from "@/components/ui/Button";
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
-import { useEnsureChain } from "@/hooks/use-ensure-chain";
+import {
+  type EnsureChainResult,
+  useEnsureChain,
+} from "@/hooks/use-ensure-chain";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-deployment";
 import { useSiwe } from "@/hooks/use-siwe";
+import { addressesEqual } from "@/lib/address-utils";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { l1VotingApi } from "@/lib/l1-voting/api";
 import {
@@ -59,6 +63,19 @@ function Row({
   );
 }
 
+/** A failed network switch, which `useEnsureChain` has already toasted */
+class ChainSwitchError extends Error {}
+
+function reportedSwitch(chain: EnsureChainResult): EnsureChainResult {
+  return {
+    ...chain,
+    ensure: () =>
+      chain.ensure().catch((error: unknown) => {
+        throw new ChainSwitchError(getErrorMessage(error, "switch network"));
+      }),
+  };
+}
+
 /**
  * Register for L1 voting. A delegate names, on Arbitrum One, the Ethereum address that votes for
  * it (required for a contract delegate such as a Safe; an EOA delegate can sign at vote time
@@ -74,8 +91,8 @@ export function L1Registration() {
   const l1 = l1VotingChainId();
   const l2Client = usePublicClient({ chainId: l2 });
   const l1Client = usePublicClient({ chainId: l1 });
-  const ensureL2 = useEnsureChain(l2);
-  const ensureL1 = useEnsureChain(l1);
+  const ensureL2 = reportedSwitch(useEnsureChain(l2));
+  const ensureL1 = reportedSwitch(useEnsureChain(l1));
   const { writeContractAsync } = useWriteContract();
   const { signTypedDataAsync } = useSignTypedData();
   const serviceUrl = safeTxServiceUrl(l2);
@@ -99,7 +116,11 @@ export function L1Registration() {
   const l1Voter = isAddress(l1VoterInput) ? getAddress(l1VoterInput) : null;
 
   const { deployment, isPending: deploymentPending } = useL1VotingDeployment();
-  const { data: status, refetch: refetchStatus } = useQuery({
+  const {
+    data: status,
+    isError: statusFailed,
+    refetch: refetchStatus,
+  } = useQuery({
     queryKey: ["l1-voting", "registration", delegate],
     queryFn: () => l1VotingApi.registration(delegate!),
     enabled: !!delegate,
@@ -142,7 +163,7 @@ export function L1Registration() {
     try {
       await run();
     } catch (error) {
-      if (!isUserRejectedError(error))
+      if (!(error instanceof ChainSwitchError) && !isUserRejectedError(error))
         toast.error(getErrorMessage(error, label), { id: "l1-registration" });
     } finally {
       setBusy(null);
@@ -300,12 +321,21 @@ export function L1Registration() {
   const owner =
     safeTx && address && safeTx.owners.some((o) => isAddressEqual(o, address));
   const offchainSigners = offchainSignatures.map((s) => s.owner);
+  const approvals = safeTx
+    ? approvalsIfExecutedBy(safeTx, undefined, offchainSigners)
+    : 0;
   const reachable = safeTx
     ? approvalsIfExecutedBy(safeTx, address, offchainSigners)
     : 0;
   const proposedToService = !!serviceConfirmations;
   const signedOnService =
     !!address && offchainSigners.some((o) => isAddressEqual(o, address));
+  // Once the delegate has named its voting address on Arbitrum One, only that address can accept.
+  const namedVoter =
+    status?.l2Claim && !status.l2Claim.revoked
+      ? status.l2Claim.l1Address
+      : null;
+  const otherVoterNamed = !!namedVoter && !addressesEqual(namedVoter, address);
   const acceptedOnL1 =
     !!myL1Claim &&
     !!delegate &&
@@ -346,9 +376,11 @@ export function L1Registration() {
             {status.l2Claim && !status.l2Claim.revoked && (
               <Row label="Visible on Ethereum">
                 <span data-testid="l1-reg-provable">
-                  {status.l2ClaimProvable
-                    ? "yes"
-                    : "not yet — waits for Arbitrum to confirm the block it is in (about a week on mainnet)"}
+                  {status.l2ClaimProvable === null
+                    ? "unknown"
+                    : status.l2ClaimProvable
+                      ? "yes"
+                      : "not yet — waits for Arbitrum to confirm the block it is in (about a week on mainnet)"}
                 </span>
               </Row>
             )}
@@ -360,6 +392,16 @@ export function L1Registration() {
               </span>
             </Row>
           </div>
+        )}
+        {statusFailed && (
+          <p
+            className="text-sm text-destructive"
+            data-testid="l1-reg-status-error"
+          >
+            {status
+              ? "Could not refresh the registration status, so it may be out of date."
+              : "Could not load the registration status."}
+          </p>
         )}
       </section>
 
@@ -398,7 +440,7 @@ export function L1Registration() {
               </Row>
               <Row label="Approvals">
                 <span data-testid="safe-approvals">
-                  {safeTx.approvedBy.length} of {safeTx.threshold}
+                  {approvals} of {safeTx.threshold}
                   {owner
                     ? ` (${reachable} counting yours when you execute)`
                     : ""}
@@ -418,6 +460,7 @@ export function L1Registration() {
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
+                  disabled={!!busy}
                   onClick={() =>
                     act("refresh", async () => {
                       await refreshSafeTx();
@@ -493,21 +536,32 @@ export function L1Registration() {
       <section className="space-y-3">
         <h3 className="font-semibold">2. On Ethereum: accept the delegate</h3>
         <p className="text-sm text-muted-foreground">
-          From the voting address{address ? ` (${address})` : ""}: name the
-          delegate whose power it casts. Once per address.
+          {otherVoterNamed
+            ? "From the connected address"
+            : "From the voting address"}
+          {address ? ` (${address})` : ""}: name the delegate whose power it
+          casts. Once per address.
         </p>
         {acceptedOnL1 ? (
           <p className="text-sm text-green-700" data-testid="l1-reg-l1-done">
             This address accepts {delegate} on Ethereum.
           </p>
         ) : (
-          <Button
-            data-testid="l1-reg-l1-submit"
-            disabled={!delegate || !deployment || !!busy}
-            onClick={claimOnL1}
-          >
-            Accept on Ethereum
-          </Button>
+          <>
+            <Button
+              data-testid="l1-reg-l1-submit"
+              disabled={!delegate || !deployment || !!busy || otherVoterNamed}
+              onClick={claimOnL1}
+            >
+              Accept on Ethereum
+            </Button>
+            {otherVoterNamed && (
+              <p className="text-xs text-muted-foreground">
+                Connect {namedVoter}, the voting address this delegate named on
+                Arbitrum One, to accept.
+              </p>
+            )}
+          </>
         )}
       </section>
     </div>
