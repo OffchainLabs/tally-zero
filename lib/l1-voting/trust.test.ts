@@ -1,8 +1,11 @@
-import type {
-  PinnedDeployment,
-  VotePlan,
+import {
+  claimTypedData,
+  l1ArbitrumGovernorAbi,
+  multicall3Abi,
+  type PinnedDeployment,
+  type VotePlan,
 } from "@offchainlabs/l1-voting-proving";
-import { encodeFunctionData, erc20Abi, getAddress } from "viem";
+import { encodeFunctionData, erc20Abi, getAddress, type Hex } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { checkPlan, loadDeployment, UnsafePlanError } from "./trust";
@@ -83,6 +86,81 @@ describe("checkPlan", () => {
     expect(() =>
       checkPlan({ ...plan([]), vote: { to: addr(0xbad), chainId: 1 } }, ctx)
     ).toThrow(UnsafePlanError);
+  });
+
+  const lock = (
+    opts: { allowFailure?: boolean; waitForBlock?: string } = {}
+  ): VotePlan["steps"][number] => ({
+    kind: "bundle",
+    label: "Lock the snapshot",
+    signer: "any",
+    chainId: 1,
+    to: deployment.multicall3,
+    waitForBlock: opts.waitForBlock,
+    data: encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: "aggregate3",
+      args: [
+        [
+          {
+            target: deployment.governor,
+            allowFailure: opts.allowFailure ?? false,
+            callData: encodeFunctionData({
+              abi: l1ArbitrumGovernorAbi,
+              functionName: "lockProposalSnapshot",
+              args: [BigInt(7), BigInt(1)],
+            }),
+          },
+        ],
+      ],
+    }),
+  });
+
+  it("passes a bundle whose calls must all succeed, sent right after the checkpoint", () => {
+    expect(() =>
+      checkPlan(plan([lock({ waitForBlock: "2" })]), ctx)
+    ).not.toThrow();
+  });
+
+  it("throws when a bundle call may fail without reverting the bundle", () => {
+    expect(() => checkPlan(plan([lock({ allowFailure: true })]), ctx)).toThrow(
+      /may fail/
+    );
+  });
+
+  it("throws when a step waits for a block past the checkpoint", () => {
+    expect(() =>
+      checkPlan(plan([lock({ waitForBlock: "99999999999999" })]), ctx)
+    ).toThrow(UnsafePlanError);
+  });
+
+  it("throws when a signature step comes with no assertion to sign for", () => {
+    const signature: VotePlan["steps"][number] = {
+      kind: "signature",
+      label: "Sign",
+      signer: "l2Delegate",
+      chainId: 1,
+      typedData: claimTypedData(
+        1,
+        deployment.stateMirror,
+        `0x${"ab".repeat(32)}` as Hex,
+        delegate
+      ),
+    };
+    expect(() => checkPlan(plan([signature]), ctx)).toThrow(UnsafePlanError);
+  });
+
+  it.each([
+    ["no blockers list", { blockers: undefined }],
+    ["a power that is not a whole number", { provenVotingPower: "1e21" }],
+    [
+      "a wait that is not a block number",
+      { steps: [{ waitForBlock: "soon" }] },
+    ],
+    ["no head", { head: undefined }],
+  ])("refuses a plan with %s as malformed", (_, change) => {
+    const malformed = { ...plan([]), ...change } as unknown as VotePlan;
+    expect(() => checkPlan(malformed, ctx)).toThrow(/malformed/);
   });
 });
 
