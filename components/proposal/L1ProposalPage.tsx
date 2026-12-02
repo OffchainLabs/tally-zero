@@ -186,13 +186,25 @@ export function L1ProposalPage({
   );
 }
 
-function BlockNumber({ block, chainId }: { block: number; chainId: number }) {
+function BlockNumber({
+  block,
+  chainId,
+  currentBlock,
+}: {
+  block: number;
+  chainId: number;
+  currentBlock: number | null;
+}) {
   const explorerChain = explorerChainForChainId(chainId);
   const text = block.toLocaleString();
   if (!explorerChain) return <span className="font-mono">{text}</span>;
+  // A block past the head has no page yet; the explorer counts down to it
+  const isMined = currentBlock === null || block <= currentBlock;
   return (
     <a
-      href={getBlockExplorerUrl(block, explorerChain)}
+      href={getBlockExplorerUrl(block, explorerChain, {
+        countdown: !isMined,
+      })}
       target="_blank"
       rel="noopener noreferrer"
       className="font-mono underline decoration-dotted underline-offset-2 hover:text-primary"
@@ -226,7 +238,11 @@ function L1VotingStatus({
         {snapshotLocked ? (
           <p className="font-medium">
             Snapshot locked at L1 block{" "}
-            <BlockNumber block={snapshotBlock} chainId={chainId} />
+            <BlockNumber
+              block={snapshotBlock}
+              chainId={chainId}
+              currentBlock={currentBlock}
+            />
           </p>
         ) : (
           <p className="font-medium">Snapshot not locked yet</p>
@@ -243,7 +259,11 @@ function L1VotingStatus({
           <>
             <p className="font-medium">
               Voting {deadline.hasEnded ? "ended" : "ends"} at L1 block{" "}
-              <BlockNumber block={deadline.deadlineBlock} chainId={chainId} />
+              <BlockNumber
+                block={deadline.deadlineBlock}
+                chainId={chainId}
+                currentBlock={currentBlock}
+              />
             </p>
             <p className="text-xs text-muted-foreground mt-1">
               {deadline.hasEnded

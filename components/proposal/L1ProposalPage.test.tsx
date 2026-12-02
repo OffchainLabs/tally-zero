@@ -150,10 +150,12 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(html).toContain("100 blocks to go");
   });
 
-  it("links mainnet blocks to Etherscan", () => {
+  it("links mainnet blocks to Etherscan, and a future block to its countdown", () => {
     const html = renderPage(`eip155:1:${L1_GOVERNOR}`);
     expect(html).toContain("https://etherscan.io/block/150");
-    expect(html).toContain("https://etherscan.io/block/400");
+    // The deadline (400) is past the head (300), so it is not mined yet
+    expect(html).toContain("https://etherscan.io/block/countdown/400");
+    expect(html).not.toContain("https://etherscan.io/block/400");
   });
 
   it("shows tallies and where voting will go", () => {
