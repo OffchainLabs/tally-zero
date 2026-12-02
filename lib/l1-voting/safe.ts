@@ -64,8 +64,9 @@ export class SafeTxHashError extends Error {
 
 /**
  * The Safe's state for `call` at its current nonce. The hash owners approve is the Safe's own
- * `getTransactionHash` answer, and it must equal the EIP-712 hash built here for `chainId`, so a
- * wrong answer from the RPC never reaches a wallet.
+ * `getTransactionHash` answer, and it must equal the EIP-712 hash built here for `chainId`, so an
+ * RPC cannot pass off the hash of another call, Safe or chain. The nonce is not covered: it comes
+ * from the same RPC, and a wrong one gives a matching hash for this call at that nonce.
  */
 export async function readSafeTx(
   client: PublicClient,
