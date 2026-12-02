@@ -52,20 +52,25 @@ export function L1ProposalPage({
   governorAddress: string;
   chainId: number;
 }) {
-  // Address-only lookups downstream (badges, governor type) need to know it.
-  registerL1VotingGovernor(governorAddress, chainId);
-
   const { entry, voteSummary, onChain, currentBlock, isLoading, error } =
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
 
   if (isLoading) return <ProposalPageSkeleton />;
-  if (error) {
+  // A failed refresh keeps the last entry on screen; it is replaced on the
+  // next poll that succeeds.
+  if (error && !entry) {
     return (
       <ProposalPageError title="Failed to load proposal" message={error} />
     );
   }
-  if (!entry) {
+  // The URL names the governor; only the indexer's row says it is an L1
+  // voting governor on that chain.
+  if (
+    !entry ||
+    entry.governorType !== "L1_VOTING" ||
+    entry.chainId !== chainId
+  ) {
     return (
       <ProposalPageError
         title="Proposal not found"
@@ -73,6 +78,8 @@ export function L1ProposalPage({
       />
     );
   }
+  // Address-only lookups downstream (governor type, chain) need to know it.
+  registerL1VotingGovernor(governorAddress, chainId);
 
   const state = resolveL1ProposalState(onChain.state, entry.state);
   const display = getL1DisplayState(

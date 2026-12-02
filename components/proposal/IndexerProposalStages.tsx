@@ -45,7 +45,8 @@ export default function IndexerProposalStages({
     isL1 ? {} : { proposalId, governorAddress, startBlock, endBlock }
   );
 
-  if (error) {
+  // A failed refresh keeps the held stages on screen, with a note in the header
+  if (error && !data) {
     return (
       <div className="p-4 text-center glass-subtle backdrop-blur rounded-xl">
         <p className="text-sm text-red-500 mb-3">{error}</p>
@@ -87,6 +88,14 @@ export default function IndexerProposalStages({
               ? "Security Council election stages from the governance indexer"
               : "Stages from the governance indexer"}
         </p>
+        {error && (
+          <p
+            className="text-xs text-red-500 mt-1"
+            data-testid="indexer-stages-refresh-error"
+          >
+            Could not refresh: {error}
+          </p>
+        )}
       </div>
 
       <div className="relative">

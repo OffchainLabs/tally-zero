@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { GOVERNORS, getGovernorType } from "@/config/governors";
 import type { UseL1ProposalResult } from "@/hooks/use-l1-proposal";
 
 import { L1ProposalVoters } from "./L1ProposalVoters";
@@ -151,6 +152,9 @@ describe("ProposalPage for an L1 voting proposal", () => {
   });
 
   it("links mainnet blocks to Etherscan, and a future block to its countdown", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: { ...l1Proposal().entry!, chainId: 1 } })
+    );
     const html = renderPage(`eip155:1:${L1_GOVERNOR}`);
     expect(html).toContain("https://etherscan.io/block/150");
     // The deadline (400) is past the head (300), so it is not mined yet
@@ -170,6 +174,122 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(renderPage(`eip155:1:${L1_GOVERNOR}`)).toContain(
       "Proposal not found"
     );
+  });
+
+  it("keeps a loaded proposal on screen when a refresh fails", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ error: "Governance indexer request failed: 502" })
+    );
+
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+
+    expect(html).toContain('data-testid="l1-proposal-page"');
+    expect(html).toContain("Recover the bridge");
+    expect(html).toContain("2 voters");
+    expect(html).not.toContain("Failed to load proposal");
+  });
+
+  it("shows the load error when there is no entry to show", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        entry: null,
+        error: "Governance indexer request failed: 502",
+      })
+    );
+
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+
+    expect(html).toContain("Failed to load proposal");
+    expect(html).toContain("Governance indexer request failed: 502");
+  });
+
+  it("sends an Arbitrum governor named on an L1 chain to the Arbitrum page", () => {
+    const treasury = GOVERNORS.treasury.address;
+    mocks.useProposalById.mockReturnValue({
+      proposal: null,
+      isLoading: true,
+      error: null,
+      refetch: vi.fn(),
+    });
+
+    const html = renderPage(`eip155:1:${treasury}`);
+
+    expect(html).not.toContain('data-testid="l1-proposal-page"');
+    expect(mocks.useL1Proposal).not.toHaveBeenCalled();
+    expect(mocks.useProposalById).toHaveBeenCalledWith(
+      expect.objectContaining({ governorAddress: treasury })
+    );
+    expect(getGovernorType(treasury)).toBe("treasury");
+  });
+
+  it("treats an entry that is not an L1 voting row as not found, and registers nothing", () => {
+    const governor = "0x00000000000000000000000000000000000C0DE1";
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        entry: {
+          ...l1Proposal().entry!,
+          governorAddress: governor.toLowerCase(),
+          governorType: "CONSTITUTIONAL",
+          // Same chain as the URL, so only the row's kind rules it out
+          chainId: 1337,
+        },
+      })
+    );
+
+    const html = renderPage(`eip155:1337:${governor}`);
+
+    expect(html).toContain("Proposal not found");
+    expect(html).not.toContain('data-testid="l1-proposal-page"');
+    expect(getGovernorType(governor)).toBeUndefined();
+  });
+
+  it("treats an L1 voting row on another chain as not found", () => {
+    const governor = "0x00000000000000000000000000000000000C4A1e";
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        entry: {
+          ...l1Proposal().entry!,
+          governorAddress: governor.toLowerCase(),
+          chainId: 1,
+        },
+      })
+    );
+
+    const html = renderPage(`eip155:1337:${governor}`);
+
+    expect(html).toContain("Proposal not found");
+    expect(getGovernorType(governor)).toBeUndefined();
+  });
+
+  it("registers nothing while the entry is loading", () => {
+    const governor = "0x000000000000000000000000000000000010AD01";
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: null, isLoading: true })
+    );
+
+    renderPage(`eip155:1337:${governor}`);
+
+    expect(getGovernorType(governor)).toBeUndefined();
+  });
+
+  // Nothing registered this governor before: a link opened in a new tab
+  it("registers a confirmed L1 voting row on a cold load and labels it L1", () => {
+    const governor = "0x00000000000000000000000000000000000C01D1";
+    expect(getGovernorType(governor)).toBeUndefined();
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        entry: {
+          ...l1Proposal().entry!,
+          governorAddress: governor.toLowerCase(),
+        },
+      })
+    );
+
+    const html = renderPage(`eip155:1337:${governor}`);
+
+    expect(html).toContain('data-testid="l1-proposal-page"');
+    expect(html).toContain(">L1<");
+    expect(getGovernorType(governor)).toBe("l1");
   });
 });
 
@@ -211,5 +331,56 @@ describe("L1ProposalVoters", () => {
     expect(html).toContain("for Delegate Dee");
     expect(html).toContain(`title="${DELEGATE}"`);
     expect(html).toContain("For");
+  });
+
+  it("keeps the held voters when a refresh fails", () => {
+    mocks.useQuery.mockReturnValue({
+      data: [
+        {
+          proposalId: "42",
+          governorAddress: L1_GOVERNOR,
+          support: 1,
+          weight: "3000000000000000000000",
+          blockNumber: 310,
+          voter: VOTER,
+          delegate: null,
+          display: {
+            address: VOTER,
+            label: null,
+            title: null,
+            picture: null,
+            profileUrl: null,
+            source: "address",
+          },
+        },
+      ],
+      isPending: false,
+      error: new Error("Governance indexer request failed: 502"),
+    });
+
+    const html = renderToStaticMarkup(
+      <L1ProposalVoters proposalId="42" governorAddress={L1_GOVERNOR} />
+    );
+
+    expect(html).toContain('data-testid="l1-proposal-voters"');
+    expect(html).toContain(`title="${VOTER}"`);
+    expect(html).toContain('data-testid="l1-voters-refresh-error"');
+    expect(html).not.toContain("Failed to load voters");
+  });
+
+  it("shows the load error when there are no voters to show", () => {
+    mocks.useQuery.mockReturnValue({
+      data: undefined,
+      isPending: false,
+      error: new Error("Governance indexer request failed: 502"),
+    });
+
+    const html = renderToStaticMarkup(
+      <L1ProposalVoters proposalId="42" governorAddress={L1_GOVERNOR} />
+    );
+
+    expect(html).toContain(
+      "Failed to load voters: Governance indexer request failed: 502"
+    );
   });
 });
