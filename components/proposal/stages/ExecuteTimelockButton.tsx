@@ -18,7 +18,7 @@ import {
 import { ADDRESSES } from "@gzeoneth/gov-tracker";
 import { ReloadIcon } from "@radix-ui/react-icons";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   useAccount,
@@ -176,11 +176,13 @@ export function ExecuteTimelockButton({
       chainId,
     });
 
+  // Once per transaction: callers may pass a new `onSuccess` on every render.
+  const notifiedTxHash = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (isConfirmed && txHash) {
-      toast.success("Timelock operation executed successfully!");
-      onSuccess?.();
-    }
+    if (!isConfirmed || !txHash || notifiedTxHash.current === txHash) return;
+    notifiedTxHash.current = txHash;
+    toast.success("Timelock operation executed successfully!");
+    onSuccess?.();
   }, [isConfirmed, txHash, onSuccess]);
 
   useEffect(() => {
