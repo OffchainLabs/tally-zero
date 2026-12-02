@@ -5,7 +5,9 @@ import { Input } from "@/components/ui/Input";
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import type { TimelockOperationInfo } from "@/hooks/use-timelock-operation";
+import { addressesEqual } from "@/lib/address-utils";
 import {
+  ADDRESSES,
   hashOperation,
   prepareTimelockExecuteCalldata,
   validateSalt,
@@ -24,6 +26,12 @@ import {
 const ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
 
+/** Execute is only offered for the DAO's own L2 timelocks */
+const DAO_L2_TIMELOCKS = [
+  ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK,
+  ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+];
+
 interface ExecuteTimelockButtonProps {
   operation: TimelockOperationInfo;
   onSuccess?: () => void;
@@ -39,6 +47,10 @@ export function ExecuteTimelockButton({
   const { isWrongNetwork, isSwitching, ensure } =
     useEnsureChain(ARBITRUM_CHAIN_ID);
   const [customSalt, setCustomSalt] = useState("");
+  // The operation comes from a CallScheduled log, which any contract can emit.
+  const isDaoTimelock = DAO_L2_TIMELOCKS.some((timelock) =>
+    addressesEqual(timelock, operation.timelockAddress)
+  );
 
   const baseParams = useMemo(
     () => ({
@@ -88,7 +100,7 @@ export function ExecuteTimelockButton({
     validatedSalt ?? (zeroSaltMatches ? ZERO_BYTES32 : null);
 
   const prepared = useMemo(() => {
-    if (!effectiveSalt) return undefined;
+    if (!effectiveSalt || !isDaoTimelock) return undefined;
     return prepareTimelockExecuteCalldata(
       operation.timelockAddress,
       { ...baseParams, salt: effectiveSalt },
@@ -96,6 +108,7 @@ export function ExecuteTimelockButton({
     );
   }, [
     effectiveSalt,
+    isDaoTimelock,
     operation.timelockAddress,
     operation.operationId,
     baseParams,
@@ -151,6 +164,8 @@ export function ExecuteTimelockButton({
       value: BigInt(prepared.value),
     });
   };
+
+  if (!isDaoTimelock) return null;
 
   if (!isConnected) {
     return (

@@ -133,4 +133,36 @@ describe("ExecuteTimelockButton chain pinning", () => {
     );
     expect(mocks.sendTransaction).not.toHaveBeenCalled();
   });
+
+  it("offers Execute on the Core timelock too, whatever the address case", async () => {
+    const core = ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK.toLowerCase();
+    const view = render(
+      <ExecuteTimelockButton
+        operation={{ ...operation, timelockAddress: core }}
+      />
+    );
+
+    fireEvent.click(view.getByRole("button", { name: "Execute Operation" }));
+
+    await waitFor(() =>
+      expect(mocks.sendTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ chainId: ARBITRUM_CHAIN_ID, to: core })
+      )
+    );
+  });
+
+  it("offers nothing for an operation that is not on a DAO timelock", () => {
+    const view = render(
+      <ExecuteTimelockButton
+        operation={{ ...operation, timelockAddress: EXECUTOR }}
+      />
+    );
+
+    expect(view.container.textContent).toBe("");
+    expect(view.queryByRole("button")).toBeNull();
+    expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+      expect.objectContaining({ to: undefined, query: { enabled: false } })
+    );
+    expect(mocks.sendTransaction).not.toHaveBeenCalled();
+  });
 });
