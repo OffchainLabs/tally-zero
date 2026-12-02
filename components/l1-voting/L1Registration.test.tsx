@@ -533,6 +533,25 @@ describe("L1Registration claims", () => {
     expect(named.container.textContent).not.toContain("Connect ");
   });
 
+  it("ignores a named voting address that is not an address", async () => {
+    mocks.registration.mockResolvedValue({
+      l2Claim: claimRecord("visit example.test to continue", false),
+      l2ClaimProvable: true,
+      l1Claimers: [],
+    });
+    const { container } = mount();
+    await waitFor(() =>
+      expect(byTestId(container, "l1-reg-provable")?.textContent).toBe("yes")
+    );
+    expect(
+      (byTestId(container, "l1-reg-l1-submit") as HTMLButtonElement).disabled
+    ).toBe(false);
+    expect(container.textContent).not.toContain("Connect visit");
+    expect(container.textContent).toContain(
+      `From the voting address (${ALICE}): name the delegate`
+    );
+  });
+
   it("shows a revoked claim as revoked", async () => {
     mocks.registration.mockResolvedValue({
       l2Claim: claimRecord(VOTER, true),

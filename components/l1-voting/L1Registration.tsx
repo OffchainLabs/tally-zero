@@ -269,9 +269,12 @@ export function L1Registration() {
   const approvals = safeTx ? approvalsIfExecutedBy(safeTx, undefined) : 0;
   const reachable = safeTx ? approvalsIfExecutedBy(safeTx, address) : 0;
   // Once the delegate has named its voting address on Arbitrum One, only that address can accept.
+  // The name comes from the indexer, so it counts only when it is an address.
   const namedVoter =
-    status?.l2Claim && !status.l2Claim.revoked
-      ? status.l2Claim.l1Address
+    status?.l2Claim &&
+    !status.l2Claim.revoked &&
+    isAddress(status.l2Claim.l1Address)
+      ? getAddress(status.l2Claim.l1Address)
       : null;
   const otherVoterNamed = !!namedVoter && !addressesEqual(namedVoter, address);
   const acceptedOnL1 =
