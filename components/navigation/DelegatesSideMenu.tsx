@@ -40,7 +40,7 @@ export function DelegatesSideMenu() {
 
   // Longest matching href wins, so "/delegates" stays active on the explorer
   // and on individual delegate pages while its siblings claim their own routes.
-  // Adding a route is a one-line edit to `items` above.
+  // Adding a route is a one-line edit to `allItems` above.
   const activeHref = items.reduce(
     (best, item) =>
       pathname.startsWith(item.href) && item.href.length > best.length
