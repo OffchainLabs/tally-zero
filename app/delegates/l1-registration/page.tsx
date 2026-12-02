@@ -1,7 +1,9 @@
+import type { Metadata } from "next";
+
 import { L1Registration } from "@/components/l1-voting/L1Registration";
 
-export const metadata = {
-  title: "L1 Voting Registration | Arbitrum Governance",
+export const metadata: Metadata = {
+  title: "L1 Voting Registration",
   description:
     "Register the Ethereum address that votes for your delegate on the L1 voting governor.",
 };
