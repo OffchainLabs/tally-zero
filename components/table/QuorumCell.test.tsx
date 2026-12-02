@@ -105,4 +105,33 @@ describe("QuorumCell", () => {
       expect.objectContaining({ enabled: true })
     );
   });
+
+  // The quorum read goes to the Arbitrum One governor, which an L1 voting
+  // proposal is not on.
+  it("makes no quorum read for a live L1 voting row", () => {
+    renderToStaticMarkup(
+      <QuorumCell
+        proposal={makeProposal({
+          contractAddress:
+            "0x00000000000000000000000000000000000E11e1" as Address,
+          networkId: "1",
+          governorType: "L1_VOTING",
+          state: "Active",
+          votes: {
+            forVotes: FOR_VOTES,
+            againstVotes: "0",
+            abstainVotes: "0",
+            quorum: "0",
+          },
+        })}
+      />
+    );
+
+    expect(useQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false })
+    );
+    expect(useQuery).not.toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true })
+    );
+  });
 });
