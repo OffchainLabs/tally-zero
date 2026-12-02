@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   encodeTimelockExecution,
   findKnownSalt,
+  hasRetryableCalls,
   matchEntryPoint,
   timelockExecutionValue,
   ZERO_BYTES32,
@@ -151,6 +152,24 @@ describe("encodeTimelockExecution", () => {
       PREDECESSOR,
       SALT,
     ]);
+  });
+});
+
+describe("hasRetryableCalls", () => {
+  const withTarget = (target: string): TimelockExecution => ({
+    operationId: ZERO_BYTES32,
+    timelockAddress: TIMELOCK,
+    calls: [{ target, value: "0", data: "0x" }],
+    predecessor: PREDECESSOR,
+  });
+
+  it("recognizes the magic address in any letter case", () => {
+    expect(hasRetryableCalls(withTarget(MAGIC.toLowerCase()))).toBe(true);
+    expect(hasRetryableCalls(withTarget(TARGET))).toBe(false);
+  });
+
+  it("treats a target that is not an address as an ordinary call", () => {
+    expect(hasRetryableCalls(withTarget("0x1234"))).toBe(false);
   });
 });
 

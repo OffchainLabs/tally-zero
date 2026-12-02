@@ -16,11 +16,12 @@ import {
   type Address,
   decodeAbiParameters,
   type Hex,
-  isAddressEqual,
   parseAbi,
   parseAbiParameters,
   size,
 } from "viem";
+
+import { addressesEqual } from "@/lib/address-utils";
 
 export interface TimelockCall {
   target: string;
@@ -131,10 +132,7 @@ export function encodeTimelockExecution(
 }
 
 function isRetryableCall(call: TimelockCall): boolean {
-  return isAddressEqual(
-    call.target as Address,
-    ADDRESSES.RETRYABLE_TICKET_MAGIC as Address
-  );
+  return addressesEqual(call.target, ADDRESSES.RETRYABLE_TICKET_MAGIC);
 }
 
 /** Whether a call creates a retryable, so its ETH is priced at execution */
