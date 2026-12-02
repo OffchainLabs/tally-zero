@@ -5,6 +5,7 @@
 import {
   type Address,
   concatHex,
+  hashTypedData,
   type Hex,
   pad,
   parseAbi,
@@ -53,10 +54,24 @@ export function execArgs(call: SafeCall) {
   ] as const;
 }
 
+/** The Safe's own transaction hash is not the hash of the transaction the page built */
+export class SafeTxHashError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SafeTxHashError";
+  }
+}
+
+/**
+ * The Safe's state for `call` at its current nonce. The hash owners approve is the Safe's own
+ * `getTransactionHash` answer, and it must equal the EIP-712 hash built here for `chainId`, so a
+ * wrong answer from the RPC never reaches a wallet.
+ */
 export async function readSafeTx(
   client: PublicClient,
   safe: Address,
-  call: SafeCall
+  call: SafeCall,
+  chainId: number
 ): Promise<SafeTxState> {
   const read = <T>(functionName: string, args: readonly unknown[] = []) =>
     client.readContract({
@@ -74,6 +89,19 @@ export async function readSafeTx(
     ...execArgs(call),
     nonce,
   ]);
+  const typedData = safeTxTypedData({ safe, call, nonce }, chainId);
+  if (safeTxHash !== hashTypedData(typedData)) {
+    // Safes before 1.3.0 hash with a domain that has no chain id.
+    const before130 = hashTypedData({
+      ...typedData,
+      domain: { verifyingContract: safe },
+    });
+    throw new SafeTxHashError(
+      safeTxHash === before130
+        ? "This Safe is older than version 1.3.0, which this page does not support."
+        : "The Safe's transaction hash does not match the transaction this page built, so nothing was sent. Your Arbitrum One RPC may be returning wrong data."
+    );
+  }
   const approvals = await Promise.all(
     owners.map((o) => read<bigint>("approvedHashes", [o, safeTxHash]))
   );
@@ -93,12 +121,16 @@ export async function readSafeTx(
  * Safe counts msg.sender's own v = 1 entry as its approval. Sorted by owner, as Safe requires.
  */
 export function prevalidatedSignatures(
-  approvers: Address[],
+  state: Pick<SafeTxState, "owners" | "approvedBy">,
   executor?: Address
 ): Hex {
   const all = new Map<string, Address>();
-  for (const a of approvers) all.set(a.toLowerCase(), a);
-  if (executor) all.set(executor.toLowerCase(), executor);
+  for (const a of state.approvedBy) all.set(a.toLowerCase(), a);
+  if (
+    executor &&
+    state.owners.some((o) => o.toLowerCase() === executor.toLowerCase())
+  )
+    all.set(executor.toLowerCase(), executor);
   const sorted = [...all.values()].sort((a, b) =>
     BigInt(a) < BigInt(b) ? -1 : 1
   );
@@ -110,7 +142,10 @@ export function prevalidatedSignatures(
 }
 
 /** The SafeTx as EIP-712 typed data (Safe >= 1.3 domain), whose hash is `safeTxHash`. */
-export function safeTxTypedData(state: SafeTxState, chainId: number) {
+export function safeTxTypedData(
+  state: Pick<SafeTxState, "safe" | "call" | "nonce">,
+  chainId: number
+) {
   const [
     to,
     value,

@@ -173,12 +173,12 @@ export function L1Registration() {
 
   const prepareSafeTx = () =>
     act("prepare Safe transaction", async () => {
-      setSafeTx(await readSafeTx(l2Client!, delegate!, claimCall()));
+      setSafeTx(await readSafeTx(l2Client!, delegate!, claimCall(), l2));
     });
 
   const refreshSafeTx = async () => {
     if (safeTx)
-      setSafeTx(await readSafeTx(l2Client!, safeTx.safe, safeTx.call));
+      setSafeTx(await readSafeTx(l2Client!, safeTx.safe, safeTx.call, l2));
   };
 
   const approveSafeTx = () =>
@@ -199,7 +199,18 @@ export function L1Registration() {
   const executeSafeTx = () =>
     act("execute Safe transaction", async () => {
       await ensureL2.ensure();
-      const fresh = await readSafeTx(l2Client!, safeTx!.safe, safeTx!.call);
+      const fresh = await readSafeTx(l2Client!, safeTx!.safe, safeTx!.call, l2);
+      // Approvals are for one hash at one nonce. If another transaction used the nonce, or owners
+      // or the threshold changed, show the Safe as it is now and ask the wallet for nothing.
+      if (
+        fresh.safeTxHash !== safeTx!.safeTxHash ||
+        approvalsIfExecutedBy(fresh, address) < fresh.threshold
+      ) {
+        setSafeTx(fresh);
+        throw new Error(
+          "The Safe moved on since this transaction was prepared, so approvals have to be collected again. The panel shows its current state."
+        );
+      }
       await waitL2(
         await writeContractAsync({
           address: fresh.safe,
@@ -207,7 +218,7 @@ export function L1Registration() {
           functionName: "execTransaction",
           args: [
             ...execArgs(fresh.call),
-            prevalidatedSignatures(fresh.approvedBy, address),
+            prevalidatedSignatures(fresh, address),
           ],
           chainId: l2,
         })

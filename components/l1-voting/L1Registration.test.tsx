@@ -7,7 +7,7 @@ import {
   render,
   waitFor,
 } from "@testing-library/react";
-import { encodeFunctionData, getAddress, type Hex } from "viem";
+import { encodeFunctionData, getAddress, type Hex, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { l2ChainId } from "@/config/chains";
@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => ({
   siwe: null as string | null,
   code: "0x6080",
   registration: vi.fn(),
+  readContract: vi.fn(),
   ensure: vi.fn(),
   toastError: vi.fn(),
   /** Network switches, signatures and sends, in order */
@@ -93,7 +94,7 @@ vi.mock("wagmi", () => ({
   useAccount: () => ({ address: mocks.account, isConnected: true }),
   usePublicClient: () => ({
     getCode: async () => mocks.code,
-    readContract: async () => "0x0000000000000000000000000000000000000000",
+    readContract: mocks.readContract,
     waitForTransactionReceipt: async () => ({ status: "success" }),
   }),
   useWriteContract: () => ({ writeContractAsync: mocks.writeContractAsync }),
@@ -157,6 +158,7 @@ describe("L1Registration Safe paths", () => {
     mocks.siwe = SAFE;
     mocks.code = "0x6080";
     mocks.events.length = 0;
+    mocks.readContract.mockImplementation(async () => zeroAddress);
     mocks.registration.mockResolvedValue({
       l2Claim: null,
       l2ClaimProvable: false,
@@ -224,7 +226,13 @@ describe("L1Registration Safe paths", () => {
       address: SAFE,
       abi: SAFE_ABI,
       functionName: "execTransaction",
-      args: [...execArgs(safeState.call), prevalidatedSignatures([BOB], ALICE)],
+      args: [
+        ...execArgs(safeState.call),
+        prevalidatedSignatures(
+          { owners: [ALICE, BOB], approvedBy: [BOB] },
+          ALICE
+        ),
+      ],
       chainId: 42161,
     });
     expect(mocks.events).toEqual(["ensure:42161", "write:execTransaction"]);
@@ -239,6 +247,105 @@ describe("L1Registration Safe paths", () => {
       expect.objectContaining({ functionName: "approveHash", chainId: 42161 })
     );
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it("stops Execute when another transaction used the Safe's nonce", async () => {
+    const moved = `0x${"6b".repeat(32)}` as Hex;
+    mocks.readSafeTx
+      .mockResolvedValueOnce({ ...safeState, approvedBy: [BOB] })
+      .mockResolvedValue({
+        ...safeState,
+        nonce: BigInt(4),
+        safeTxHash: moved,
+        approvedBy: [],
+      });
+    const { container } = await renderPrepared();
+    const execute = await enabledButton(container, "safe-execute");
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(byTestId(container, "safe-tx-hash")?.textContent).toBe(moved)
+    );
+    expect(byTestId(container, "safe-approvals")?.textContent).toBe(
+      "0 of 2 (1 counting yours when you execute)"
+    );
+    expect(mocks.toastError.mock.calls[0][0]).toMatch(
+      /approvals have to be collected again/
+    );
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    expect(execute.disabled).toBe(true);
+  });
+
+  it("stops Execute on a moved nonce even when the executor alone meets the threshold", async () => {
+    const moved = `0x${"6b".repeat(32)}` as Hex;
+    mocks.readSafeTx
+      .mockResolvedValueOnce({ ...safeState, threshold: 1 })
+      .mockResolvedValue({
+        ...safeState,
+        threshold: 1,
+        nonce: BigInt(4),
+        safeTxHash: moved,
+      });
+    const { container } = await renderPrepared();
+    const execute = await enabledButton(container, "safe-execute");
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(byTestId(container, "safe-tx-hash")?.textContent).toBe(moved)
+    );
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("stops Execute when the fresh approvals are below the fresh threshold", async () => {
+    mocks.readSafeTx
+      .mockResolvedValueOnce({ ...safeState, approvedBy: [BOB] })
+      .mockResolvedValue({ ...safeState, threshold: 3, approvedBy: [BOB] });
+    const { container } = await renderPrepared();
+    const execute = await enabledButton(container, "safe-execute");
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(byTestId(container, "safe-approvals")?.textContent).toBe(
+        "1 of 3 (2 counting yours when you execute)"
+      )
+    );
+    expect(mocks.toastError.mock.calls[0][0]).toMatch(
+      /approvals have to be collected again/
+    );
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("refuses a Safe transaction whose hash the page cannot reproduce", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/l1-voting/safe")>(
+      "@/lib/l1-voting/safe"
+    );
+    mocks.readSafeTx.mockImplementation(actual.readSafeTx);
+    // An RPC that answers getTransactionHash with a hash of something else
+    mocks.readContract.mockImplementation(
+      async ({ functionName }: { functionName: string }) => {
+        if (functionName === "nonce") return BigInt(3);
+        if (functionName === "getThreshold") return BigInt(1);
+        if (functionName === "getOwners") return [ALICE];
+        if (functionName === "getTransactionHash") return SAFE_TX_HASH;
+        if (functionName === "approvedHashes") return BigInt(0);
+        return zeroAddress;
+      }
+    );
+    const { container } = mount();
+    const prepare = await enabledButton(container, "l1-reg-safe-prepare");
+    await act(async () => {
+      fireEvent.click(prepare);
+    });
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
+    expect(mocks.toastError.mock.calls[0][0]).toMatch(
+      /does not match the transaction/
+    );
+    expect(byTestId(container, "safe-tx-hash")).toBeNull();
+    expect(byTestId(container, "safe-approve")).toBeNull();
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
   });
 
   it("builds the Safe transaction as the L2 claim of the voting address", async () => {
@@ -315,6 +422,7 @@ describe("L1Registration claims", () => {
     mocks.siwe = null;
     mocks.code = "0x";
     mocks.events.length = 0;
+    mocks.readContract.mockImplementation(async () => zeroAddress);
     mocks.registration.mockResolvedValue({
       l2Claim: null,
       l2ClaimProvable: false,
