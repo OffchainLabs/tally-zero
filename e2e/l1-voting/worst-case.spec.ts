@@ -82,7 +82,7 @@ test("0. the stack is up and governance works", async ({ browser }) => {
   await scenario("preflight");
   deployment = await api("/api/l1-voting/deployment");
   const page = await recordedPage(browser, null, "/proposals");
-  await expect(page.getByText("L1 Voting").first()).toBeVisible({
+  await expect(page.getByText("L1", { exact: true }).first()).toBeVisible({
     timeout: 60_000,
   });
 });
