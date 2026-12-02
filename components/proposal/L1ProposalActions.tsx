@@ -47,7 +47,7 @@ function Call({ call }: { call: DecodedCall }) {
         on <span className="font-mono">{call.target}</span>
         {call.value > BigInt(0) ? ` with ${formatEther(call.value)} ETH` : ""}
       </div>
-      {call.args && !call.inner ? (
+      {call.args ? (
         <div className="font-mono text-xs text-muted-foreground">
           ({call.args.map(String).join(", ")})
         </div>
