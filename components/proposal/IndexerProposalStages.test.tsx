@@ -1,3 +1,4 @@
+import { ADDRESSES } from "@gzeoneth/gov-tracker";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -221,7 +222,7 @@ describe("ProposalStages from the indexer", () => {
 
   const SALT = `0x${"22".repeat(32)}`;
   const OPERATION_ID = `0x${"11".repeat(32)}`;
-  const TIMELOCK = "0x0000000000000000000000000000000000000Ae1";
+  const TIMELOCK = ADDRESSES.L1_TIMELOCK;
   const readyTimelock = {
     ...RESPONSE.stages[2],
     etaAt: 1_700_000_000,

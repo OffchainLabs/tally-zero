@@ -9,10 +9,13 @@ import {
 } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
+import { ADDRESSES } from "@gzeoneth/gov-tracker";
+
 import {
   encodeTimelockExecution,
   findKnownSalt,
   hasRetryableCalls,
+  isKnownTimelock,
   matchEntryPoint,
   timelockExecutionValue,
   ZERO_BYTES32,
@@ -173,6 +176,43 @@ describe("hasRetryableCalls", () => {
   });
 });
 
+describe("isKnownTimelock", () => {
+  it("knows each governance timelock on its own chain", () => {
+    expect(isKnownTimelock(ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK, 42161)).toBe(
+      true
+    );
+    expect(
+      isKnownTimelock(ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK, 42161)
+    ).toBe(true);
+    expect(isKnownTimelock(ADDRESSES.L1_TIMELOCK, 1)).toBe(true);
+  });
+
+  it("does not know a timelock on another chain", () => {
+    expect(isKnownTimelock(ADDRESSES.L1_TIMELOCK, 42161)).toBe(false);
+    expect(isKnownTimelock(ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK, 1)).toBe(
+      false
+    );
+    expect(
+      isKnownTimelock(ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK, 412346)
+    ).toBe(false);
+  });
+
+  it("does not know any other address", () => {
+    expect(isKnownTimelock(TIMELOCK, 42161)).toBe(false);
+    expect(isKnownTimelock(TIMELOCK, 1)).toBe(false);
+  });
+
+  it("ignores letter case", () => {
+    expect(isKnownTimelock(ADDRESSES.L1_TIMELOCK.toLowerCase(), 1)).toBe(true);
+    expect(
+      isKnownTimelock(
+        `0x${ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK.slice(2).toUpperCase()}`,
+        42161
+      )
+    ).toBe(true);
+  });
+});
+
 describe("timelockExecutionValue", () => {
   function client(fee: bigint): ExecutionValueClient & {
     readContract: ReturnType<typeof vi.fn>;
@@ -218,5 +258,22 @@ describe("timelockExecutionValue", () => {
         args: [BigInt(4), BigInt(7)],
       })
     );
+  });
+
+  it("refuses to price a retryable through an inbox it does not know", async () => {
+    const UNKNOWN_INBOX = getAddress(
+      "0x000000000000000000000000000000000000bad1"
+    );
+    const retryable = encodeAbiParameters(
+      parseAbiParameters("address, address, uint256, uint256, uint256, bytes"),
+      [UNKNOWN_INBOX, TARGET, BigInt(11), BigInt(100), BigInt(3), "0x"]
+    );
+    const c = client(BigInt(1000));
+    const op = execution({
+      calls: [{ target: MAGIC, value: "0", data: retryable }],
+    });
+
+    await expect(timelockExecutionValue(op, c)).rejects.toThrow(/inbox/i);
+    expect(c.readContract).not.toHaveBeenCalled();
   });
 });

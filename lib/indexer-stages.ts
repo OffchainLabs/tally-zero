@@ -28,6 +28,7 @@ import type {
   IndexerStageType,
   IndexerTimelockCall,
 } from "@/lib/tally-data/types";
+import { isKnownTimelock } from "@/lib/timelock-execution";
 import type {
   ProposalStage,
   StageStatus,
@@ -385,8 +386,8 @@ const ZERO_BYTES32 = `0x${"0".repeat(64)}`;
 
 /**
  * The execution inputs of a timelock stage that can run now: pending, past its
- * ETA, with its calls and a known salt. Null otherwise, including on an older
- * indexer that does not send the calls.
+ * ETA, with its calls and a known salt, on a governance timelock the app knows.
+ * Null otherwise, including on an older indexer that does not send the calls.
  */
 export function indexerTimelockExecution(
   stage: IndexerProposalStage,
@@ -399,10 +400,14 @@ export function indexerTimelockExecution(
   if (!isBytes32(detail.salt)) return null;
   const calls = detail.operations ?? [];
   if (calls.length === 0 || !calls.every(isEncodableCall)) return null;
+  // Only a governance timelock on its own chain gets a transaction built from
+  // the response.
+  const chainId = timelockChainId(stage);
+  if (!isKnownTimelock(detail.timelockAddress, chainId)) return null;
   return {
     operationId: detail.operationId,
     timelockAddress: detail.timelockAddress,
-    chainId: timelockChainId(stage),
+    chainId,
     calls,
     predecessor: isBytes32(detail.predecessor)
       ? detail.predecessor

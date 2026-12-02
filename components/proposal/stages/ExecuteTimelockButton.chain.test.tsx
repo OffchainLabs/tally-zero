@@ -4,7 +4,11 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { BigNumber } from "ethers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ADDRESSES, hashOperation } from "@gzeoneth/gov-tracker";
+import {
+  ADDRESSES,
+  hashOperation,
+  prepareTimelockExecuteCalldata,
+} from "@gzeoneth/gov-tracker";
 
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import type { TimelockOperationInfo } from "@/hooks/use-timelock-operation";
@@ -27,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   useChainId: vi.fn(),
   useEstimateGas: vi.fn(),
   useWaitForTransactionReceipt: vi.fn(),
+  useReadContract: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
 
@@ -50,6 +55,7 @@ vi.mock("wagmi", () => ({
     isPending: false,
   }),
   useWaitForTransactionReceipt: mocks.useWaitForTransactionReceipt,
+  useReadContract: mocks.useReadContract,
 }));
 
 const params = {
@@ -106,6 +112,12 @@ describe("ExecuteTimelockButton chain pinning", () => {
       isSuccess: false,
     });
     mocks.switchChainAsync.mockResolvedValue(undefined);
+    // The timelock reports the operation ready since long ago
+    mocks.useReadContract.mockReturnValue({
+      data: BigInt(1_600_000_000),
+      isError: false,
+      error: null,
+    });
     connectOn(ARBITRUM_CHAIN_ID);
   });
 
@@ -130,6 +142,12 @@ describe("ExecuteTimelockButton chain pinning", () => {
     expect(mocks.useWaitForTransactionReceipt).toHaveBeenLastCalledWith(
       expect.objectContaining({ chainId: ARBITRUM_CHAIN_ID })
     );
+    expect(mocks.useReadContract).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address: ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+        chainId: ARBITRUM_CHAIN_ID,
+      })
+    );
     fireEvent.click(view.getByRole("button", { name: "Execute Operation" }));
 
     await waitFor(() =>
@@ -141,6 +159,19 @@ describe("ExecuteTimelockButton chain pinning", () => {
       )
     );
     expect(mocks.switchChainAsync).not.toHaveBeenCalled();
+
+    // The same transaction the tracker sent before indexer operations existed
+    const before = prepareTimelockExecuteCalldata(
+      operation.timelockAddress,
+      { ...params, value: BigNumber.from(0), salt: ZERO_BYTES32 },
+      operation.operationId
+    );
+    expect(mocks.sendTransaction).toHaveBeenCalledWith({
+      to: before.to,
+      data: before.data,
+      value: BigInt(before.value),
+      chainId: ARBITRUM_CHAIN_ID,
+    });
   });
 
   it("asks a wallet on Ethereum to switch instead of executing", async () => {

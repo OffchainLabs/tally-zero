@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ADDRESSES } from "@gzeoneth/gov-tracker";
 
+import type { TimelockOperationInfo } from "@/hooks/use-timelock-operation";
 import type { TimelockExecution } from "@/lib/timelock-execution";
 
 import { ExecuteTimelockButton } from "./ExecuteTimelockButton";
@@ -33,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   useEnsureChain: vi.fn(),
   toastSuccess: vi.fn(),
   getGasPrice: vi.fn(),
+  readContract: vi.fn(),
   isWrongNetwork: false,
   estimate: { error: null, isError: false, isLoading: false } as {
     error: Error | null;
@@ -41,6 +43,12 @@ const mocks = vi.hoisted(() => ({
   },
   sentHash: undefined as Hex | undefined,
   isConfirmed: false,
+  useReadContract: vi.fn(),
+  readiness: { data: undefined, isError: false, error: null } as {
+    data: bigint | undefined;
+    isError: boolean;
+    error: Error | null;
+  },
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -65,7 +73,10 @@ vi.mock("wagmi", () => ({
   },
   usePublicClient: (args: unknown) => {
     mocks.usePublicClient(args);
-    return { getGasPrice: mocks.getGasPrice, readContract: vi.fn() };
+    return {
+      getGasPrice: mocks.getGasPrice,
+      readContract: mocks.readContract,
+    };
   },
   useSendTransaction: () => ({
     data: mocks.sentHash,
@@ -77,15 +88,26 @@ vi.mock("wagmi", () => ({
     isLoading: false,
     isSuccess: mocks.isConfirmed,
   }),
+  useReadContract: (args: unknown) => {
+    mocks.useReadContract(args);
+    return mocks.readiness;
+  },
 }));
 
 const TIMELOCK_ABI = parseAbi([
   "function executeBatch(address[] targets, uint256[] values, bytes[] payloads, bytes32 predecessor, bytes32 salt) payable",
 ]);
 const TIMELOCK = getAddress(ADDRESSES.L1_TIMELOCK);
+const UNKNOWN_TIMELOCK = getAddress(
+  "0x0000000000000000000000000000000000000ae1"
+);
 const TARGET = getAddress("0x00000000000000000000000000000000000000a1");
 const SALT = `0x${"22".repeat(32)}` as Hex;
 const ZERO = `0x${"0".repeat(64)}` as Hex;
+// getTimestamp results: OpenZeppelin's markers, and a time long past
+const UNSET = BigInt(0);
+const DONE = BigInt(1);
+const READY_SINCE = BigInt(1_600_000_000);
 
 // A governor queues even a single call as a batch.
 const execution: TimelockExecution = {
@@ -152,6 +174,7 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
     mocks.estimate = { error: null, isError: false, isLoading: false };
     mocks.sentHash = undefined;
     mocks.isConfirmed = false;
+    mocks.readiness = { data: READY_SINCE, isError: false, error: null };
   });
   afterEach(cleanup);
 
@@ -194,12 +217,200 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("asks for the salt when the indexer's does not produce the id", () => {
-    const { getByText } = renderButton({
+  it("says the indexer's data does not match when its salt does not produce the id", () => {
+    const { getByText, queryByRole, queryByText } = renderButton({
       ...execution,
       salt: `0x${"33".repeat(32)}`,
     });
+    expect(
+      getByText("The indexer's data does not match this operation.")
+    ).toBeTruthy();
+    expect(queryByText("Operation requires a non-zero salt")).toBeNull();
+    expect(queryByRole("textbox")).toBeNull();
+    expect(queryByRole("button")).toBeNull();
+  });
+
+  it("still asks for the salt on a discovered operation, whose salt is unknown", () => {
+    const discovered: TimelockOperationInfo = {
+      operationId: `0x${"44".repeat(32)}`,
+      target: TARGET,
+      value: "0",
+      data: "0x",
+      predecessor: ZERO,
+      delay: "0",
+      txHash: ZERO,
+      blockNumber: 1,
+      timestamp: 1,
+      timelockAddress: ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+    };
+    const client = new QueryClient();
+    const { getByText, getByRole } = render(
+      <QueryClientProvider client={client}>
+        <ExecuteTimelockButton operation={discovered} />
+      </QueryClientProvider>
+    );
     expect(getByText("Operation requires a non-zero salt")).toBeTruthy();
+    expect(getByRole("textbox")).toBeTruthy();
+  });
+
+  it("reads readiness from the timelock on its chain", async () => {
+    renderButton(execution);
+    expect(mocks.useReadContract).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address: TIMELOCK,
+        functionName: "getTimestamp",
+        args: [execution.operationId],
+        chainId: 1,
+        query: expect.objectContaining({ enabled: true }),
+      })
+    );
+  });
+
+  it.each([
+    ["an address that is not a governance timelock", UNKNOWN_TIMELOCK, 1],
+    [
+      "a governance timelock on another chain",
+      ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+      1,
+    ],
+  ])(
+    "offers nothing, reads nothing and sends nothing for %s",
+    async (_label, timelockAddress, chainId) => {
+      // A retryable call, so a value query that ran would read the gas price
+      const { getByText, queryByRole } = renderButton({
+        ...retryableExecution,
+        timelockAddress,
+        chainId,
+      });
+
+      expect(
+        getByText(
+          "Execution is not offered: this app does not recognize the timelock at this address."
+        )
+      ).toBeTruthy();
+      expect(queryByRole("button")).toBeNull();
+      // Give a value query that should not run the time to settle
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(mocks.useReadContract).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ enabled: false }),
+        })
+      );
+      expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          query: expect.objectContaining({ enabled: false }),
+        })
+      );
+      expect(mocks.getGasPrice).not.toHaveBeenCalled();
+      expect(mocks.sendTransaction).not.toHaveBeenCalled();
+    }
+  );
+
+  it("checks while the timelock read is pending", () => {
+    mocks.readiness = { data: undefined, isError: false, error: null };
+    const { getByRole, queryByText } = renderButton(execution);
+    const button = getByRole("button") as HTMLButtonElement;
+    expect(button.textContent).toContain("Checking...");
+    expect(button.disabled).toBe(true);
+    expect(queryByText("Execute Operation")).toBeNull();
+  });
+
+  it("offers nothing when the timelock cannot be read", () => {
+    mocks.readiness = {
+      data: undefined,
+      isError: true,
+      error: new Error("rpc down"),
+    };
+    const { getByText, queryByRole } = renderButton(execution);
+    expect(
+      getByText("Could not read this operation from the timelock.")
+    ).toBeTruthy();
+    expect(queryByRole("button")).toBeNull();
+  });
+
+  it("offers nothing for an operation the timelock does not have", () => {
+    mocks.readiness = { data: UNSET, isError: false, error: null };
+    const { getByText, queryByRole } = renderButton(execution);
+    expect(getByText("The timelock has no such operation.")).toBeTruthy();
+    expect(queryByRole("button")).toBeNull();
+  });
+
+  it("says an executed operation is done", () => {
+    mocks.readiness = { data: DONE, isError: false, error: null };
+    const { getByText, queryByRole } = renderButton(execution);
+    expect(getByText("This operation has already been executed.")).toBeTruthy();
+    expect(queryByRole("button")).toBeNull();
+  });
+
+  it("says when an operation becomes ready", () => {
+    const readyAt = BigInt(Math.floor(Date.now() / 1000) + 3600);
+    mocks.readiness = { data: readyAt, isError: false, error: null };
+    const { getByText, queryByText } = renderButton(execution);
+    expect(
+      getByText(
+        `Not ready until ${new Date(Number(readyAt) * 1000).toLocaleString()}.`
+      )
+    ).toBeTruthy();
+    expect(queryByText("Execute Operation")).toBeNull();
+    expect(mocks.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it("re-prices a retryable about every 30 seconds while it is shown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const ticket = encodeAbiParameters(
+        parseAbiParameters(
+          "address, address, uint256, uint256, uint256, bytes"
+        ),
+        [
+          ADDRESSES.ARB1_DELAYED_INBOX as Hex,
+          TARGET,
+          BigInt(0),
+          BigInt(0),
+          BigInt(0),
+          "0x",
+        ]
+      );
+      mocks.readContract.mockResolvedValue(BigInt(5));
+      renderButton({
+        ...execution,
+        operationId: keccak256(
+          encodeAbiParameters(
+            parseAbiParameters(
+              "address[], uint256[], bytes[], bytes32, bytes32"
+            ),
+            [
+              [ADDRESSES.RETRYABLE_TICKET_MAGIC as Hex],
+              [BigInt(0)],
+              [ticket],
+              ZERO,
+              SALT,
+            ]
+          )
+        ),
+        calls: [
+          {
+            target: ADDRESSES.RETRYABLE_TICKET_MAGIC,
+            value: "0",
+            data: ticket,
+          },
+        ],
+      });
+      await waitFor(() => expect(mocks.getGasPrice).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      await waitFor(() => expect(mocks.getGasPrice).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the ETH the execution sends", async () => {
+    const { findByText } = renderButton(execution);
+    expect(await findByText("Sends 0.000000000000000003 ETH")).toBeTruthy();
   });
 
   it("does not send when the wallet refuses to switch chains", async () => {
