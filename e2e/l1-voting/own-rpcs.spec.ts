@@ -7,7 +7,7 @@
  *   Tampered plan      the vote-plan response is rewritten to aim a step at another contract:
  *                      the panel refuses and nothing is sent
  *   Rewritten text     the proposal's description is rewritten: the page shows Ethereum's text,
- *                      flags the mismatch and disables voting
+ *                      flags the mismatch, and the delegate still votes on it
  *   No indexer         every indexer request fails: the page stands on Ethereum alone and the
  *                      delegate votes on their own RPCs
  *
@@ -104,7 +104,7 @@ test("a vote plan aimed at another contract is refused before the wallet sees it
   );
 });
 
-test("an indexer that rewrites the proposal's text cannot get a vote for it", async ({
+test("an indexer that rewrites the proposal's text is flagged, and the vote is on Ethereum's text", async ({
   browser,
 }) => {
   test.setTimeout(20 * 60_000);
@@ -126,10 +126,23 @@ test("an indexer that rewrites the proposal's text cannot get a vote for it", as
   });
   // The page shows what was proposed on Ethereum, not the indexer's story.
   await expect(p.locator("h1").first()).toContainText("own rpcs case");
-  await expect(panelOf(p).getByTestId("l1-vote-stopped")).toContainText(
-    "differs"
+  await expect(p.getByTestId("l1-proposal-mismatch")).not.toContainText(
+    "disabled"
   );
-  await expect(panelOf(p).getByTestId("l1-vote-submit")).toBeDisabled();
+  // The mismatch warns; it does not stop the vote on the text shown.
+  const panel = panelOf(p);
+  await expect(panel.getByTestId("l1-vote-stopped")).toHaveCount(0);
+  await expect(panel.getByTestId("l1-vote-submit")).toBeEnabled({
+    timeout: 120_000,
+  });
+  await panel.getByTestId("l1-vote-support-for").click();
+  await panel.getByTestId("l1-vote-submit").click();
+  await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
+    timeout: 10 * 60_000,
+  });
+  await until("the vote is indexed", async () =>
+    (await votes()).some((v) => v.voter === w.rewrite!.address.toLowerCase())
+  );
 });
 
 test("with no indexer at all, a delegate votes on their own RPCs", async ({

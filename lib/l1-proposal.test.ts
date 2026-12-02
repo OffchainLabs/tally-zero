@@ -100,13 +100,16 @@ describe("l1ProposalView", () => {
     });
   });
 
-  it("shows Ethereum's text and blocks the vote when the indexer's differs", () => {
+  it("shows Ethereum's text and flags, but does not block, the vote when the indexer's differs", () => {
     const v = view({
       entry: { ...entry, description: "# Harmless housekeeping" },
     })!;
     expect(v.description).toBe("# Recover the bridge");
-    expect(v).toMatchObject({ verified: false, mismatch: true });
-    expect(v.voteBlocked).toMatch(/differs/);
+    expect(v).toMatchObject({
+      verified: false,
+      mismatch: true,
+      voteBlocked: null,
+    });
   });
 
   it("stands on Ethereum alone when the indexer is unreachable", () => {
