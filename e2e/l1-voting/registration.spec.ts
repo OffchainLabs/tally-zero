@@ -3,8 +3,8 @@
  * L1 voting registration in the browser: an EOA delegate names a separate voting address on
  * Arbitrum One, which becomes provable once an assertion confirms and is then accepted on
  * Ethereum; a Safe delegate revokes its voting address and names a new one through a Safe
- * transaction. Accounts come from the indexer repo's scenario CLI. A Safe registering through
- * the Safe Transaction Service is safe-service.spec.ts.
+ * transaction, approved and executed on chain by its owners. Accounts come from the indexer
+ * repo's scenario CLI.
  *
  * Runs on the stack e2e/l1-voting/run-worst-case.sh boots:
  *   SPECS=e2e/l1-voting/registration.spec.ts e2e/l1-voting/run-worst-case.sh

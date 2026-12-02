@@ -123,7 +123,6 @@ boot_stack() {
 }
 
 SPECS="${SPECS:-$(cd "$FRONTEND_DIR" && ls e2e/l1-voting/*.spec.ts 2>/dev/null | tr "\n" " ")}"
-SAFE_TXS_PORT="${SAFE_TXS_PORT:-28888}"
 
 # Each spec gets its own fresh stack: anvil keeps every mined L1 block's state (~300 KB each) and
 # litro's image cannot prune it, so one chain running every spec grows past the VM's disk and
@@ -132,18 +131,10 @@ overall=0
 for spec in $SPECS; do
   name="$(basename "$spec" .spec.ts)"
   boot_stack
-  service_url=""
-  if [ "$name" = "safe-service" ]; then
-    step "Safe Transaction Service (:$SAFE_TXS_PORT)"
-    SAFE_TXS_PORT="$SAFE_TXS_PORT" "$FRONTEND_DIR/e2e/l1-voting/safe-tx-service.sh" up 2>&1 | tail -1 | tee -a "$ART/run.log"
-    service_url="http://127.0.0.1:$SAFE_TXS_PORT"
-  fi
   step "frontend + $spec (videos in $ART/videos)"
   # A failing spec must not end the run (errexit + pipefail would): record it and go on.
   set +e
-  # Only with the service: the frontend validates it as a URL, so an empty value fails the build.
-  (cd "$FRONTEND_DIR" && unset NEXT_PUBLIC_SAFE_TX_SERVICE_URL && \
-  { [ -z "$service_url" ] || export NEXT_PUBLIC_SAFE_TX_SERVICE_URL="$service_url"; } && \
+  (cd "$FRONTEND_DIR" && \
   WORST_CASE_INDEXER_REPO="$INDEXER_REPO" \
   WORST_CASE_RPC_CONTROL="http://127.0.0.1:$PROXY_CONTROL" \
   GOVERNANCE_INDEXER_URL="$E2E_INDEXER_URL" \
@@ -160,7 +151,6 @@ for spec in $SPECS; do
   step "$spec exit $status"
   if [ "$status" -ne 0 ]; then overall=$status; fi
   cleanup
-  [ "$name" = "safe-service" ] && "$FRONTEND_DIR/e2e/l1-voting/safe-tx-service.sh" down
   PIDS=()
 done
 step "artifacts in $ART (exit $overall)"
