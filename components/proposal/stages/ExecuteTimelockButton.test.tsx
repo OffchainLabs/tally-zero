@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   getGasPrice: vi.fn(),
   readContract: vi.fn(),
+  getBalance: vi.fn(),
   isWrongNetwork: false,
   estimate: { error: null, isError: false, isLoading: false } as {
     error: Error | null;
@@ -76,6 +77,7 @@ vi.mock("wagmi", () => ({
     return {
       getGasPrice: mocks.getGasPrice,
       readContract: mocks.readContract,
+      getBalance: mocks.getBalance,
     };
   },
   useSendTransaction: () => ({
@@ -170,6 +172,7 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
     vi.clearAllMocks();
     mocks.ensure.mockResolvedValue(undefined);
     mocks.getGasPrice.mockResolvedValue(BigInt(1));
+    mocks.getBalance.mockResolvedValue(BigInt(0));
     mocks.isWrongNetwork = false;
     mocks.estimate = { error: null, isError: false, isLoading: false };
     mocks.sentHash = undefined;
@@ -403,6 +406,46 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
         await vi.advanceTimersByTimeAsync(30_000);
       });
       await waitFor(() => expect(mocks.getGasPrice).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends nothing and shows no amount when the timelock holds the ETH", async () => {
+    mocks.getBalance.mockResolvedValue(BigInt(10));
+    const { getByText, queryByText } = renderButton(execution);
+    await waitFor(() =>
+      expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+        expect.objectContaining({ value: BigInt(0) })
+      )
+    );
+    expect(queryByText(/^Sends /)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(getByText("Execute Operation"));
+    });
+    expect(mocks.sendTransaction.mock.calls[0][0]).toMatchObject({
+      to: TIMELOCK,
+      value: BigInt(0),
+      chainId: 1,
+    });
+  });
+
+  it("sends and shows only the part the timelock lacks", async () => {
+    mocks.getBalance.mockResolvedValue(BigInt(1));
+    const { findByText } = renderButton(execution);
+    expect(await findByText("Sends 0.000000000000000002 ETH")).toBeTruthy();
+  });
+
+  it("re-reads the timelock's balance about every 30 seconds when the calls carry value", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderButton(execution);
+      await waitFor(() => expect(mocks.getBalance).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      await waitFor(() => expect(mocks.getBalance).toHaveBeenCalledTimes(2));
     } finally {
       vi.useRealTimers();
     }

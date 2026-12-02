@@ -164,6 +164,7 @@ const INBOX_ABI = parseAbi([
 /** The reads `timelockExecutionValue` makes; a viem public client fits */
 export interface ExecutionValueClient {
   getGasPrice(): Promise<bigint>;
+  getBalance(args: { address: Address }): Promise<bigint>;
   readContract(args: {
     address: Address;
     abi: typeof INBOX_ABI;
@@ -173,14 +174,31 @@ export interface ExecutionValueClient {
 }
 
 /**
- * The ETH an execution sends. A call to the L1 timelock's retryable magic
- * address pays its ticket from the execution's value: twice the submission fee
- * at today's gas price, the L2 gas, and the L2 call value, as gov-tracker's
- * `calculateRetryableExecutionValue` prices it. The fee is read only from the
- * Arbitrum One or Nova inbox; any other inbox throws. Other calls send their
- * scheduled value.
+ * The ETH an execution sends: what its calls need, less what the timelock
+ * already holds, never below zero. The timelock pays every call, and every
+ * retryable ticket, out of its own balance, which `msg.value` only tops up.
  */
 export async function timelockExecutionValue(
+  execution: TimelockExecution,
+  client: ExecutionValueClient
+): Promise<bigint> {
+  const required = await timelockExecutionCost(execution, client);
+  if (required === BigInt(0)) return required;
+  const balance = await client.getBalance({
+    address: execution.timelockAddress as Address,
+  });
+  return required > balance ? required - balance : BigInt(0);
+}
+
+/**
+ * The ETH an execution's calls need. A call to the L1 timelock's retryable
+ * magic address costs twice the submission fee at today's gas price, the L2
+ * gas, and the L2 call value, as gov-tracker's
+ * `calculateRetryableExecutionValue` prices it. The fee is read only from the
+ * Arbitrum One or Nova inbox; any other inbox throws. Other calls cost their
+ * scheduled value.
+ */
+async function timelockExecutionCost(
   execution: TimelockExecution,
   client: ExecutionValueClient
 ): Promise<bigint> {

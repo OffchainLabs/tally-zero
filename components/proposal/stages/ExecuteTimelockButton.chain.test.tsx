@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   useEstimateGas: vi.fn(),
   useWaitForTransactionReceipt: vi.fn(),
   useReadContract: vi.fn(),
+  getBalance: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
 
@@ -43,6 +44,7 @@ vi.mock("wagmi", () => ({
   usePublicClient: () => ({
     getGasPrice: async () => BigInt(1),
     readContract: vi.fn(),
+    getBalance: mocks.getBalance,
   }),
   useSendTransaction: () => ({
     data: undefined,
@@ -65,19 +67,45 @@ const params = {
   predecessor: ZERO_BYTES32,
 };
 
-const operation: TimelockOperationInfo = {
-  ...params,
-  operationId: hashOperation({
+function operationWithValue(value: string): TimelockOperationInfo {
+  return {
     ...params,
-    value: BigNumber.from(0),
-    salt: ZERO_BYTES32,
-  }),
-  delay: "0",
-  txHash: ZERO_BYTES32,
-  blockNumber: 1,
-  timestamp: 1,
-  timelockAddress: ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
-};
+    value,
+    operationId: hashOperation({
+      ...params,
+      value: BigNumber.from(value),
+      salt: ZERO_BYTES32,
+    }),
+    delay: "0",
+    txHash: ZERO_BYTES32,
+    blockNumber: 1,
+    timestamp: 1,
+    timelockAddress: ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+  };
+}
+
+const operation = operationWithValue("0");
+
+// The transaction the tracker sent before indexer operations existed
+function sentOnMain(op: TimelockOperationInfo) {
+  const before = prepareTimelockExecuteCalldata(
+    op.timelockAddress,
+    {
+      target: op.target,
+      value: BigNumber.from(op.value),
+      data: op.data,
+      predecessor: op.predecessor,
+      salt: ZERO_BYTES32,
+    },
+    op.operationId
+  );
+  return {
+    to: before.to,
+    data: before.data,
+    value: BigInt(before.value),
+    chainId: ARBITRUM_CHAIN_ID,
+  };
+}
 
 function connectOn(chainId: number) {
   mocks.useAccount.mockReturnValue({
@@ -88,15 +116,29 @@ function connectOn(chainId: number) {
   mocks.useChainId.mockReturnValue(chainId);
 }
 
-function renderButton(timelockAddress = operation.timelockAddress) {
+function renderButton(op: TimelockOperationInfo = operation) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <ExecuteTimelockButton operation={{ ...operation, timelockAddress }} />
+      <ExecuteTimelockButton operation={op} />
     </QueryClientProvider>
   );
+}
+
+async function clickExecute(view: ReturnType<typeof renderButton>) {
+  await waitFor(() =>
+    expect(
+      (
+        view.getByRole("button", {
+          name: "Execute Operation",
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(false)
+  );
+  fireEvent.click(view.getByRole("button", { name: "Execute Operation" }));
+  await waitFor(() => expect(mocks.sendTransaction).toHaveBeenCalled());
 }
 
 describe("ExecuteTimelockButton chain pinning", () => {
@@ -112,6 +154,7 @@ describe("ExecuteTimelockButton chain pinning", () => {
       isSuccess: false,
     });
     mocks.switchChainAsync.mockResolvedValue(undefined);
+    mocks.getBalance.mockResolvedValue(BigInt(0));
     // The timelock reports the operation ready since long ago
     mocks.useReadContract.mockReturnValue({
       data: BigInt(1_600_000_000),
@@ -160,17 +203,30 @@ describe("ExecuteTimelockButton chain pinning", () => {
     );
     expect(mocks.switchChainAsync).not.toHaveBeenCalled();
 
-    // The same transaction the tracker sent before indexer operations existed
-    const before = prepareTimelockExecuteCalldata(
-      operation.timelockAddress,
-      { ...params, value: BigNumber.from(0), salt: ZERO_BYTES32 },
-      operation.operationId
-    );
+    expect(mocks.sendTransaction).toHaveBeenCalledWith(sentOnMain(operation));
+    // An operation without value needs no balance
+    expect(mocks.getBalance).not.toHaveBeenCalled();
+  });
+
+  it("sends a scheduled value from an empty timelock as before", async () => {
+    const op = operationWithValue("7");
+    await clickExecute(renderButton(op));
+
+    expect(mocks.getBalance).toHaveBeenCalledWith({
+      address: ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+    });
+    expect(mocks.sendTransaction).toHaveBeenCalledWith(sentOnMain(op));
+    expect(sentOnMain(op).value).toBe(BigInt(7));
+  });
+
+  it("sends no value when the timelock already holds it", async () => {
+    mocks.getBalance.mockResolvedValue(BigInt(100));
+    const op = operationWithValue("7");
+    await clickExecute(renderButton(op));
+
     expect(mocks.sendTransaction).toHaveBeenCalledWith({
-      to: before.to,
-      data: before.data,
-      value: BigInt(before.value),
-      chainId: ARBITRUM_CHAIN_ID,
+      ...sentOnMain(op),
+      value: BigInt(0),
     });
   });
 
@@ -193,7 +249,7 @@ describe("ExecuteTimelockButton chain pinning", () => {
 
   it("offers Execute on the Core timelock too, whatever the address case", async () => {
     const core = ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK.toLowerCase();
-    const view = renderButton(core);
+    const view = renderButton({ ...operation, timelockAddress: core });
 
     await waitFor(() =>
       expect(
@@ -214,7 +270,10 @@ describe("ExecuteTimelockButton chain pinning", () => {
   });
 
   it("offers nothing for an operation that is not on a DAO timelock", () => {
-    const view = renderButton(EXECUTOR);
+    const view = renderButton({
+      ...operation,
+      timelockAddress: EXECUTOR,
+    });
 
     expect(view.container.textContent).toBe("");
     expect(view.queryByRole("button")).toBeNull();

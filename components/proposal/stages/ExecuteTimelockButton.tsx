@@ -166,15 +166,18 @@ export function ExecuteTimelockButton({
     [effectiveSalt, onDaoTimelock, execution]
   );
 
-  // Retryable tickets created by an L1 timelock are paid at execution time.
-  const needsPricing = hasRetryableCalls(execution);
+  // The quote moves with the gas price when the execution creates retryable
+  // tickets, and with the timelock's balance whenever the calls need ETH, so
+  // it is read again while shown and the amount sent stays recent.
+  const needsRequote =
+    hasRetryableCalls(execution) ||
+    execution.calls.some((call) => BigInt(call.value) > BigInt(0));
   const { data: value, error: valueError } = useQuery({
     queryKey: ["timelock-execution-value", chainId, executionKey],
     queryFn: () => timelockExecutionValue(execution, client!),
     enabled: !!client && onDaoTimelock && isReady,
-    staleTime: needsPricing ? 30_000 : Infinity,
-    // A retryable's price follows the gas price, so the quote sent stays recent
-    refetchInterval: needsPricing ? 30_000 : false,
+    staleTime: needsRequote ? 30_000 : Infinity,
+    refetchInterval: needsRequote ? 30_000 : false,
   });
 
   const prepared =

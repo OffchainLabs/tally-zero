@@ -214,14 +214,44 @@ describe("isKnownTimelock", () => {
 });
 
 describe("timelockExecutionValue", () => {
-  function client(fee: bigint): ExecutionValueClient & {
+  function client(
+    fee: bigint,
+    balance = BigInt(0)
+  ): ExecutionValueClient & {
     readContract: ReturnType<typeof vi.fn>;
+    getBalance: ReturnType<typeof vi.fn>;
   } {
     return {
       getGasPrice: vi.fn(async () => BigInt(7)),
       readContract: vi.fn(async () => fee),
+      getBalance: vi.fn(async () => balance),
     };
   }
+
+  const plainCall = (value: string) =>
+    execution({ calls: [{ target: TARGET, value, data: "0x" }] });
+
+  it("sends nothing when the timelock's balance covers the calls", async () => {
+    const c = client(BigInt(0), BigInt(10));
+    expect(await timelockExecutionValue(plainCall("5"), c)).toBe(BigInt(0));
+    expect(c.getBalance).toHaveBeenCalledWith({ address: TIMELOCK });
+  });
+
+  it("sends the full value from an empty timelock", async () => {
+    const c = client(BigInt(0), BigInt(0));
+    expect(await timelockExecutionValue(plainCall("5"), c)).toBe(BigInt(5));
+  });
+
+  it("sends the part a partly funded timelock lacks", async () => {
+    const c = client(BigInt(0), BigInt(2));
+    expect(await timelockExecutionValue(plainCall("5"), c)).toBe(BigInt(3));
+  });
+
+  it("reads no balance when the calls carry no value", async () => {
+    const c = client(BigInt(0), BigInt(10));
+    expect(await timelockExecutionValue(plainCall("0"), c)).toBe(BigInt(0));
+    expect(c.getBalance).not.toHaveBeenCalled();
+  });
 
   it("sends the scheduled values when no call creates a retryable", async () => {
     const c = client(BigInt(0));
@@ -251,6 +281,10 @@ describe("timelockExecutionValue", () => {
 
     // 2 * 1000 + 100 * 3 + 11, plus the plain call's 4
     expect(await timelockExecutionValue(op, c)).toBe(BigInt(2315));
+    // The same price, less what the timelock already holds
+    expect(
+      await timelockExecutionValue(op, client(BigInt(1000), BigInt(15)))
+    ).toBe(BigInt(2300));
     expect(c.readContract).toHaveBeenCalledWith(
       expect.objectContaining({
         address: INBOX,
