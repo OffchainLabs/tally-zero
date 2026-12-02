@@ -2,7 +2,7 @@
 
 import { useAppKit } from "@reown/appkit/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   type Address,
@@ -13,36 +13,28 @@ import {
   isAddressEqual,
   zeroAddress,
 } from "viem";
-import {
-  useAccount,
-  usePublicClient,
-  useSignTypedData,
-  useWriteContract,
-} from "wagmi";
+import { useAccount, usePublicClient, useWriteContract } from "wagmi";
 
 import { Button } from "@/components/ui/Button";
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
-import { useEnsureChain } from "@/hooks/use-ensure-chain";
+import {
+  type EnsureChainResult,
+  useEnsureChain,
+} from "@/hooks/use-ensure-chain";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-deployment";
 import { useSiwe } from "@/hooks/use-siwe";
+import { addressesEqual } from "@/lib/address-utils";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { l1VotingApi } from "@/lib/l1-voting/api";
 import {
   approvalsIfExecutedBy,
   execArgs,
-  mergedSignatures,
   prevalidatedSignatures,
   readSafeTx,
   SAFE_ABI,
   type SafeTxState,
-  safeTxTypedData,
 } from "@/lib/l1-voting/safe";
-import {
-  ecdsaConfirmations,
-  safeTxServiceClient,
-  safeTxServiceUrl,
-} from "@/lib/l1-voting/safe-tx-service";
 
 function Row({
   label,
@@ -59,12 +51,24 @@ function Row({
   );
 }
 
+/** A failed network switch, which `useEnsureChain` has already toasted */
+class ChainSwitchError extends Error {}
+
+function reportedSwitch(chain: EnsureChainResult): EnsureChainResult {
+  return {
+    ...chain,
+    ensure: () =>
+      chain.ensure().catch((error: unknown) => {
+        throw new ChainSwitchError(getErrorMessage(error, "switch network"));
+      }),
+  };
+}
+
 /**
  * Register for L1 voting. A delegate names, on Arbitrum One, the Ethereum address that votes for
  * it (required for a contract delegate such as a Safe; an EOA delegate can sign at vote time
  * instead), and that Ethereum address accepts the delegate on Ethereum. A Safe delegate's claim
- * goes through the Safe: owners approve the transaction (on chain, or by signing it into the Safe
- * Transaction Service where one serves the chain), and one executes it.
+ * goes through the Safe: owners approve the transaction on chain, and one executes it.
  */
 export function L1Registration() {
   const { address, isConnected } = useAccount();
@@ -74,15 +78,9 @@ export function L1Registration() {
   const l1 = l1VotingChainId();
   const l2Client = usePublicClient({ chainId: l2 });
   const l1Client = usePublicClient({ chainId: l1 });
-  const ensureL2 = useEnsureChain(l2);
-  const ensureL1 = useEnsureChain(l1);
+  const ensureL2 = reportedSwitch(useEnsureChain(l2));
+  const ensureL1 = reportedSwitch(useEnsureChain(l1));
   const { writeContractAsync } = useWriteContract();
-  const { signTypedDataAsync } = useSignTypedData();
-  const serviceUrl = safeTxServiceUrl(l2);
-  const service = useMemo(
-    () => (serviceUrl ? safeTxServiceClient(serviceUrl) : null),
-    [serviceUrl]
-  );
 
   const [delegateInput, setDelegateInput] = useState("");
   const [l1VoterInput, setL1VoterInput] = useState("");
@@ -99,7 +97,11 @@ export function L1Registration() {
   const l1Voter = isAddress(l1VoterInput) ? getAddress(l1VoterInput) : null;
 
   const { deployment, isPending: deploymentPending } = useL1VotingDeployment();
-  const { data: status, refetch: refetchStatus } = useQuery({
+  const {
+    data: status,
+    isError: statusFailed,
+    refetch: refetchStatus,
+  } = useQuery({
     queryKey: ["l1-voting", "registration", delegate],
     queryFn: () => l1VotingApi.registration(delegate!),
     enabled: !!delegate,
@@ -125,24 +127,12 @@ export function L1Registration() {
     enabled: !!address && !!deployment && !!l1Client,
   });
 
-  // null: the service has never seen this transaction
-  const { data: serviceConfirmations, refetch: refetchConfirmations } =
-    useQuery({
-      queryKey: ["l1-voting", "safe-service", safeTx?.safeTxHash],
-      queryFn: () => service!.confirmations(safeTx!.safeTxHash),
-      enabled: !!service && !!safeTx,
-      refetchInterval: 15_000,
-    });
-  const offchainSignatures = serviceConfirmations
-    ? ecdsaConfirmations(serviceConfirmations)
-    : [];
-
   async function act(label: string, run: () => Promise<void>) {
     setBusy(label);
     try {
       await run();
     } catch (error) {
-      if (!isUserRejectedError(error))
+      if (!(error instanceof ChainSwitchError) && !isUserRejectedError(error))
         toast.error(getErrorMessage(error, label), { id: "l1-registration" });
     } finally {
       setBusy(null);
@@ -183,12 +173,12 @@ export function L1Registration() {
 
   const prepareSafeTx = () =>
     act("prepare Safe transaction", async () => {
-      setSafeTx(await readSafeTx(l2Client!, delegate!, claimCall()));
+      setSafeTx(await readSafeTx(l2Client!, delegate!, claimCall(), l2));
     });
 
   const refreshSafeTx = async () => {
     if (safeTx)
-      setSafeTx(await readSafeTx(l2Client!, safeTx.safe, safeTx.call));
+      setSafeTx(await readSafeTx(l2Client!, safeTx.safe, safeTx.call, l2));
   };
 
   const approveSafeTx = () =>
@@ -206,42 +196,21 @@ export function L1Registration() {
       await refreshSafeTx();
     });
 
-  /** The connected owner's EIP-712 signature over the Safe transaction */
-  async function signSafeTx(state: SafeTxState) {
-    // Wallets refuse typed data whose domain chain is not the active one.
-    await ensureL2.ensure();
-    return signTypedDataAsync({
-      account: address,
-      ...safeTxTypedData(state, l2),
-    });
-  }
-
-  const proposeToService = () =>
-    act("propose to Safe owners", async () => {
-      const signature = await signSafeTx(safeTx!);
-      await service!.propose(safeTx!, address!, signature);
-      await refetchConfirmations();
-      toast.success("Proposed to the Safe's owners");
-    });
-
-  const confirmOnService = () =>
-    act("sign in the Safe service", async () => {
-      const signature = await signSafeTx(safeTx!);
-      await service!.confirm(safeTx!.safeTxHash, signature);
-      await refetchConfirmations();
-    });
-
   const executeSafeTx = () =>
     act("execute Safe transaction", async () => {
       await ensureL2.ensure();
-      const fresh = await readSafeTx(l2Client!, safeTx!.safe, safeTx!.call);
-      // Off-chain signatures only count for the transaction they signed.
-      const offchain =
-        service && fresh.safeTxHash === safeTx!.safeTxHash
-          ? ecdsaConfirmations(
-              (await service.confirmations(fresh.safeTxHash)) ?? []
-            )
-          : [];
+      const fresh = await readSafeTx(l2Client!, safeTx!.safe, safeTx!.call, l2);
+      // Approvals are for one hash at one nonce. If another transaction used the nonce, or owners
+      // or the threshold changed, show the Safe as it is now and ask the wallet for nothing.
+      if (
+        fresh.safeTxHash !== safeTx!.safeTxHash ||
+        approvalsIfExecutedBy(fresh, address) < fresh.threshold
+      ) {
+        setSafeTx(fresh);
+        throw new Error(
+          "The Safe moved on since this transaction was prepared, so approvals have to be collected again. The panel shows its current state."
+        );
+      }
       await waitL2(
         await writeContractAsync({
           address: fresh.safe,
@@ -249,9 +218,7 @@ export function L1Registration() {
           functionName: "execTransaction",
           args: [
             ...execArgs(fresh.call),
-            offchain.length > 0
-              ? mergedSignatures(fresh, offchain, address)
-              : prevalidatedSignatures(fresh.approvedBy, address),
+            prevalidatedSignatures(fresh, address),
           ],
           chainId: l2,
         })
@@ -299,13 +266,17 @@ export function L1Registration() {
 
   const owner =
     safeTx && address && safeTx.owners.some((o) => isAddressEqual(o, address));
-  const offchainSigners = offchainSignatures.map((s) => s.owner);
-  const reachable = safeTx
-    ? approvalsIfExecutedBy(safeTx, address, offchainSigners)
-    : 0;
-  const proposedToService = !!serviceConfirmations;
-  const signedOnService =
-    !!address && offchainSigners.some((o) => isAddressEqual(o, address));
+  const approvals = safeTx ? approvalsIfExecutedBy(safeTx, undefined) : 0;
+  const reachable = safeTx ? approvalsIfExecutedBy(safeTx, address) : 0;
+  // Once the delegate has named its voting address on Arbitrum One, only that address can accept.
+  // The name comes from the indexer, so it counts only when it is an address.
+  const namedVoter =
+    status?.l2Claim &&
+    !status.l2Claim.revoked &&
+    isAddress(status.l2Claim.l1Address)
+      ? getAddress(status.l2Claim.l1Address)
+      : null;
+  const otherVoterNamed = !!namedVoter && !addressesEqual(namedVoter, address);
   const acceptedOnL1 =
     !!myL1Claim &&
     !!delegate &&
@@ -346,9 +317,11 @@ export function L1Registration() {
             {status.l2Claim && !status.l2Claim.revoked && (
               <Row label="Visible on Ethereum">
                 <span data-testid="l1-reg-provable">
-                  {status.l2ClaimProvable
-                    ? "yes"
-                    : "not yet — waits for Arbitrum to confirm the block it is in (about a week on mainnet)"}
+                  {status.l2ClaimProvable === null
+                    ? "unknown"
+                    : status.l2ClaimProvable
+                      ? "yes"
+                      : "not yet — waits for Arbitrum to confirm the block it is in (about a week on mainnet)"}
                 </span>
               </Row>
             )}
@@ -360,6 +333,16 @@ export function L1Registration() {
               </span>
             </Row>
           </div>
+        )}
+        {statusFailed && (
+          <p
+            className="text-sm text-destructive"
+            data-testid="l1-reg-status-error"
+          >
+            {status
+              ? "Could not refresh the registration status, so it may be out of date."
+              : "Could not load the registration status."}
+          </p>
         )}
       </section>
 
@@ -398,32 +381,17 @@ export function L1Registration() {
               </Row>
               <Row label="Approvals">
                 <span data-testid="safe-approvals">
-                  {safeTx.approvedBy.length} of {safeTx.threshold}
+                  {approvals} of {safeTx.threshold}
                   {owner
                     ? ` (${reachable} counting yours when you execute)`
                     : ""}
                 </span>
               </Row>
-              {service && (
-                <Row label="Signed via Safe service">
-                  <span data-testid="safe-service-confirmations">
-                    {proposedToService
-                      ? offchainSigners.length
-                        ? offchainSigners.join(", ")
-                        : "nobody yet"
-                      : "not proposed yet"}
-                  </span>
-                </Row>
-              )}
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
-                  onClick={() =>
-                    act("refresh", async () => {
-                      await refreshSafeTx();
-                      if (service) await refetchConfirmations();
-                    })
-                  }
+                  disabled={!!busy}
+                  onClick={() => act("refresh", refreshSafeTx)}
                 >
                   Refresh approvals
                 </Button>
@@ -435,26 +403,6 @@ export function L1Registration() {
                     onClick={approveSafeTx}
                   >
                     Approve
-                  </Button>
-                )}
-                {owner && service && !proposedToService && (
-                  <Button
-                    variant="outline"
-                    data-testid="safe-service-propose"
-                    disabled={!!busy}
-                    onClick={proposeToService}
-                  >
-                    Propose to Safe owners
-                  </Button>
-                )}
-                {owner && service && proposedToService && !signedOnService && (
-                  <Button
-                    variant="outline"
-                    data-testid="safe-service-confirm"
-                    disabled={!!busy}
-                    onClick={confirmOnService}
-                  >
-                    Sign in Safe service
                   </Button>
                 )}
                 <Button
@@ -493,21 +441,32 @@ export function L1Registration() {
       <section className="space-y-3">
         <h3 className="font-semibold">2. On Ethereum: accept the delegate</h3>
         <p className="text-sm text-muted-foreground">
-          From the voting address{address ? ` (${address})` : ""}: name the
-          delegate whose power it casts. Once per address.
+          {otherVoterNamed
+            ? "From the connected address"
+            : "From the voting address"}
+          {address ? ` (${address})` : ""}: name the delegate whose power it
+          casts. Once per address.
         </p>
         {acceptedOnL1 ? (
           <p className="text-sm text-green-700" data-testid="l1-reg-l1-done">
             This address accepts {delegate} on Ethereum.
           </p>
         ) : (
-          <Button
-            data-testid="l1-reg-l1-submit"
-            disabled={!delegate || !deployment || !!busy}
-            onClick={claimOnL1}
-          >
-            Accept on Ethereum
-          </Button>
+          <>
+            <Button
+              data-testid="l1-reg-l1-submit"
+              disabled={!delegate || !deployment || !!busy || otherVoterNamed}
+              onClick={claimOnL1}
+            >
+              Accept on Ethereum
+            </Button>
+            {otherVoterNamed && (
+              <p className="text-xs text-muted-foreground">
+                Connect {namedVoter}, the voting address this delegate named on
+                Arbitrum One, to accept.
+              </p>
+            )}
+          </>
         )}
       </section>
     </div>
