@@ -661,4 +661,25 @@ describe("indexerTimelockExecution", () => {
       indexerTimelockExecution({ ...ready, type: "PROPOSAL_QUEUED" }, NOW)
     ).toBeNull();
   });
+
+  it("returns null when a call cannot be encoded", () => {
+    const withCall = (bad: Record<string, unknown>) =>
+      indexerTimelockExecution(
+        {
+          ...ready,
+          detail: {
+            ...ready.detail!,
+            operations: [call, { ...call, ...bad } as typeof call],
+          },
+        },
+        NOW
+      );
+    expect(withCall({ target: null })).toBeNull();
+    expect(withCall({ target: "0x1234" })).toBeNull();
+    expect(withCall({ value: "1.5" })).toBeNull();
+    expect(withCall({ value: "-1" })).toBeNull();
+    expect(withCall({ data: "0xzz" })).toBeNull();
+    expect(withCall({ data: "0x123" })).toBeNull();
+    expect(withCall({})).not.toBeNull();
+  });
 });

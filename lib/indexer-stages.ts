@@ -8,6 +8,8 @@
  * Arbitrum One governors (`NEXT_PUBLIC_STAGES_SOURCE=indexer`).
  */
 
+import { isAddress } from "viem";
+
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { env } from "@/env";
 import {
@@ -88,6 +90,18 @@ function toBigInt(value: string | null | undefined): bigint | null {
 
 function isBytes32(value: unknown): value is string {
   return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
+}
+
+/** A call the execute calldata can encode: an address, a decimal value, hex data */
+function isEncodableCall(call: IndexerTimelockCall): boolean {
+  return (
+    typeof call.target === "string" &&
+    isAddress(call.target) &&
+    typeof call.value === "string" &&
+    /^\d+$/.test(call.value) &&
+    typeof call.data === "string" &&
+    /^0x([0-9a-fA-F]{2})*$/.test(call.data)
+  );
 }
 
 /** Retryable legs that decide this stage; a foreign leg belongs to another operation */
@@ -384,7 +398,7 @@ export function indexerTimelockExecution(
   if (!detail?.operationId || !detail.timelockAddress) return null;
   if (!isBytes32(detail.salt)) return null;
   const calls = detail.operations ?? [];
-  if (calls.length === 0) return null;
+  if (calls.length === 0 || !calls.every(isEncodableCall)) return null;
   return {
     operationId: detail.operationId,
     timelockAddress: detail.timelockAddress,
