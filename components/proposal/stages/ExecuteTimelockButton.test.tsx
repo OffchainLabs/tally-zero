@@ -18,6 +18,8 @@ import {
 } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ADDRESSES } from "@gzeoneth/gov-tracker";
+
 import type { TimelockExecution } from "@/lib/timelock-execution";
 
 import { ExecuteTimelockButton } from "./ExecuteTimelockButton";
@@ -64,7 +66,7 @@ vi.mock("wagmi", () => ({
 const TIMELOCK_ABI = parseAbi([
   "function executeBatch(address[] targets, uint256[] values, bytes[] payloads, bytes32 predecessor, bytes32 salt) payable",
 ]);
-const TIMELOCK = getAddress("0x0000000000000000000000000000000000000ae1");
+const TIMELOCK = getAddress(ADDRESSES.L1_TIMELOCK);
 const TARGET = getAddress("0x00000000000000000000000000000000000000a1");
 const SALT = `0x${"22".repeat(32)}` as Hex;
 const ZERO = `0x${"0".repeat(64)}` as Hex;
@@ -130,6 +132,15 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
       ZERO,
       SALT,
     ]);
+  });
+
+  it("offers nothing on Ethereum for a timelock that is not the DAO's", () => {
+    const { container } = renderButton({
+      ...execution,
+      timelockAddress: ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK,
+    });
+
+    expect(container.textContent).toBe("");
   });
 
   it("asks for the salt when the indexer's does not produce the id", () => {
