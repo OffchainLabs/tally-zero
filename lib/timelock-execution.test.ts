@@ -7,9 +7,12 @@ import {
   parseAbiParameters,
   type Hex,
 } from "viem";
+import { mainnet } from "viem/chains";
 import { describe, expect, it, vi } from "vitest";
 
 import { ADDRESSES } from "@gzeoneth/gov-tracker";
+
+import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 
 import {
   encodeTimelockExecution,
@@ -30,6 +33,11 @@ const MAGIC = "0xa723C008e76E379c55599D2E4d93879BeaFDa79C";
 const INBOX = "0x4Dbd4fc535Ac27206064B68FfCf827b0A60BAB3f";
 const SALT = `0x${"22".repeat(32)}` as Hex;
 const PREDECESSOR = ZERO_BYTES32 as Hex;
+// The one timelock that turns a call to the magic address into a ticket
+const CORE_L1 = {
+  timelockAddress: ADDRESSES.L1_TIMELOCK,
+  chainId: mainnet.id,
+};
 
 const TIMELOCK_ABI = parseAbi([
   "function execute(address target, uint256 value, bytes payload, bytes32 predecessor, bytes32 salt) payable",
@@ -159,11 +167,14 @@ describe("encodeTimelockExecution", () => {
 });
 
 describe("hasRetryableCalls", () => {
-  const withTarget = (target: string): TimelockExecution => ({
+  const withTarget = (
+    target: string,
+    on: Pick<TimelockExecution, "timelockAddress" | "chainId"> = CORE_L1
+  ): TimelockExecution => ({
     operationId: ZERO_BYTES32,
-    timelockAddress: TIMELOCK,
     calls: [{ target, value: "0", data: "0x" }],
     predecessor: PREDECESSOR,
+    ...on,
   });
 
   it("recognizes the magic address in any letter case", () => {
@@ -174,6 +185,24 @@ describe("hasRetryableCalls", () => {
   it("treats a target that is not an address as an ordinary call", () => {
     expect(hasRetryableCalls(withTarget("0x1234"))).toBe(false);
   });
+
+  it.each([
+    ["an L2 timelock", ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK, ARBITRUM_CHAIN_ID],
+    ["another timelock on Ethereum", TIMELOCK, mainnet.id],
+    [
+      "the Core L1 timelock's address on Arbitrum",
+      ADDRESSES.L1_TIMELOCK,
+      ARBITRUM_CHAIN_ID,
+    ],
+    ["an operation that names no chain", ADDRESSES.L1_TIMELOCK, undefined],
+  ])(
+    "creates no ticket from the magic address on %s",
+    (_label, timelockAddress, chainId) => {
+      expect(
+        hasRetryableCalls(withTarget(MAGIC, { timelockAddress, chainId }))
+      ).toBe(false);
+    }
+  );
 });
 
 describe("isKnownTimelock", () => {
@@ -273,6 +302,7 @@ describe("timelockExecutionValue", () => {
     );
     const c = client(BigInt(1000));
     const op = execution({
+      ...CORE_L1,
       calls: [
         { target: MAGIC, value: "0", data: retryable },
         { target: OTHER, value: "4", data: "0x" },
@@ -304,10 +334,30 @@ describe("timelockExecutionValue", () => {
     );
     const c = client(BigInt(1000));
     const op = execution({
+      ...CORE_L1,
       calls: [{ target: MAGIC, value: "0", data: retryable }],
     });
 
     await expect(timelockExecutionValue(op, c)).rejects.toThrow(/inbox/i);
+    expect(c.readContract).not.toHaveBeenCalled();
+  });
+
+  it("prices a magic-address call on any other timelock at its scheduled value", async () => {
+    const retryable = encodeAbiParameters(
+      parseAbiParameters("address, address, uint256, uint256, uint256, bytes"),
+      [INBOX, TARGET, BigInt(11), BigInt(100), BigInt(3), "0x"]
+    );
+    const c = client(BigInt(1000));
+    const op = execution({
+      timelockAddress: TIMELOCK,
+      chainId: mainnet.id,
+      calls: [{ target: MAGIC, value: "6", data: retryable }],
+    });
+
+    // A plain ArbitrumTimelock sends the 6 wei to the magic address and
+    // creates no ticket, so nothing is read from an inbox.
+    expect(await timelockExecutionValue(op, c)).toBe(BigInt(6));
+    expect(c.getGasPrice).not.toHaveBeenCalled();
     expect(c.readContract).not.toHaveBeenCalled();
   });
 });

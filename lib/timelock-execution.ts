@@ -152,9 +152,21 @@ function isRetryableCall(call: TimelockCall): boolean {
   return addressesEqual(call.target, ADDRESSES.RETRYABLE_TICKET_MAGIC);
 }
 
+/**
+ * Only the Core L1 timelock (`L1ArbitrumTimelock`) turns a call to the magic
+ * address into a retryable ticket. On the L2 timelocks, and on a plain
+ * `ArbitrumTimelock` such as the L1 voting governor's, it is an ordinary call.
+ */
+function createsRetryables(execution: TimelockExecution): boolean {
+  return (
+    execution.chainId === mainnet.id &&
+    addressesEqual(execution.timelockAddress, ADDRESSES.L1_TIMELOCK)
+  );
+}
+
 /** Whether a call creates a retryable, so its ETH is priced at execution */
 export function hasRetryableCalls(execution: TimelockExecution): boolean {
-  return execution.calls.some(isRetryableCall);
+  return createsRetryables(execution) && execution.calls.some(isRetryableCall);
 }
 
 const INBOX_ABI = parseAbi([
@@ -191,12 +203,12 @@ export async function timelockExecutionValue(
 }
 
 /**
- * The ETH an execution's calls need. A call to the L1 timelock's retryable
- * magic address costs twice the submission fee at today's gas price, the L2
- * gas, and the L2 call value, as gov-tracker's
+ * The ETH an execution's calls need. On the Core L1 timelock, a call to the
+ * retryable magic address costs twice the submission fee at today's gas price,
+ * the L2 gas, and the L2 call value, as gov-tracker's
  * `calculateRetryableExecutionValue` prices it. The fee is read only from the
- * Arbitrum One or Nova inbox; any other inbox throws. Other calls cost their
- * scheduled value.
+ * Arbitrum One or Nova inbox; any other inbox throws. Every other call costs
+ * its scheduled value.
  */
 async function timelockExecutionCost(
   execution: TimelockExecution,
