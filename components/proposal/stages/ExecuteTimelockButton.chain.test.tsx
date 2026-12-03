@@ -269,16 +269,18 @@ describe("ExecuteTimelockButton chain pinning", () => {
     );
   });
 
-  it("offers nothing for an operation that is not on a DAO timelock", () => {
+  it("says execution is not offered for an operation that is not on a DAO timelock", () => {
     const view = renderButton({
       ...operation,
       timelockAddress: EXECUTOR,
     });
 
-    expect(view.container.textContent).toBe("");
+    expect(view.container.textContent).toBe(
+      "Execution is not offered: this app does not recognize the timelock at this address."
+    );
     expect(view.queryByRole("button")).toBeNull();
     expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
-      expect.objectContaining({ to: undefined, query: { enabled: false } })
+      expect.objectContaining({ query: { enabled: false } })
     );
     expect(mocks.sendTransaction).not.toHaveBeenCalled();
   });

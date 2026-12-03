@@ -2,10 +2,9 @@
 
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-import { isLocalChainsEnabled, l2ChainId } from "@/config/chains";
+import { l2ChainId } from "@/config/chains";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import type { TimelockOperationInfo } from "@/hooks/use-timelock-operation";
-import { addressesEqual } from "@/lib/address-utils";
 import {
   computeOperationIds,
   encodeTimelockExecution,
@@ -16,7 +15,6 @@ import {
   type TimelockExecution,
   timelockExecutionValue,
 } from "@/lib/timelock-execution";
-import { ADDRESSES } from "@gzeoneth/gov-tracker";
 import { ReloadIcon } from "@radix-ui/react-icons";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -31,24 +29,6 @@ import {
   useWaitForTransactionReceipt,
 } from "wagmi";
 
-/** Execute is only offered for the DAO's own L2 timelocks */
-const DAO_L2_TIMELOCKS = [
-  ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK,
-  ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
-];
-
-/**
- * Whether the operation sits in one of the DAO's timelocks on its chain. The
- * local testnode deploys its own, so nothing is pinned there.
- */
-function isDaoTimelock(timelockAddress: string, chainId: number): boolean {
-  if (isLocalChainsEnabled()) return true;
-  const timelocks =
-    chainId === l2ChainId() ? DAO_L2_TIMELOCKS : [ADDRESSES.L1_TIMELOCK];
-  return timelocks.some((timelock) =>
-    addressesEqual(timelock, timelockAddress)
-  );
-}
 const TIMELOCK_READ_ABI = parseAbi([
   "function getTimestamp(bytes32 id) view returns (uint256)",
 ]);
@@ -100,9 +80,6 @@ export function ExecuteTimelockButton({
   const chainId = execution.chainId ?? l2ChainId();
   const { isWrongNetwork, isSwitching, ensure } = useEnsureChain(chainId);
   const client = usePublicClient({ chainId });
-  // A discovered operation comes from a CallScheduled log, which any contract
-  // can emit.
-  const onDaoTimelock = isDaoTimelock(execution.timelockAddress, chainId);
 
   // Nothing is read, priced or sent for an address that is not one of the
   // governance timelocks on this chain.
@@ -156,14 +133,14 @@ export function ExecuteTimelockButton({
 
   const encoded = useMemo(
     () =>
-      effectiveSalt && onDaoTimelock
+      effectiveSalt
         ? encodeTimelockExecution(
             execution,
             effectiveSalt.salt,
             effectiveSalt.entryPoint
           )
         : undefined,
-    [effectiveSalt, onDaoTimelock, execution]
+    [effectiveSalt, execution]
   );
 
   // The quote moves with the gas price when the execution creates retryable
@@ -175,7 +152,7 @@ export function ExecuteTimelockButton({
   const { data: value, error: valueError } = useQuery({
     queryKey: ["timelock-execution-value", chainId, executionKey],
     queryFn: () => timelockExecutionValue(execution, client!),
-    enabled: !!client && onDaoTimelock && isReady,
+    enabled: !!client && isReady,
     staleTime: needsRequote ? 30_000 : Infinity,
     refetchInterval: needsRequote ? 30_000 : false,
   });
@@ -241,7 +218,6 @@ export function ExecuteTimelockButton({
     });
   };
 
-  if (!onDaoTimelock) return null;
   if (!isKnown) {
     return (
       <div className="text-xs text-muted-foreground">

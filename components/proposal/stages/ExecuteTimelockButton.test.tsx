@@ -211,15 +211,6 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
     ]);
   });
 
-  it("offers nothing on Ethereum for a timelock that is not the DAO's", () => {
-    const { container } = renderButton({
-      ...execution,
-      timelockAddress: ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK,
-    });
-
-    expect(container.textContent).toBe("");
-  });
-
   it("says the indexer's data does not match when its salt does not produce the id", () => {
     const { getByText, queryByRole, queryByText } = renderButton({
       ...execution,
