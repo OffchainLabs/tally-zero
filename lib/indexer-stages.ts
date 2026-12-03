@@ -8,6 +8,8 @@
  * Arbitrum One governors (`NEXT_PUBLIC_STAGES_SOURCE=indexer`).
  */
 
+import { isAddress } from "viem";
+
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { env } from "@/env";
 import {
@@ -26,6 +28,7 @@ import type {
   IndexerStageType,
   IndexerTimelockCall,
 } from "@/lib/tally-data/types";
+import { isKnownTimelock } from "@/lib/timelock-execution";
 import type {
   ProposalStage,
   StageStatus,
@@ -88,6 +91,18 @@ function toBigInt(value: string | null | undefined): bigint | null {
 
 function isBytes32(value: unknown): value is string {
   return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
+}
+
+/** A call the execute calldata can encode: an address, a decimal value, hex data */
+function isEncodableCall(call: IndexerTimelockCall): boolean {
+  return (
+    typeof call.target === "string" &&
+    isAddress(call.target) &&
+    typeof call.value === "string" &&
+    /^\d+$/.test(call.value) &&
+    typeof call.data === "string" &&
+    /^0x([0-9a-fA-F]{2})*$/.test(call.data)
+  );
 }
 
 /** Retryable legs that decide this stage; a foreign leg belongs to another operation */
@@ -371,8 +386,8 @@ const ZERO_BYTES32 = `0x${"0".repeat(64)}`;
 
 /**
  * The execution inputs of a timelock stage that can run now: pending, past its
- * ETA, with its calls and a known salt. Null otherwise, including on an older
- * indexer that does not send the calls.
+ * ETA, with its calls and a known salt, on a governance timelock the app knows.
+ * Null otherwise, including on an older indexer that does not send the calls.
  */
 export function indexerTimelockExecution(
   stage: IndexerProposalStage,
@@ -384,11 +399,15 @@ export function indexerTimelockExecution(
   if (!detail?.operationId || !detail.timelockAddress) return null;
   if (!isBytes32(detail.salt)) return null;
   const calls = detail.operations ?? [];
-  if (calls.length === 0) return null;
+  if (calls.length === 0 || !calls.every(isEncodableCall)) return null;
+  // Only a governance timelock on its own chain gets a transaction built from
+  // the response.
+  const chainId = timelockChainId(stage);
+  if (!isKnownTimelock(detail.timelockAddress, chainId)) return null;
   return {
     operationId: detail.operationId,
     timelockAddress: detail.timelockAddress,
-    chainId: timelockChainId(stage),
+    chainId,
     calls,
     predecessor: isBytes32(detail.predecessor)
       ? detail.predecessor

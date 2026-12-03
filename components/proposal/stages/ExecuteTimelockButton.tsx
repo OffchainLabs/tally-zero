@@ -10,21 +10,32 @@ import {
   encodeTimelockExecution,
   findKnownSalt,
   hasRetryableCalls,
+  isKnownTimelock,
   matchEntryPoint,
-  timelockExecutionValue,
   type TimelockExecution,
+  timelockExecutionValue,
 } from "@/lib/timelock-execution";
 import { ReloadIcon } from "@radix-ui/react-icons";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { type Address, formatEther, type Hex, parseAbi } from "viem";
 import {
   useAccount,
   useEstimateGas,
   usePublicClient,
+  useReadContract,
   useSendTransaction,
   useWaitForTransactionReceipt,
 } from "wagmi";
+
+const TIMELOCK_READ_ABI = parseAbi([
+  "function getTimestamp(bytes32 id) view returns (uint256)",
+]);
+// OpenZeppelin's getTimestamp: 0 for an unknown operation, 1 once executed,
+// otherwise the time it becomes ready.
+const UNSET_TIMESTAMP = BigInt(0);
+const DONE_TIMESTAMP = BigInt(1);
 
 interface ExecuteTimelockButtonProps {
   /** A discovered single operation, or an operation's full call list */
@@ -70,6 +81,24 @@ export function ExecuteTimelockButton({
   const { isWrongNetwork, isSwitching, ensure } = useEnsureChain(chainId);
   const client = usePublicClient({ chainId });
 
+  // Nothing is read, priced or sent for an address that is not one of the
+  // governance timelocks on this chain.
+  const isKnown = isKnownTimelock(execution.timelockAddress, chainId);
+  const readiness = useReadContract({
+    address: execution.timelockAddress as Address,
+    abi: TIMELOCK_READ_ABI,
+    functionName: "getTimestamp",
+    args: [execution.operationId as Hex],
+    chainId,
+    query: { enabled: isKnown },
+  });
+  const readyAt = readiness.data;
+  const isReady =
+    isKnown &&
+    readyAt !== undefined &&
+    readyAt > DONE_TIMESTAMP &&
+    readyAt <= BigInt(Math.floor(Date.now() / 1000));
+
   const knownSalt = useMemo(() => findKnownSalt(execution), [execution]);
 
   const needsCustomSalt = !knownSalt;
@@ -114,13 +143,18 @@ export function ExecuteTimelockButton({
     [effectiveSalt, execution]
   );
 
-  // Retryable tickets created by an L1 timelock are paid at execution time.
-  const needsPricing = hasRetryableCalls(execution);
+  // The quote moves with the gas price when the execution creates retryable
+  // tickets, and with the timelock's balance whenever the calls need ETH, so
+  // it is read again while shown and the amount sent stays recent.
+  const needsRequote =
+    hasRetryableCalls(execution) ||
+    execution.calls.some((call) => BigInt(call.value) > BigInt(0));
   const { data: value, error: valueError } = useQuery({
     queryKey: ["timelock-execution-value", chainId, executionKey],
     queryFn: () => timelockExecutionValue(execution, client!),
-    enabled: !!client,
-    staleTime: needsPricing ? 30_000 : Infinity,
+    enabled: !!client && isReady,
+    staleTime: needsRequote ? 30_000 : Infinity,
+    refetchInterval: needsRequote ? 30_000 : false,
   });
 
   const prepared =
@@ -136,7 +170,7 @@ export function ExecuteTimelockButton({
     data: prepared?.data,
     value: prepared?.value,
     chainId,
-    query: { enabled: !!prepared && isConnected },
+    query: { enabled: !!prepared && isConnected && isReady },
   });
 
   const {
@@ -152,11 +186,13 @@ export function ExecuteTimelockButton({
       chainId,
     });
 
+  // Once per transaction: callers may pass a new `onSuccess` on every render.
+  const notifiedTxHash = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (isConfirmed && txHash) {
-      toast.success("Timelock operation executed successfully!");
-      onSuccess?.();
-    }
+    if (!isConfirmed || !txHash || notifiedTxHash.current === txHash) return;
+    notifiedTxHash.current = txHash;
+    toast.success("Timelock operation executed successfully!");
+    onSuccess?.();
   }, [isConfirmed, txHash, onSuccess]);
 
   useEffect(() => {
@@ -168,7 +204,7 @@ export function ExecuteTimelockButton({
   // The switch button replaces Execute while the wallet is elsewhere; `ensure`
   // covers a wallet that moved since the last render.
   const handleExecute = async () => {
-    if (!prepared || isEstimateError) return;
+    if (!isReady || !prepared || isEstimateError) return;
     try {
       await ensure();
     } catch {
@@ -182,10 +218,70 @@ export function ExecuteTimelockButton({
     });
   };
 
+  if (!isKnown) {
+    return (
+      <div className="text-xs text-muted-foreground">
+        Execution is not offered: this app does not recognize the timelock at
+        this address.
+      </div>
+    );
+  }
+
+  if (readiness.isError) {
+    return (
+      <div className="text-xs text-red-500" title={readiness.error?.message}>
+        Could not read this operation from the timelock.
+      </div>
+    );
+  }
+
+  if (readyAt === undefined) {
+    return (
+      <Button size="sm" disabled>
+        <ReloadIcon className="h-3 w-3 mr-1 animate-spin" />
+        Checking...
+      </Button>
+    );
+  }
+
+  if (readyAt === UNSET_TIMESTAMP) {
+    return (
+      <div className="text-xs text-muted-foreground">
+        The timelock has no such operation.
+      </div>
+    );
+  }
+
+  if (readyAt === DONE_TIMESTAMP) {
+    return (
+      <div className="text-xs text-muted-foreground">
+        This operation has already been executed.
+      </div>
+    );
+  }
+
+  if (!isReady) {
+    return (
+      <div className="text-xs text-yellow-600 dark:text-yellow-400">
+        Not ready until {new Date(Number(readyAt) * 1000).toLocaleString()}.
+      </div>
+    );
+  }
+
   if (!isConnected) {
     return (
       <div className="text-xs text-muted-foreground">
         Connect wallet to execute
+      </div>
+    );
+  }
+
+  // An indexer operation brings its salt. If neither it nor the zero salt
+  // produces the id, the calls do not belong to this operation.
+  if (needsCustomSalt && execution.salt) {
+    return (
+      <div className="text-xs text-red-500">
+        The indexer&apos;s data does not match this operation.
       </div>
     );
   }
@@ -293,7 +389,7 @@ export function ExecuteTimelockButton({
     );
   }
 
-  return (
+  const executeButton = (
     <Button
       size="sm"
       onClick={() => void handleExecute()}
@@ -301,5 +397,14 @@ export function ExecuteTimelockButton({
     >
       Execute Operation
     </Button>
+  );
+  if (value === undefined || value === BigInt(0)) return executeButton;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {executeButton}
+      <span className="text-xs text-muted-foreground">
+        {`Sends ${formatEther(value)} ETH`}
+      </span>
+    </div>
   );
 }

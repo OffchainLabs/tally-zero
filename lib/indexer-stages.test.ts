@@ -1,3 +1,4 @@
+import { ADDRESSES } from "@gzeoneth/gov-tracker";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -599,6 +600,7 @@ describe("indexerTimelockExecution", () => {
     value: "0",
     data: "0x1234",
   };
+  const L2_TIMELOCK = ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK;
   const ready = stage({
     type: "L2_TIMELOCK",
     chain: "arb1",
@@ -608,16 +610,27 @@ describe("indexerTimelockExecution", () => {
       calls: 1,
       salt: SALT,
       predecessor: PREDECESSOR,
-      timelockAddress: TIMELOCK,
+      timelockAddress: L2_TIMELOCK,
       chainId: 42161,
       operations: [call],
     },
   });
+  const readyOnL1 = {
+    ...ready,
+    type: "L1_TIMELOCK" as const,
+    chain: "ethereum" as const,
+    detail: {
+      ...ready.detail!,
+      timelockAddress: ADDRESSES.L1_TIMELOCK,
+      chainId: null,
+      predecessor: null,
+    },
+  };
 
   it("returns the inputs of a pending timelock past its ETA", () => {
     expect(indexerTimelockExecution(ready, NOW)).toEqual({
       operationId: OPERATION_ID,
-      timelockAddress: TIMELOCK,
+      timelockAddress: L2_TIMELOCK,
       chainId: 42161,
       calls: [call],
       predecessor: PREDECESSOR,
@@ -626,18 +639,31 @@ describe("indexerTimelockExecution", () => {
   });
 
   it("runs an L1 timelock on the L1 voting chain when the indexer names none", () => {
-    mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
-    const l1 = indexerTimelockExecution(
-      {
-        ...ready,
-        type: "L1_TIMELOCK",
-        chain: "ethereum",
-        detail: { ...ready.detail!, chainId: null, predecessor: null },
-      },
-      NOW
-    );
-    expect(l1?.chainId).toBe(1337);
+    const l1 = indexerTimelockExecution(readyOnL1, NOW);
+    expect(l1?.chainId).toBe(1);
+    expect(l1?.timelockAddress).toBe(ADDRESSES.L1_TIMELOCK);
     expect(l1?.predecessor).toBe(`0x${"0".repeat(64)}`);
+  });
+
+  it("returns null for a timelock the app does not know", () => {
+    expect(
+      indexerTimelockExecution(
+        { ...ready, detail: { ...ready.detail!, timelockAddress: TIMELOCK } },
+        NOW
+      )
+    ).toBeNull();
+  });
+
+  it("returns null for a known timelock on another chain", () => {
+    expect(
+      indexerTimelockExecution(
+        { ...ready, detail: { ...ready.detail!, chainId: 1 } },
+        NOW
+      )
+    ).toBeNull();
+    // The local chains have no known timelock
+    mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
+    expect(indexerTimelockExecution(readyOnL1, NOW)).toBeNull();
   });
 
   it("returns null before the ETA, once done, without a salt, or without calls", () => {
@@ -660,5 +686,26 @@ describe("indexerTimelockExecution", () => {
     expect(
       indexerTimelockExecution({ ...ready, type: "PROPOSAL_QUEUED" }, NOW)
     ).toBeNull();
+  });
+
+  it("returns null when a call cannot be encoded", () => {
+    const withCall = (bad: Record<string, unknown>) =>
+      indexerTimelockExecution(
+        {
+          ...ready,
+          detail: {
+            ...ready.detail!,
+            operations: [call, { ...call, ...bad } as typeof call],
+          },
+        },
+        NOW
+      );
+    expect(withCall({ target: null })).toBeNull();
+    expect(withCall({ target: "0x1234" })).toBeNull();
+    expect(withCall({ value: "1.5" })).toBeNull();
+    expect(withCall({ value: "-1" })).toBeNull();
+    expect(withCall({ data: "0xzz" })).toBeNull();
+    expect(withCall({ data: "0x123" })).toBeNull();
+    expect(withCall({})).not.toBeNull();
   });
 });
