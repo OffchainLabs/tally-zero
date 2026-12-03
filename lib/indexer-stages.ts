@@ -28,7 +28,7 @@ import type {
   IndexerStageType,
   IndexerTimelockCall,
 } from "@/lib/tally-data/types";
-import { isKnownTimelock } from "@/lib/timelock-execution";
+import { isKnownTimelock, type KnownTimelock } from "@/lib/timelock-execution";
 import type {
   ProposalStage,
   StageStatus,
@@ -391,7 +391,8 @@ const ZERO_BYTES32 = `0x${"0".repeat(64)}`;
  */
 export function indexerTimelockExecution(
   stage: IndexerProposalStage,
-  nowSeconds = Math.floor(Date.now() / MS_PER_SECOND)
+  nowSeconds = Math.floor(Date.now() / MS_PER_SECOND),
+  governorTimelock?: KnownTimelock
 ): IndexerTimelockExecution | null {
   const detail = stage.detail;
   if (!isTimelockStage(stage) || stage.status !== "PENDING") return null;
@@ -403,7 +404,9 @@ export function indexerTimelockExecution(
   // Only a governance timelock on its own chain gets a transaction built from
   // the response.
   const chainId = timelockChainId(stage);
-  if (!isKnownTimelock(detail.timelockAddress, chainId)) return null;
+  if (!isKnownTimelock(detail.timelockAddress, chainId, governorTimelock)) {
+    return null;
+  }
   return {
     operationId: detail.operationId,
     timelockAddress: detail.timelockAddress,

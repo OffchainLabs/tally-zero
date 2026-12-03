@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mapIndexerStages } from "@/lib/indexer-stages";
 import type { IndexerProposalStages } from "@/lib/tally-data/types";
 
+import IndexerProposalStagesView from "./IndexerProposalStages";
 import ProposalStages from "./ProposalStages";
 
 const mocks = vi.hoisted(() => ({
@@ -308,6 +309,43 @@ describe("ProposalStages from the indexer", () => {
     onRedeemed?.();
 
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers execution on the governor's timelock it is given, and passes it to the button", () => {
+    const GOVERNOR_TIMELOCK = "0x0000000000000000000000000000000000000Ae1";
+    withStages([
+      {
+        ...readyTimelock,
+        detail: { ...readyTimelock.detail, timelockAddress: GOVERNOR_TIMELOCK },
+      },
+    ]);
+    const renderStages = (governorTimelock?: {
+      address: string;
+      chainId: number;
+    }) =>
+      renderToStaticMarkup(
+        <IndexerProposalStagesView
+          proposalId="42"
+          governorAddress={L1_GOVERNOR}
+          governorType="l1"
+          governorTimelock={governorTimelock}
+        />
+      );
+
+    expect(renderStages()).not.toContain("execute-timelock-mock");
+
+    const governorTimelock = { address: GOVERNOR_TIMELOCK, chainId: 1 };
+    expect(renderStages(governorTimelock)).toContain(
+      'data-testid="execute-timelock-mock"'
+    );
+    expect(mocks.ExecuteTimelockButton).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: expect.objectContaining({
+          timelockAddress: GOVERNOR_TIMELOCK,
+        }),
+        governorTimelock,
+      })
+    );
   });
 
   it("offers no execution before the ETA or without a salt", () => {

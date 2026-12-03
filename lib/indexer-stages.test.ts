@@ -654,6 +654,26 @@ describe("indexerTimelockExecution", () => {
     ).toBeNull();
   });
 
+  it("accepts the governor's timelock it is given, on that timelock's chain only", () => {
+    const onGovernorTimelock = {
+      ...readyOnL1,
+      detail: { ...readyOnL1.detail, timelockAddress: TIMELOCK },
+    };
+    expect(indexerTimelockExecution(onGovernorTimelock, NOW)).toBeNull();
+    expect(
+      indexerTimelockExecution(onGovernorTimelock, NOW, {
+        address: TIMELOCK,
+        chainId: 1,
+      })
+    ).toMatchObject({ timelockAddress: TIMELOCK, chainId: 1 });
+    expect(
+      indexerTimelockExecution(onGovernorTimelock, NOW, {
+        address: TIMELOCK,
+        chainId: 42161,
+      })
+    ).toBeNull();
+  });
+
   it("returns null for a known timelock on another chain", () => {
     expect(
       indexerTimelockExecution(

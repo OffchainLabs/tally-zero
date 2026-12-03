@@ -11,6 +11,7 @@ import {
   findKnownSalt,
   hasRetryableCalls,
   isKnownTimelock,
+  type KnownTimelock,
   matchEntryPoint,
   type TimelockExecution,
   timelockExecutionValue,
@@ -41,6 +42,8 @@ interface ExecuteTimelockButtonProps {
   /** A discovered single operation, or an operation's full call list */
   operation: TimelockOperationInfo | TimelockExecution;
   onSuccess?: () => void;
+  /** The L1 voting governor's timelock, read from the pinned governor */
+  governorTimelock?: KnownTimelock;
 }
 
 function toExecution(
@@ -64,6 +67,7 @@ function toExecution(
 export function ExecuteTimelockButton({
   operation: input,
   onSuccess,
+  governorTimelock,
 }: ExecuteTimelockButtonProps) {
   const { address, isConnected } = useAccount();
   const [customSalt, setCustomSalt] = useState("");
@@ -83,7 +87,11 @@ export function ExecuteTimelockButton({
 
   // Nothing is read, priced or sent for an address that is not one of the
   // governance timelocks on this chain.
-  const isKnown = isKnownTimelock(execution.timelockAddress, chainId);
+  const isKnown = isKnownTimelock(
+    execution.timelockAddress,
+    chainId,
+    governorTimelock
+  );
   const readiness = useReadContract({
     address: execution.timelockAddress as Address,
     abi: TIMELOCK_READ_ABI,

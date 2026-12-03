@@ -24,6 +24,9 @@ afterAll(() => {
 const mocks = vi.hoisted(() => ({
   verification: null as unknown,
   deployment: null as unknown,
+  governorTimelock: undefined as unknown,
+  useL1VotingTimelock: vi.fn(),
+  IndexerProposalStages: vi.fn(),
   searchParams: new URLSearchParams(),
   useL1Proposal: vi.fn(),
   useProposalById: vi.fn(),
@@ -63,7 +66,34 @@ vi.mock("@/components/l1-voting/L1VotePanel", () => ({
 // The trust hooks read Ethereum through wagmi; here the chain agrees with the indexer.
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: () => mocks.deployment,
+  useL1VotingTimelock: (deployment: unknown) => {
+    mocks.useL1VotingTimelock(deployment);
+    return mocks.governorTimelock;
+  },
   useVerifiedProposal: () => mocks.verification,
+}));
+// The Lifecycle tab renders beside the open Description tab, so its props can be read.
+vi.mock("@/components/ui/Tabs", () => {
+  const Pass = ({ children }: { children?: React.ReactNode }) => (
+    <div>{children}</div>
+  );
+  const TabsContent = ({
+    value,
+    children,
+  }: {
+    value: string;
+    children?: React.ReactNode;
+  }) =>
+    value === "description" || value === "stages" ? (
+      <div>{children}</div>
+    ) : null;
+  return { Tabs: Pass, TabsList: Pass, TabsTrigger: Pass, TabsContent };
+});
+vi.mock("@/components/proposal/IndexerProposalStages", () => ({
+  default: (props: unknown) => {
+    mocks.IndexerProposalStages(props);
+    return null;
+  },
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -239,6 +269,23 @@ describe("ProposalPage for an L1 voting proposal", () => {
       chainId: 1337,
     });
     expect(isL1VotingGovernor(L1_GOVERNOR)).toBe(true);
+  });
+
+  it("gives the Lifecycle tab the pinned governor's timelock", () => {
+    const governorTimelock = {
+      address: "0x0000000000000000000000000000000000000Ae1",
+      chainId: 1337,
+    };
+    mocks.governorTimelock = governorTimelock;
+    renderPage(`eip155:1337:${L1_GOVERNOR.toLowerCase()}`);
+
+    expect(mocks.useL1VotingTimelock).toHaveBeenCalledWith({
+      governor: L1_GOVERNOR,
+    });
+    expect(mocks.IndexerProposalStages).toHaveBeenCalledWith(
+      expect.objectContaining({ governorType: "l1", governorTimelock })
+    );
+    mocks.governorTimelock = undefined;
   });
 
   it("waits for the pinned deployment before reading the governor", () => {

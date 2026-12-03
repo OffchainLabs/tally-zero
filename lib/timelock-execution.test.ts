@@ -231,6 +231,18 @@ describe("isKnownTimelock", () => {
     expect(isKnownTimelock(TIMELOCK, 1)).toBe(false);
   });
 
+  it("also knows the governor's timelock it is given, on its own chain only", () => {
+    const governorTimelock = { address: TIMELOCK, chainId: 1 };
+    expect(isKnownTimelock(TIMELOCK.toLowerCase(), 1, governorTimelock)).toBe(
+      true
+    );
+    expect(isKnownTimelock(TIMELOCK, 42161, governorTimelock)).toBe(false);
+    expect(isKnownTimelock(ADDRESSES.L1_TIMELOCK, 1, governorTimelock)).toBe(
+      true
+    );
+    expect(isKnownTimelock(OTHER, 1, governorTimelock)).toBe(false);
+  });
+
   it("ignores letter case", () => {
     expect(isKnownTimelock(ADDRESSES.L1_TIMELOCK.toLowerCase(), 1)).toBe(true);
     expect(

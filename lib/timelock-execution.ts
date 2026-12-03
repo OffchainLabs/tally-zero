@@ -40,8 +40,14 @@ export interface TimelockExecution {
 
 export type TimelockEntryPoint = "execute" | "executeBatch";
 
+/** A timelock contract on the one chain where it lives */
+export interface KnownTimelock {
+  address: string;
+  chainId: number;
+}
+
 /** The governance timelocks, each on the one chain where it lives */
-const KNOWN_TIMELOCKS: ReadonlyArray<{ address: string; chainId: number }> = [
+const KNOWN_TIMELOCKS: readonly KnownTimelock[] = [
   {
     address: ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK,
     chainId: ARBITRUM_CHAIN_ID,
@@ -53,9 +59,20 @@ const KNOWN_TIMELOCKS: ReadonlyArray<{ address: string; chainId: number }> = [
   { address: ADDRESSES.L1_TIMELOCK, chainId: mainnet.id },
 ];
 
-/** Whether this address on this chain is one of the governance timelocks */
-export function isKnownTimelock(address: string, chainId: number): boolean {
-  return KNOWN_TIMELOCKS.some(
+/**
+ * Whether this address on this chain is one of the governance timelocks, or
+ * `governorTimelock`: the L1 voting governor's, read from the pinned governor
+ * (see `useL1VotingTimelock`), never from the indexer.
+ */
+export function isKnownTimelock(
+  address: string,
+  chainId: number,
+  governorTimelock?: KnownTimelock
+): boolean {
+  const known = governorTimelock
+    ? [...KNOWN_TIMELOCKS, governorTimelock]
+    : KNOWN_TIMELOCKS;
+  return known.some(
     (known) =>
       known.chainId === chainId && addressesEqual(known.address, address)
   );

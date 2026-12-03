@@ -22,6 +22,7 @@ import {
 import { useL1Proposal } from "@/hooks/use-l1-proposal";
 import {
   useL1VotingDeployment,
+  useL1VotingTimelock,
   useVerifiedProposal,
 } from "@/hooks/use-l1-voting-trust";
 import { addressesEqual } from "@/lib/address-utils";
@@ -101,6 +102,7 @@ function L1ProposalPageBody({
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
   const verification = useVerifiedProposal(proposalId, deployment);
+  const governorTimelock = useL1VotingTimelock(deployment);
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), so a
   // delegate can vote with their own RPCs while the indexer is down.
@@ -261,6 +263,7 @@ function L1ProposalPageBody({
                   proposalId={proposalId}
                   governorAddress={governorAddress}
                   governorType="l1"
+                  governorTimelock={governorTimelock}
                 />
               </div>
             </TabsContent>

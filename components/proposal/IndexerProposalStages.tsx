@@ -8,6 +8,7 @@ import {
   indexerStageEstimatedCompletion,
   indexerTimelockExecution,
 } from "@/lib/indexer-stages";
+import type { KnownTimelock } from "@/lib/timelock-execution";
 import { ReloadIcon } from "@radix-ui/react-icons";
 
 import { LoadingSkeleton, StageItem } from "./stages";
@@ -21,6 +22,11 @@ export interface IndexerProposalStagesProps {
   startBlock?: string;
   /** Scheduled vote end block, likewise */
   endBlock?: string;
+  /**
+   * The L1 voting governor's timelock, read from the pinned governor, so its
+   * ready operations get Execute like the DAO's own timelocks
+   */
+  governorTimelock?: KnownTimelock;
 }
 
 /**
@@ -36,6 +42,7 @@ export default function IndexerProposalStages({
   governorType,
   startBlock,
   endBlock,
+  governorTimelock,
 }: IndexerProposalStagesProps) {
   const { data, stages, isLoading, error, refetch } = useIndexerProposalStages({
     proposalId,
@@ -95,7 +102,11 @@ export default function IndexerProposalStages({
 
       <div className="relative">
         {stages.map((stage, idx) => {
-          const execution = indexerTimelockExecution(data.stages[idx]);
+          const execution = indexerTimelockExecution(
+            data.stages[idx],
+            undefined,
+            governorTimelock
+          );
           return (
             // The endpoint's own status, before READY is derived, for e2e checks
             <div
@@ -126,6 +137,7 @@ export default function IndexerProposalStages({
                       <ExecuteTimelockButton
                         operation={execution}
                         onSuccess={refetch}
+                        governorTimelock={governorTimelock}
                       />
                     </div>
                   )

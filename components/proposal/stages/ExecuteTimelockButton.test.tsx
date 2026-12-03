@@ -21,7 +21,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADDRESSES } from "@gzeoneth/gov-tracker";
 
 import type { TimelockOperationInfo } from "@/hooks/use-timelock-operation";
-import type { TimelockExecution } from "@/lib/timelock-execution";
+import type {
+  KnownTimelock,
+  TimelockExecution,
+} from "@/lib/timelock-execution";
 
 import { ExecuteTimelockButton } from "./ExecuteTimelockButton";
 
@@ -126,13 +129,21 @@ const execution: TimelockExecution = {
   chainId: 1,
 };
 
-function renderButton(operation: TimelockExecution, onSuccess?: () => void) {
+function renderButton(
+  operation: TimelockExecution,
+  onSuccess?: () => void,
+  governorTimelock?: KnownTimelock
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const tree = (callback?: () => void) => (
     <QueryClientProvider client={client}>
-      <ExecuteTimelockButton operation={operation} onSuccess={callback} />
+      <ExecuteTimelockButton
+        operation={operation}
+        onSuccess={callback}
+        governorTimelock={governorTimelock}
+      />
     </QueryClientProvider>
   );
   const view = render(tree(onSuccess));
@@ -209,6 +220,54 @@ describe("ExecuteTimelockButton with an indexer operation", () => {
       ZERO,
       SALT,
     ]);
+  });
+
+  it("executes on the L1 voting governor's timelock when it is given", async () => {
+    // The same operation, on a timelock no constant names
+    const operationId = keccak256(
+      encodeAbiParameters(
+        parseAbiParameters("address[], uint256[], bytes[], bytes32, bytes32"),
+        [[TARGET], [BigInt(3)], ["0xabcd"], ZERO, SALT]
+      )
+    );
+    const onGovernorTimelock = {
+      ...execution,
+      operationId,
+      timelockAddress: UNKNOWN_TIMELOCK,
+    };
+
+    const withoutIt = renderButton(onGovernorTimelock);
+    expect(
+      withoutIt.getByText(
+        "Execution is not offered: this app does not recognize the timelock at this address."
+      )
+    ).toBeTruthy();
+    cleanup();
+
+    const { getByText } = renderButton(onGovernorTimelock, undefined, {
+      address: UNKNOWN_TIMELOCK,
+      chainId: 1,
+    });
+    await waitFor(() => getByText("Execute Operation"));
+    await waitFor(() =>
+      expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+        expect.objectContaining({ to: UNKNOWN_TIMELOCK, value: BigInt(3) })
+      )
+    );
+    expect(mocks.useReadContract).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address: UNKNOWN_TIMELOCK,
+        chainId: 1,
+        query: expect.objectContaining({ enabled: true }),
+      })
+    );
+    await act(async () => {
+      fireEvent.click(getByText("Execute Operation"));
+    });
+    expect(mocks.sendTransaction.mock.calls[0][0]).toMatchObject({
+      to: UNKNOWN_TIMELOCK,
+      chainId: 1,
+    });
   });
 
   it("says the indexer's data does not match when its salt does not produce the id", () => {
