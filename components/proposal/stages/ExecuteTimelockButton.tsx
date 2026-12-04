@@ -2,9 +2,10 @@
 
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-import { l2ChainId } from "@/config/chains";
+import { isLocalChainsEnabled, l2ChainId } from "@/config/chains";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import type { TimelockOperationInfo } from "@/hooks/use-timelock-operation";
+import { addressesEqual } from "@/lib/address-utils";
 import {
   computeOperationIds,
   encodeTimelockExecution,
@@ -14,6 +15,7 @@ import {
   timelockExecutionValue,
   type TimelockExecution,
 } from "@/lib/timelock-execution";
+import { ADDRESSES } from "@gzeoneth/gov-tracker";
 import { ReloadIcon } from "@radix-ui/react-icons";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -25,6 +27,25 @@ import {
   useSendTransaction,
   useWaitForTransactionReceipt,
 } from "wagmi";
+
+/** Execute is only offered for the DAO's own L2 timelocks */
+const DAO_L2_TIMELOCKS = [
+  ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK,
+  ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+];
+
+/**
+ * Whether the operation sits in one of the DAO's timelocks on its chain. The
+ * local testnode deploys its own, so nothing is pinned there.
+ */
+function isDaoTimelock(timelockAddress: string, chainId: number): boolean {
+  if (isLocalChainsEnabled()) return true;
+  const timelocks =
+    chainId === l2ChainId() ? DAO_L2_TIMELOCKS : [ADDRESSES.L1_TIMELOCK];
+  return timelocks.some((timelock) =>
+    addressesEqual(timelock, timelockAddress)
+  );
+}
 
 interface ExecuteTimelockButtonProps {
   /** A discovered single operation, or an operation's full call list */
@@ -69,6 +90,9 @@ export function ExecuteTimelockButton({
   const chainId = execution.chainId ?? l2ChainId();
   const { isWrongNetwork, isSwitching, ensure } = useEnsureChain(chainId);
   const client = usePublicClient({ chainId });
+  // A discovered operation comes from a CallScheduled log, which any contract
+  // can emit.
+  const onDaoTimelock = isDaoTimelock(execution.timelockAddress, chainId);
 
   const knownSalt = useMemo(() => findKnownSalt(execution), [execution]);
 
@@ -104,14 +128,14 @@ export function ExecuteTimelockButton({
 
   const encoded = useMemo(
     () =>
-      effectiveSalt
+      effectiveSalt && onDaoTimelock
         ? encodeTimelockExecution(
             execution,
             effectiveSalt.salt,
             effectiveSalt.entryPoint
           )
         : undefined,
-    [effectiveSalt, execution]
+    [effectiveSalt, onDaoTimelock, execution]
   );
 
   // Retryable tickets created by an L1 timelock are paid at execution time.
@@ -119,7 +143,7 @@ export function ExecuteTimelockButton({
   const { data: value, error: valueError } = useQuery({
     queryKey: ["timelock-execution-value", chainId, executionKey],
     queryFn: () => timelockExecutionValue(execution, client!),
-    enabled: !!client,
+    enabled: !!client && onDaoTimelock,
     staleTime: needsPricing ? 30_000 : Infinity,
   });
 
@@ -181,6 +205,8 @@ export function ExecuteTimelockButton({
       chainId,
     });
   };
+
+  if (!onDaoTimelock) return null;
 
   if (!isConnected) {
     return (

@@ -82,13 +82,13 @@ function connectOn(chainId: number) {
   mocks.useChainId.mockReturnValue(chainId);
 }
 
-function renderButton() {
+function renderButton(timelockAddress = operation.timelockAddress) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <ExecuteTimelockButton operation={operation} />
+      <ExecuteTimelockButton operation={{ ...operation, timelockAddress }} />
     </QueryClientProvider>
   );
 }
@@ -156,6 +156,39 @@ describe("ExecuteTimelockButton chain pinning", () => {
       expect(mocks.switchChainAsync).toHaveBeenCalledWith({
         chainId: ARBITRUM_CHAIN_ID,
       })
+    );
+    expect(mocks.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it("offers Execute on the Core timelock too, whatever the address case", async () => {
+    const core = ADDRESSES.L2_CONSTITUTIONAL_TIMELOCK.toLowerCase();
+    const view = renderButton(core);
+
+    await waitFor(() =>
+      expect(
+        (
+          view.getByRole("button", {
+            name: "Execute Operation",
+          }) as HTMLButtonElement
+        ).disabled
+      ).toBe(false)
+    );
+    fireEvent.click(view.getByRole("button", { name: "Execute Operation" }));
+
+    await waitFor(() =>
+      expect(mocks.sendTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ chainId: ARBITRUM_CHAIN_ID, to: core })
+      )
+    );
+  });
+
+  it("offers nothing for an operation that is not on a DAO timelock", () => {
+    const view = renderButton(EXECUTOR);
+
+    expect(view.container.textContent).toBe("");
+    expect(view.queryByRole("button")).toBeNull();
+    expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+      expect.objectContaining({ to: undefined, query: { enabled: false } })
     );
     expect(mocks.sendTransaction).not.toHaveBeenCalled();
   });
