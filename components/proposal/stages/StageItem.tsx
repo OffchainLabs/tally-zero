@@ -212,13 +212,7 @@ export const StageItem = memo(function StageItem({
         )}
 
         {/* Stage data */}
-        {stage?.data && (
-          <StageDataDisplay
-            data={stage.data}
-            status={status}
-            onRefresh={() => onRefresh(stageIndex)}
-          />
-        )}
+        {stage?.data && <StageDataDisplay data={stage.data} status={status} />}
       </div>
     </div>
   );

@@ -22,7 +22,6 @@ import type {
   IndexerProposalStage,
   IndexerProposalStages,
   IndexerRetryableLeg,
-  IndexerRetryableStatus,
   IndexerStageType,
 } from "@/lib/tally-data/types";
 import type {
@@ -85,32 +84,13 @@ function toBigInt(value: string | null | undefined): bigint | null {
   return BigInt(value);
 }
 
-function isBytes32(value: unknown): value is string {
-  return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
-}
-
 /** Retryable legs that decide this stage; a foreign leg belongs to another operation */
 function ownLegs(stage: IndexerProposalStage): IndexerRetryableLeg[] {
-  return (stage.detail?.legs ?? []).filter(
-    (leg) => !leg.foreign && leg.status !== "FOREIGN"
-  );
-}
-
-/** A leg's status, inferred from `executed` on an indexer that does not send it */
-export function indexerRetryableLegStatus(
-  leg: IndexerRetryableLeg
-): IndexerRetryableStatus {
-  return leg.status ?? (leg.executed ? "REDEEMED" : "PENDING");
+  return (stage.detail?.legs ?? []).filter((leg) => !leg.foreign);
 }
 
 function stageNote(stage: IndexerProposalStage): string | null {
   const parts: string[] = [];
-  const legs = ownLegs(stage);
-  // An older indexer sends no per-leg status, so only the count can be shown.
-  if (legs.length > 0 && legs.every((leg) => leg.status === undefined)) {
-    const executed = legs.filter((leg) => leg.executed).length;
-    parts.push(`Retryable tickets executed: ${executed}/${legs.length}`);
-  }
   const election = electionNote(stage);
   if (election) parts.push(election);
   // A transaction carries its own date; without one, the stage's times are the
@@ -192,20 +172,6 @@ function votingData(stage: IndexerProposalStage): Record<string, unknown> {
   };
 }
 
-function timelockData(stage: IndexerProposalStage): Record<string, unknown> {
-  const detail = stage.detail;
-  if (!detail?.operationId) return {};
-  const calls = detail.operations?.length ?? detail.calls ?? 0;
-  return {
-    operationId: detail.operationId,
-    ...(detail.timelockAddress && { timelockAddress: detail.timelockAddress }),
-    callScheduledData: [],
-    ...(isBytes32(detail.salt) && { salt: detail.salt }),
-    ...(isBytes32(detail.predecessor) && { predecessor: detail.predecessor }),
-    isBatchOperation: calls > 1,
-  };
-}
-
 function messageData(stage: IndexerProposalStage): Record<string, unknown> {
   const messages = stage.detail?.messages ?? [];
   if (messages.length === 0) return {};
@@ -219,10 +185,7 @@ function messageData(stage: IndexerProposalStage): Record<string, unknown> {
 
 function retryableData(stage: IndexerProposalStage): Record<string, unknown> {
   const legs = ownLegs(stage);
-  // Without a status per leg, the count in the note says all there is.
-  if (legs.length === 0 || legs.every((leg) => leg.status === undefined)) {
-    return {};
-  }
+  if (legs.length === 0) return {};
   const chainId = l2ChainId();
   // Tickets are created by the L1 timelock's execution, on the L1.
   const creationChain = explorerChainForChainId(l1VotingChainId()) ?? "unknown";
@@ -232,7 +195,7 @@ function retryableData(stage: IndexerProposalStage): Record<string, unknown> {
       index,
       targetChain: "arb1",
       targetChainId: chainId,
-      status: indexerRetryableLegStatus(leg),
+      status: leg.status,
       l2TxHash: leg.txHash,
       ticketId: leg.ticketId ?? null,
       creationTxHash: leg.creationTxHash ?? null,
@@ -245,9 +208,6 @@ function stageData(stage: IndexerProposalStage): Record<string, unknown> {
   switch (stage.type) {
     case "VOTING_ACTIVE":
       return votingData(stage);
-    case "L2_TIMELOCK":
-    case "L1_TIMELOCK":
-      return timelockData(stage);
     case "L2_TO_L1_MESSAGE":
       return messageData(stage);
     case "RETRYABLE_EXECUTED":
@@ -261,11 +221,6 @@ function isTimelockStage(stage: IndexerProposalStage): boolean {
   return stage.type === "L2_TIMELOCK" || stage.type === "L1_TIMELOCK";
 }
 
-/** The chain a timelock stage's operation is on: the indexer's word, else the stage's */
-function timelockChainId(stage: IndexerProposalStage): number {
-  return stage.detail?.chainId ?? indexerStageChainId(stage.chain);
-}
-
 /**
  * One indexer stage as a gov-tracker stage. A pending timelock past its ETA
  * becomes READY, as gov-tracker reports it. A timelock lists its schedule and
@@ -275,9 +230,7 @@ export function mapIndexerStage(
   stage: IndexerProposalStage,
   nowSeconds = Math.floor(Date.now() / MS_PER_SECOND)
 ): ProposalStage {
-  const chainId = isTimelockStage(stage)
-    ? timelockChainId(stage)
-    : indexerStageChainId(stage.chain);
+  const chainId = indexerStageChainId(stage.chain);
   const isReady =
     stage.status === "PENDING" &&
     stage.etaAt !== null &&
@@ -346,7 +299,6 @@ export function mapIndexerStage(
       startedAt: stage.startedAt ?? undefined,
       eta: stage.etaAt ?? undefined,
     },
-    executable: isReady,
     data: { ...stageData(stage), ...(note && { note }) },
   } as ProposalStage;
 }

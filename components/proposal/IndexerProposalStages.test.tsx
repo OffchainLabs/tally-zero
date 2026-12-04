@@ -201,27 +201,10 @@ describe("ProposalStages from the indexer", () => {
     });
   }
 
-  const SALT = `0x${"22".repeat(32)}`;
-  const OPERATION_ID = `0x${"11".repeat(32)}`;
-  const TIMELOCK = "0x0000000000000000000000000000000000000Ae1";
   const readyTimelock = {
     ...RESPONSE.stages[2],
     etaAt: 1_700_000_000,
-    detail: {
-      operationId: OPERATION_ID,
-      calls: 1,
-      salt: SALT,
-      predecessor: null,
-      timelockAddress: TIMELOCK,
-      chainId: 1,
-      operations: [
-        {
-          target: "0x0000000000000000000000000000000000000001",
-          value: "0",
-          data: "0x",
-        },
-      ],
-    },
+    detail: { operationId: `0x${"11".repeat(32)}` },
   };
 
   it("offers no Execute button on a timelock stage past its ETA", () => {

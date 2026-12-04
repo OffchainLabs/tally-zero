@@ -21,8 +21,6 @@ const ETA_RELEVANT_STATUSES = new Set(["PENDING", "READY"]);
 export interface StageDataDisplayProps {
   data: TrackedStage["data"];
   status: string;
-  /** Re-reads the stage, e.g. after a retryable is redeemed from here */
-  onRefresh?: () => void;
 }
 
 export const StageDataDisplay = memo(function StageDataDisplay({
