@@ -73,6 +73,7 @@ export default function ProposalStages(props: ProposalStagesProps) {
         }
         startBlock={props.startBlock}
         endBlock={props.endBlock}
+        creationTxHash={props.creationTxHash || undefined}
       />
     );
   }

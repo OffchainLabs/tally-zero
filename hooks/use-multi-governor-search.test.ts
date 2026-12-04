@@ -10,6 +10,7 @@ import {
   applyStateRefresh,
   proposalFromSqliteIndexEntry,
   selectProposalsNeedingRefresh,
+  splitByGovernorChain,
   type ProposalSearchData,
 } from "./use-multi-governor-search";
 
@@ -111,6 +112,24 @@ describe("applyStateRefresh", () => {
     ]);
 
     expect(next.proposals[0].state).toBe("Defeated");
+  });
+
+  it("merges L1 voting rows without releasing the withheld Arbitrum One rows", () => {
+    // The L1 half can land first; statesRefreshed must wait for the Arbitrum
+    // One half, which is what the withheld rows are waiting on.
+    const prev = makeSearchData([
+      makeProposal({ id: "7191", state: "Defeated" }),
+    ]);
+
+    const next = applyStateRefresh(
+      prev,
+      [makeProposal({ id: "7191", state: getStateName(1) })],
+      { completesRefresh: false }
+    );
+
+    expect(next.proposals[0].state).toBe("Active");
+    expect(next.sourceInfo.statesRefreshed).toBe(false);
+    expect(applyStateRefresh(prev, [], { completesRefresh: false })).toBe(prev);
   });
 
   it("leaves the indexed state alone when the refresh could not read the chain", () => {
@@ -367,21 +386,27 @@ describe("proposalFromSqliteIndexEntry", () => {
 });
 
 describe("selectProposalsNeedingRefresh", () => {
-  it("never sends an L1 voting proposal to the Arbitrum One governor read", () => {
-    const l2Active = makeProposal({ id: "1", state: "Active" });
-    const l1Active = makeProposal({
-      id: "2",
-      state: "Active",
-      governorType: "L1_VOTING",
-      networkId: "1",
-      contractAddress:
-        "0x00000000000000000000000000000000002b2b2b" as ParsedProposal["contractAddress"],
-    });
+  const l2Active = makeProposal({ id: "1", state: "Active" });
+  const l1Active = makeProposal({
+    id: "2",
+    state: "Active",
+    governorType: "L1_VOTING",
+    networkId: "1",
+    contractAddress:
+      "0x00000000000000000000000000000000002b2b2b" as ParsedProposal["contractAddress"],
+  });
 
+  it("re-reads an L1 voting row as well as an Arbitrum One row", () => {
     expect(
       selectProposalsNeedingRefresh([l2Active, l1Active], 1000).map(
         (proposal) => proposal.id
       )
-    ).toEqual(["1"]);
+    ).toEqual(["1", "2"]);
+  });
+
+  it("sends each row to its own governor's chain", () => {
+    const { arbitrum, l1 } = splitByGovernorChain([l2Active, l1Active]);
+    expect(arbitrum.map((proposal) => proposal.id)).toEqual(["1"]);
+    expect(l1.map((proposal) => proposal.id)).toEqual(["2"]);
   });
 });

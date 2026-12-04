@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   useL1Proposal: vi.fn(),
   useProposalById: vi.fn(),
   useQuery: vi.fn(),
+  useStagesChainCheck: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -32,6 +33,9 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/hooks/use-l1-proposal", () => ({
   useL1Proposal: mocks.useL1Proposal,
+}));
+vi.mock("@/hooks/use-stages-chain-check", () => ({
+  useStagesChainCheck: mocks.useStagesChainCheck,
 }));
 vi.mock("@/hooks/use-proposal-by-id", () => ({
   useProposalById: mocks.useProposalById,
@@ -97,6 +101,11 @@ describe("ProposalPage for an L1 voting proposal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.useL1Proposal.mockReturnValue(l1Proposal());
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "match",
+      mismatches: [],
+      source: "l1-rpc",
+    });
   });
 
   it("loads from the indexer and the L1 chain, never the L2 path", () => {
@@ -161,6 +170,38 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(html).toContain('data-testid="l1-tallies"');
     expect(html).toContain("2 voters");
     expect(html).toContain('data-testid="l1-vote-placeholder"');
+  });
+
+  it("checks the lifecycle against the L1 chain from the page", () => {
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useStagesChainCheck).toHaveBeenCalledWith({
+      proposalId: "42",
+      governorAddress: L1_GOVERNOR,
+      governorType: "l1",
+      chainId: 1337,
+    });
+  });
+
+  it("flags ERROR beside the state when the indexer and chain disagree", () => {
+    expect(renderPage(`eip155:1337:${L1_GOVERNOR}`)).not.toContain(
+      "stages-chain-check-badge"
+    );
+
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "mismatch",
+      mismatches: [
+        {
+          stage: "VOTING_ACTIVE",
+          field: "forVotes",
+          indexer: "1",
+          chain: "2",
+        },
+      ],
+      source: "l1-rpc",
+    });
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(html).toContain('data-testid="stages-chain-check-badge"');
+    expect(html).toContain(">ERROR<");
   });
 
   it("reports a missing proposal", () => {
