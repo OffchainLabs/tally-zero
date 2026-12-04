@@ -15,10 +15,35 @@ import {
 import { isLocalChainsEnabled, LOCAL_L2_RPC_URL } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { useLocalStorage } from "@/hooks/use-local-storage";
+import { addressesEqual } from "@/lib/address-utils";
 import { l1VotingApi } from "@/lib/l1-voting/api";
 import { checkPlan, type PinnedDeployment } from "@/lib/l1-voting/trust";
 
 export type PlanSource = "indexer" | "own";
+
+/**
+ * A signature step is the delegate's claim of the voting address, and the mirror accepts it only
+ * from the delegate's own key. Signed by any other account it is useless, and the steps before it
+ * (an L1 claim) would be sent for nothing, so such a plan is blocked before anything runs.
+ */
+function blockForeignSignature(
+  plan: VotePlan,
+  delegate: Address,
+  l1Voter: Address
+): VotePlan {
+  if (addressesEqual(delegate, l1Voter)) return plan;
+  if (!plan.steps.some((step) => step.kind === "signature")) return plan;
+  return {
+    ...plan,
+    blockers: [
+      ...plan.blockers,
+      {
+        code: "DELEGATE_MUST_SIGN",
+        message: `This vote needs a signature from the delegate's own account (${delegate}). Vote from that account, or register this address on Arbitrum One for the delegate and vote once the claim is confirmed.`,
+      },
+    ],
+  };
+}
 
 /**
  * Where vote plans come from: the indexer, or (the "own RPCs" option) built in the browser by the
@@ -78,7 +103,11 @@ export function useVotePlanSource({
           signature,
         })
       : await l1VotingApi.votePlan(proposalId, delegate, l1Voter, signature);
-    return checkPlan(plan, { deployment, proposalId, delegate, l1Voter });
+    return blockForeignSignature(
+      checkPlan(plan, { deployment, proposalId, delegate, l1Voter }),
+      delegate,
+      l1Voter
+    );
   }
 
   return {

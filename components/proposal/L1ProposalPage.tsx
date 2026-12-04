@@ -24,6 +24,7 @@ import {
   useL1VotingDeployment,
   useVerifiedProposal,
 } from "@/hooks/use-l1-voting-trust";
+import { addressesEqual } from "@/lib/address-utils";
 import { VOTE_COLORS, type VoteType } from "@/lib/badge-colors";
 import {
   explorerChainForChainId,
@@ -35,6 +36,7 @@ import {
   l1ProposalView,
   snapshotLockExplanation,
 } from "@/lib/l1-proposal";
+import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 import { proposalSanitizeSchema } from "@/lib/sanitize-schema";
 import { findStateByValue } from "@/lib/state-utils";
 import type { TallyProposalVoteSummary } from "@/lib/tally-data/types";
@@ -59,13 +61,45 @@ export function L1ProposalPage({
   governorAddress: string;
   chainId: number;
 }) {
+  // Where a deployment is pinned, the link's governor must be it before anything is read from
+  // or registered for that address. With no pin, the link's governor is used as given.
+  const { data: deployment, isLoading } = useL1VotingDeployment();
+  if (isLoading) return <ProposalPageSkeleton />;
+  if (deployment && !addressesEqual(governorAddress, deployment.governor)) {
+    return (
+      <ProposalPageError
+        title="Unknown governor"
+        message={`This link names governor ${governorAddress}, which this app does not recognize as the L1 voting governor.`}
+      />
+    );
+  }
+  return (
+    <L1ProposalPageBody
+      proposalId={proposalId}
+      governorAddress={governorAddress}
+      chainId={chainId}
+      deployment={deployment}
+    />
+  );
+}
+
+function L1ProposalPageBody({
+  proposalId,
+  governorAddress,
+  chainId,
+  deployment,
+}: {
+  proposalId: string;
+  governorAddress: string;
+  chainId: number;
+  deployment: PinnedDeployment | null | undefined;
+}) {
   // Address-only lookups downstream (badges, governor type) need to know it.
   registerL1VotingGovernor(governorAddress, chainId);
 
   const { entry, voteSummary, onChain, currentBlock, isLoading, error } =
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
-  const { data: deployment } = useL1VotingDeployment();
   const verification = useVerifiedProposal(proposalId, deployment);
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), so a
@@ -152,8 +186,8 @@ export function L1ProposalPage({
               className="text-sm text-destructive"
             >
               The indexer&apos;s description of this proposal differs from what
-              was proposed on Ethereum. Showing the text from Ethereum; voting
-              is disabled.
+              was proposed on Ethereum. Showing the text from Ethereum, which is
+              what a vote here is cast on.
             </p>
           ) : null}
           {verification.isError ? (

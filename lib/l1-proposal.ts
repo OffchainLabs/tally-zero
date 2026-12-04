@@ -148,12 +148,12 @@ export function l1ProposalView({
     fromChainOnly: !entry,
     verified: !!verified && !mismatch,
     mismatch,
+    // A differing indexer description only warns: the page already shows Ethereum's text, which is
+    // what the vote is cast on.
     voteBlocked: verifyError
       ? `Could not confirm this proposal's content on Ethereum (${verifyError}), so voting is disabled.`
-      : mismatch
-        ? "The indexer's description differs from the proposal on Ethereum, so voting is disabled."
-        : !verified
-          ? "Checking the proposal's content on Ethereum…"
-          : null,
+      : !verified
+        ? "Checking the proposal's content on Ethereum…"
+        : null,
   };
 }
