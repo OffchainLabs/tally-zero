@@ -84,12 +84,19 @@ async function get<T>(path: string): Promise<T> {
     cache: "no-store",
     headers: { accept: "application/json" },
   });
-  const body = await response.json().catch(() => null);
+  const body = await response.json().catch(() => undefined);
   if (!response.ok) {
     const message =
       (body && typeof body.error === "string" && body.error) ||
       `Indexer request failed: ${response.status}`;
-    throw new Error(message);
+    // The status lets a caller tell "not available here" (404) from a temporary failure.
+    throw Object.assign(new Error(message), { status: response.status });
+  }
+  if (body === undefined) {
+    throw Object.assign(
+      new Error("The indexer's response could not be read."),
+      { status: response.status }
+    );
   }
   return body as T;
 }
@@ -97,7 +104,7 @@ async function get<T>(path: string): Promise<T> {
 export const l1VotingApi = {
   deployment: () => get<L1VotingDeployment>("/deployment"),
   registration: (delegate: Address) =>
-    get<DelegateRegistration>(`/registrations/${delegate}`),
+    get<DelegateRegistration>(`/registrations/${encodeURIComponent(delegate)}`),
   registrations: () => get<RegisteredDelegate[]>("/registrations"),
   votePlan: (
     proposalId: string,
@@ -107,6 +114,8 @@ export const l1VotingApi = {
   ) => {
     const query = new URLSearchParams({ delegate, l1Voter });
     if (signature) query.set("signature", signature);
-    return get<VotePlan>(`/vote-plan/${proposalId}?${query.toString()}`);
+    return get<VotePlan>(
+      `/vote-plan/${encodeURIComponent(proposalId)}?${query.toString()}`
+    );
   },
 };
