@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   sendTransaction: vi.fn(),
   switchChainAsync: vi.fn(),
   useAccount: vi.fn(),
+  useBalance: vi.fn(),
   useChainId: vi.fn(),
   useEstimateGas: vi.fn(),
   useWaitForTransactionReceipt: vi.fn(),
@@ -32,6 +33,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("wagmi", () => ({
   useAccount: mocks.useAccount,
+  useBalance: mocks.useBalance,
   useChainId: mocks.useChainId,
   useEstimateGas: mocks.useEstimateGas,
   useSendTransaction: () => ({
@@ -90,6 +92,11 @@ describe("ExecuteTimelockButton chain pinning", () => {
       isSuccess: false,
     });
     mocks.switchChainAsync.mockResolvedValue(undefined);
+    mocks.useBalance.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isLoading: false,
+    });
     connectOn(ARBITRUM_CHAIN_ID);
   });
 
@@ -163,6 +170,123 @@ describe("ExecuteTimelockButton chain pinning", () => {
     expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
       expect.objectContaining({ to: undefined, query: { enabled: false } })
     );
+    expect(mocks.sendTransaction).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `execute` pays the scheduled value from the timelock's own balance and keeps
+ * any msg.value, so the executor sends only what the timelock lacks.
+ */
+describe("ExecuteTimelockButton value", () => {
+  const SCHEDULED = BigInt(5);
+  const paying = (() => {
+    const withValue = { ...params, value: SCHEDULED.toString() };
+    return {
+      ...operation,
+      ...withValue,
+      operationId: hashOperation({
+        ...withValue,
+        value: BigNumber.from(SCHEDULED),
+        salt: ZERO_BYTES32,
+      }),
+    };
+  })();
+
+  function timelockHolds(value: bigint | undefined, state = {}) {
+    mocks.useBalance.mockReturnValue({
+      data: value === undefined ? undefined : { value },
+      isError: false,
+      isLoading: false,
+      ...state,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.useEstimateGas.mockReturnValue({
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    mocks.useWaitForTransactionReceipt.mockReturnValue({
+      isLoading: false,
+      isSuccess: false,
+    });
+    connectOn(ARBITRUM_CHAIN_ID);
+  });
+
+  afterEach(cleanup);
+
+  async function executeSends(expected: bigint) {
+    const view = render(<ExecuteTimelockButton operation={paying} />);
+    expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+      expect.objectContaining({ value: expected, query: { enabled: true } })
+    );
+    fireEvent.click(view.getByRole("button", { name: "Execute Operation" }));
+    await waitFor(() =>
+      expect(mocks.sendTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ value: expected })
+      )
+    );
+  }
+
+  it("sends nothing when the timelock holds the value", async () => {
+    timelockHolds(BigInt(10));
+    await executeSends(BigInt(0));
+    expect(mocks.useBalance).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address: ADDRESSES.L2_NON_CONSTITUTIONAL_TIMELOCK,
+        chainId: ARBITRUM_CHAIN_ID,
+        query: expect.objectContaining({ enabled: true }),
+      })
+    );
+  });
+
+  it("sends only the part the timelock lacks", async () => {
+    timelockHolds(BigInt(2));
+    await executeSends(BigInt(3));
+  });
+
+  it("sends the whole value to an empty timelock, as before", async () => {
+    timelockHolds(BigInt(0));
+    await executeSends(SCHEDULED);
+  });
+
+  it("reads no balance for an operation without a value", async () => {
+    const view = render(<ExecuteTimelockButton operation={operation} />);
+    expect(mocks.useBalance).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({ enabled: false }),
+      })
+    );
+    fireEvent.click(view.getByRole("button", { name: "Execute Operation" }));
+    await waitFor(() =>
+      expect(mocks.sendTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({ value: BigInt(0) })
+      )
+    );
+  });
+
+  it("waits for the balance before offering Execute", () => {
+    timelockHolds(undefined, { isLoading: true });
+    const view = render(<ExecuteTimelockButton operation={paying} />);
+
+    expect(view.getByRole("button", { name: "Checking..." })).toHaveProperty(
+      "disabled",
+      true
+    );
+    expect(mocks.useEstimateGas).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: { enabled: false } })
+    );
+  });
+
+  it("offers no Execute when the balance cannot be read", () => {
+    timelockHolds(undefined, { isError: true });
+    const view = render(<ExecuteTimelockButton operation={paying} />);
+
+    expect(view.getByText("Cannot read the timelock's balance")).toBeTruthy();
+    expect(view.queryByRole("button")).toBeNull();
     expect(mocks.sendTransaction).not.toHaveBeenCalled();
   });
 });

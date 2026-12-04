@@ -18,6 +18,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   useAccount,
+  useBalance,
   useEstimateGas,
   useSendTransaction,
   useWaitForTransactionReceipt,
@@ -114,6 +115,31 @@ export function ExecuteTimelockButton({
     baseParams,
   ]);
 
+  // `execute` pays the call from the timelock's own balance and keeps any
+  // msg.value, so the executor only adds what the timelock lacks.
+  const scheduledValue = BigInt(prepared?.value ?? "0");
+  const needsEth = scheduledValue > BigInt(0);
+  const {
+    data: timelockBalance,
+    isError: isBalanceError,
+    isLoading: isBalanceLoading,
+  } = useBalance({
+    address: operation.timelockAddress as `0x${string}`,
+    chainId: ARBITRUM_CHAIN_ID,
+    query: {
+      enabled: !!prepared && needsEth,
+      // The balance moves, so the amount sent stays recent
+      refetchInterval: 30_000,
+    },
+  });
+  const shortfall = !needsEth
+    ? BigInt(0)
+    : timelockBalance === undefined
+      ? undefined
+      : scheduledValue > timelockBalance.value
+        ? scheduledValue - timelockBalance.value
+        : BigInt(0);
+
   const {
     error: estimateError,
     isError: isEstimateError,
@@ -123,8 +149,8 @@ export function ExecuteTimelockButton({
     chainId: ARBITRUM_CHAIN_ID,
     to: prepared?.to,
     data: prepared?.data,
-    value: BigInt(prepared?.value ?? "0"),
-    query: { enabled: !!prepared && isConnected },
+    value: shortfall,
+    query: { enabled: !!prepared && isConnected && shortfall !== undefined },
   });
 
   const {
@@ -156,12 +182,12 @@ export function ExecuteTimelockButton({
   // Only reachable on the right network: the switch button replaces Execute
   // while the wallet is elsewhere.
   const handleExecute = () => {
-    if (!prepared || isEstimateError) return;
+    if (!prepared || isEstimateError || shortfall === undefined) return;
     sendTransaction({
       chainId: ARBITRUM_CHAIN_ID,
       to: prepared.to,
       data: prepared.data,
-      value: BigInt(prepared.value),
+      value: shortfall,
     });
   };
 
@@ -202,7 +228,15 @@ export function ExecuteTimelockButton({
     );
   }
 
-  if (isEstimating) {
+  if (needsEth && isBalanceError) {
+    return (
+      <div className="text-xs text-red-500">
+        Cannot read the timelock&apos;s balance
+      </div>
+    );
+  }
+
+  if (isEstimating || (needsEth && isBalanceLoading)) {
     return (
       <Button size="sm" disabled>
         <ReloadIcon className="h-3 w-3 mr-1 animate-spin" />
@@ -274,7 +308,7 @@ export function ExecuteTimelockButton({
     <Button
       size="sm"
       onClick={handleExecute}
-      disabled={!prepared || isEstimateError}
+      disabled={!prepared || isEstimateError || shortfall === undefined}
     >
       Execute Operation
     </Button>
