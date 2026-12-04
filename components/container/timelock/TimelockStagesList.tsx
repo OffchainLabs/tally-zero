@@ -12,7 +12,6 @@ import { ADDRESSES, calculateExpectedEta } from "@gzeoneth/gov-tracker";
 import { InfoCircledIcon } from "@radix-ui/react-icons";
 
 import { LoadingSkeleton, StageItem } from "../../proposal/stages";
-import { ExecuteTimelockButton } from "../../proposal/stages/ExecuteTimelockButton";
 
 /** Timelock operation stage types (direct timelock tracking, no proposal stages) */
 const TIMELOCK_STAGE_TYPES: StageType[] = [
@@ -163,38 +162,23 @@ export function TimelockStagesList({
         const isTrackingThis = isLoading && idx === currentStageIndex + 1;
         const estimatedCompletion = estimatedTimes.get(meta.type);
 
-        const isReadyForExecution =
-          meta.type === "L2_TIMELOCK" &&
-          (stage?.status === "READY" ||
-            (stage?.status === "PENDING" &&
-              stage?.data?.message === "Operation ready for execution"));
-
         return (
-          <div key={meta.type}>
-            <StageItem
-              stage={stage}
-              stageType={meta.type}
-              stageIndex={idx}
-              isLast={idx === relevantStages.length - 1}
-              isTracking={isTrackingThis}
-              isLoading={isLoading}
-              isRefreshing={false}
-              onRefresh={handleRefreshFromStage}
-              estimatedCompletion={estimatedCompletion}
-              votingTimeRange={null}
-              governorType={governorType}
-              proposalId={operation.operationId}
-              governorAddress={operation.timelockAddress}
-            />
-            {isReadyForExecution && (
-              <div className="ml-12 mb-4 -mt-2">
-                <ExecuteTimelockButton
-                  operation={operation}
-                  onSuccess={onRefresh}
-                />
-              </div>
-            )}
-          </div>
+          <StageItem
+            key={meta.type}
+            stage={stage}
+            stageType={meta.type}
+            stageIndex={idx}
+            isLast={idx === relevantStages.length - 1}
+            isTracking={isTrackingThis}
+            isLoading={isLoading}
+            isRefreshing={false}
+            onRefresh={handleRefreshFromStage}
+            estimatedCompletion={estimatedCompletion}
+            votingTimeRange={null}
+            governorType={governorType}
+            proposalId={operation.operationId}
+            governorAddress={operation.timelockAddress}
+          />
         );
       })}
     </div>
