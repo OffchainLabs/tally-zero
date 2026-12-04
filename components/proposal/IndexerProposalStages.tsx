@@ -23,8 +23,6 @@ export interface IndexerProposalStagesProps {
  * The Lifecycle tab drawn from the indexer's `/stages` endpoint: exactly the
  * stages it returns, in its order, through the same `StageItem` gov-tracker's
  * stages use. There is no per-stage re-trace; refreshing re-reads the endpoint.
- * A timelock past its ETA gets an execute button when the indexer knows its
- * calls and salt.
  */
 export default function IndexerProposalStages({
   proposalId,

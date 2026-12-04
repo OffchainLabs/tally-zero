@@ -9,7 +9,6 @@ import {
   getStagesSource,
   hasPendingIndexerStage,
   indexerStageEstimatedCompletion,
-  indexerTimelockExecution,
   mapIndexerStage,
   mapIndexerStages,
   usesIndexerStages,
@@ -586,79 +585,5 @@ describe("stage details from the extended endpoint", () => {
     expect(member.data).toEqual({
       note: "Cohort 0, Member voting blocks 40 to 50",
     });
-  });
-});
-
-describe("indexerTimelockExecution", () => {
-  beforeEach(() => {
-    for (const key of Object.keys(mocks.env)) delete mocks.env[key];
-  });
-
-  const call = {
-    target: "0x0000000000000000000000000000000000000001",
-    value: "0",
-    data: "0x1234",
-  };
-  const ready = stage({
-    type: "L2_TIMELOCK",
-    chain: "arb1",
-    etaAt: NOW - 1,
-    detail: {
-      operationId: OPERATION_ID,
-      calls: 1,
-      salt: SALT,
-      predecessor: PREDECESSOR,
-      timelockAddress: TIMELOCK,
-      chainId: 42161,
-      operations: [call],
-    },
-  });
-
-  it("returns the inputs of a pending timelock past its ETA", () => {
-    expect(indexerTimelockExecution(ready, NOW)).toEqual({
-      operationId: OPERATION_ID,
-      timelockAddress: TIMELOCK,
-      chainId: 42161,
-      calls: [call],
-      predecessor: PREDECESSOR,
-      salt: SALT,
-    });
-  });
-
-  it("runs an L1 timelock on the L1 voting chain when the indexer names none", () => {
-    mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
-    const l1 = indexerTimelockExecution(
-      {
-        ...ready,
-        type: "L1_TIMELOCK",
-        chain: "ethereum",
-        detail: { ...ready.detail!, chainId: null, predecessor: null },
-      },
-      NOW
-    );
-    expect(l1?.chainId).toBe(1337);
-    expect(l1?.predecessor).toBe(`0x${"0".repeat(64)}`);
-  });
-
-  it("returns null before the ETA, once done, without a salt, or without calls", () => {
-    expect(indexerTimelockExecution(ready, NOW - 2)).toBeNull();
-    expect(
-      indexerTimelockExecution({ ...ready, status: "COMPLETED" }, NOW)
-    ).toBeNull();
-    expect(
-      indexerTimelockExecution(
-        { ...ready, detail: { ...ready.detail!, salt: null } },
-        NOW
-      )
-    ).toBeNull();
-    expect(
-      indexerTimelockExecution(
-        { ...ready, detail: { ...ready.detail!, operations: undefined } },
-        NOW
-      )
-    ).toBeNull();
-    expect(
-      indexerTimelockExecution({ ...ready, type: "PROPOSAL_QUEUED" }, NOW)
-    ).toBeNull();
   });
 });

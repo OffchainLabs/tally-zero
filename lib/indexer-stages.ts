@@ -24,7 +24,6 @@ import type {
   IndexerRetryableLeg,
   IndexerRetryableStatus,
   IndexerStageType,
-  IndexerTimelockCall,
 } from "@/lib/tally-data/types";
 import type {
   ProposalStage,
@@ -355,46 +354,6 @@ export function mapIndexerStage(
 function toNumber(value: string | null | undefined): number | null {
   const parsed = toBigInt(value);
   return parsed === null ? null : Number(parsed);
-}
-
-/** Everything `ExecuteTimelockButton` needs to execute an indexer timelock stage */
-export interface IndexerTimelockExecution {
-  operationId: string;
-  timelockAddress: string;
-  chainId: number;
-  calls: IndexerTimelockCall[];
-  predecessor: string;
-  salt: string;
-}
-
-const ZERO_BYTES32 = `0x${"0".repeat(64)}`;
-
-/**
- * The execution inputs of a timelock stage that can run now: pending, past its
- * ETA, with its calls and a known salt. Null otherwise, including on an older
- * indexer that does not send the calls.
- */
-export function indexerTimelockExecution(
-  stage: IndexerProposalStage,
-  nowSeconds = Math.floor(Date.now() / MS_PER_SECOND)
-): IndexerTimelockExecution | null {
-  const detail = stage.detail;
-  if (!isTimelockStage(stage) || stage.status !== "PENDING") return null;
-  if (stage.etaAt === null || stage.etaAt > nowSeconds) return null;
-  if (!detail?.operationId || !detail.timelockAddress) return null;
-  if (!isBytes32(detail.salt)) return null;
-  const calls = detail.operations ?? [];
-  if (calls.length === 0) return null;
-  return {
-    operationId: detail.operationId,
-    timelockAddress: detail.timelockAddress,
-    chainId: timelockChainId(stage),
-    calls,
-    predecessor: isBytes32(detail.predecessor)
-      ? detail.predecessor
-      : ZERO_BYTES32,
-    salt: detail.salt,
-  };
 }
 
 export function mapIndexerStages(
