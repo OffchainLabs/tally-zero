@@ -364,17 +364,21 @@ function sameStateAndVotes(a: ParsedProposal, b: ParsedProposal): boolean {
  *
  * Returns `prev` unchanged when nothing differs, so the query cache does not
  * churn (and the effect that wrote it does not re-run).
+ *
+ * `completesRefresh: false` merges the rows without marking the refresh done,
+ * for the L1 voting rows, which land on their own and are never withheld.
  */
 export function applyStateRefresh(
   prev: ProposalSearchData,
-  refreshed: ParsedProposal[]
+  refreshed: ParsedProposal[],
+  { completesRefresh = true }: { completesRefresh?: boolean } = {}
 ): ProposalSearchData {
   const refreshedMap = buildLookupMap(
     refreshed.map(withCanonicalState),
     proposalKey
   );
 
-  let changed = !prev.sourceInfo.statesRefreshed;
+  let changed = completesRefresh && !prev.sourceInfo.statesRefreshed;
 
   const proposals = prev.proposals.map((proposal) => {
     const updated = refreshedMap.get(proposalKey(proposal));
@@ -388,7 +392,9 @@ export function applyStateRefresh(
 
   return {
     proposals: sortProposals(proposals),
-    sourceInfo: { ...prev.sourceInfo, statesRefreshed: true },
+    sourceInfo: completesRefresh
+      ? { ...prev.sourceInfo, statesRefreshed: true }
+      : prev.sourceInfo,
   };
 }
 
@@ -788,36 +794,44 @@ export function useMultiGovernorSearch({
         // state refresh is one multicall and the scan is several chunked log
         // queries, so pairing them would hold every withheld status behind the
         // slower of the two for no reason.
-        const refreshPass = (async () => {
-          const { arbitrum, l1 } = splitByGovernorChain(
-            proposalsNeedingRefresh
-          );
-          const refreshed = (
-            await Promise.all([
-              arbitrum.length > 0
-                ? refreshProposalStates(provider, arbitrum)
-                : [],
-              // The L1 voting governor is an OpenZeppelin governor too, so the
-              // same state() and proposalVotes() read applies. A failure there
-              // leaves those rows at the indexer's state, as before.
-              l1.length > 0
-                ? createRpcProvider(l1RpcUrl)
-                    .then((l1Provider) => refreshProposalStates(l1Provider, l1))
-                    .catch((error: unknown) => {
-                      debug.search("L1 voting state refresh failed: %O", error);
-                      return [];
-                    })
-                : [],
-            ])
-          ).flat();
-
+        // The same goes for the two chains inside the refresh: a slow Ethereum
+        // RPC must not hold the Arbitrum One rows. Only the Arbitrum One write
+        // completes the refresh, since only those rows are withheld until it.
+        const { arbitrum, l1 } = splitByGovernorChain(proposalsNeedingRefresh);
+        const writeRefresh = (
+          refreshed: ParsedProposal[],
+          completesRefresh: boolean
+        ) => {
           if (!isCurrentRun()) return;
-
           queryClient.setQueryData<ProposalSearchData>(
             proposalKeys.indexer(),
-            (prev) => (prev ? applyStateRefresh(prev, refreshed) : prev)
+            (prev) =>
+              prev
+                ? applyStateRefresh(prev, refreshed, { completesRefresh })
+                : prev
           );
-        })();
+        };
+        const refreshPass = Promise.all([
+          (async () => {
+            const refreshed =
+              arbitrum.length > 0
+                ? await refreshProposalStates(provider, arbitrum)
+                : [];
+            writeRefresh(refreshed, true);
+          })(),
+          // The L1 voting governor is an OpenZeppelin governor too, so the
+          // same state() and proposalVotes() read applies. A failure there
+          // leaves those rows at the indexer's state, as before.
+          (async () => {
+            if (l1.length === 0) return;
+            try {
+              const l1Provider = await createRpcProvider(l1RpcUrl);
+              writeRefresh(await refreshProposalStates(l1Provider, l1), false);
+            } catch (error) {
+              debug.search("L1 voting state refresh failed: %O", error);
+            }
+          })(),
+        ]);
 
         const scanPass = (async () => {
           let gapProposals: ParsedProposal[] = [];

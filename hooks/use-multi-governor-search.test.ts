@@ -114,6 +114,24 @@ describe("applyStateRefresh", () => {
     expect(next.proposals[0].state).toBe("Defeated");
   });
 
+  it("merges L1 voting rows without releasing the withheld Arbitrum One rows", () => {
+    // The L1 half can land first; statesRefreshed must wait for the Arbitrum
+    // One half, which is what the withheld rows are waiting on.
+    const prev = makeSearchData([
+      makeProposal({ id: "7191", state: "Defeated" }),
+    ]);
+
+    const next = applyStateRefresh(
+      prev,
+      [makeProposal({ id: "7191", state: getStateName(1) })],
+      { completesRefresh: false }
+    );
+
+    expect(next.proposals[0].state).toBe("Active");
+    expect(next.sourceInfo.statesRefreshed).toBe(false);
+    expect(applyStateRefresh(prev, [], { completesRefresh: false })).toBe(prev);
+  });
+
   it("leaves the indexed state alone when the refresh could not read the chain", () => {
     // refreshProposalStates returns the cached proposal untouched on RPC error
     const indexed = makeProposal({ id: "7191", state: "Defeated" });
