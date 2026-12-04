@@ -30,7 +30,7 @@ import {
   type UseMultiGovernorSearchOptions,
   type UseMultiGovernorSearchResult,
 } from "@/lib/governor-search";
-import { isL1VotingProposal } from "@/lib/l1-voting";
+import { isL1VotingProposal, l1VotingRpcUrl } from "@/lib/l1-voting";
 import { numberCompleteList, sortProposals } from "@/lib/proposal-cache";
 import {
   subscribeToVoteUpdates,
@@ -218,21 +218,30 @@ export function proposalFromSqliteIndexEntry(
 }
 
 /**
- * The rows whose indexed state must be re-read from the Arbitrum One governors.
- *
- * L1 voting proposals live on Ethereum, out of reach of that read; their
- * indexed state is already resolved against the L1 cursor, so it is taken as
- * served.
+ * The rows whose indexed state must be re-read from their governor: the
+ * Arbitrum One governors over the Arbitrum RPC, and the L1 voting governor over
+ * the Ethereum one (see `splitByGovernorChain`).
  */
 export function selectProposalsNeedingRefresh(
   proposals: ParsedProposal[],
   currentGovernorBlock: number | null
 ): ParsedProposal[] {
-  return proposals.filter(
-    (proposal) =>
-      !isL1VotingProposal(proposal) &&
-      needsOnChainStateRefresh(proposal, currentGovernorBlock)
+  return proposals.filter((proposal) =>
+    needsOnChainStateRefresh(proposal, currentGovernorBlock)
   );
+}
+
+/** Rows grouped by the chain their governor is read on */
+export function splitByGovernorChain(proposals: ParsedProposal[]): {
+  arbitrum: ParsedProposal[];
+  l1: ParsedProposal[];
+} {
+  const arbitrum: ParsedProposal[] = [];
+  const l1: ParsedProposal[] = [];
+  for (const proposal of proposals) {
+    (isL1VotingProposal(proposal) ? l1 : arbitrum).push(proposal);
+  }
+  return { arbitrum, l1 };
 }
 
 function isPlaceholderProposal(proposal: ParsedProposal): boolean {
@@ -447,6 +456,7 @@ export function useMultiGovernorSearch({
   daysToSearch,
   enabled,
   customRpcUrl,
+  customL1RpcUrl,
   blockRange = DEFAULT_BLOCK_RANGE,
 }: UseMultiGovernorSearchOptions): UseMultiGovernorSearchResult {
   const lastReconcileKeyRef = useRef<string | null>(null);
@@ -462,6 +472,7 @@ export function useMultiGovernorSearch({
   const { currentL1Block, isLoading: isL1BlockLoading } = useL1Block();
 
   const rpcUrl = customRpcUrl || ARBITRUM_RPC_URL;
+  const l1RpcUrl = l1VotingRpcUrl(customL1RpcUrl);
 
   const {
     data,
@@ -697,6 +708,7 @@ export function useMultiGovernorSearch({
 
     const reconcileKey = [
       rpcUrl,
+      l1RpcUrl,
       daysToSearch,
       blockRange,
       needsGapScan ? `gap:${data.sourceInfo.watermarkBlock}` : "nogap",
@@ -777,10 +789,27 @@ export function useMultiGovernorSearch({
         // queries, so pairing them would hold every withheld status behind the
         // slower of the two for no reason.
         const refreshPass = (async () => {
-          const refreshed =
-            proposalsNeedingRefresh.length > 0
-              ? await refreshProposalStates(provider, proposalsNeedingRefresh)
-              : [];
+          const { arbitrum, l1 } = splitByGovernorChain(
+            proposalsNeedingRefresh
+          );
+          const refreshed = (
+            await Promise.all([
+              arbitrum.length > 0
+                ? refreshProposalStates(provider, arbitrum)
+                : [],
+              // The L1 voting governor is an OpenZeppelin governor too, so the
+              // same state() and proposalVotes() read applies. A failure there
+              // leaves those rows at the indexer's state, as before.
+              l1.length > 0
+                ? createRpcProvider(l1RpcUrl)
+                    .then((l1Provider) => refreshProposalStates(l1Provider, l1))
+                    .catch((error: unknown) => {
+                      debug.search("L1 voting state refresh failed: %O", error);
+                      return [];
+                    })
+                : [],
+            ])
+          ).flat();
 
           if (!isCurrentRun()) return;
 
@@ -846,6 +875,7 @@ export function useMultiGovernorSearch({
     daysToSearch,
     enabled,
     isFetching,
+    l1RpcUrl,
     queryClient,
     rpcUrl,
   ]);

@@ -7,8 +7,16 @@
  * progress after the vote is the indexer's `executionPhase`.
  */
 
-import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
-import { isL1VotingChainId, l2ChainId } from "@/config/chains";
+import {
+  ARBITRUM_CHAIN_ID,
+  ETHEREUM_RPC_URL,
+} from "@/config/arbitrum-governance";
+import {
+  isL1VotingChainId,
+  isLocalChainsEnabled,
+  l2ChainId,
+  LOCAL_L1_RPC_URL,
+} from "@/config/chains";
 import {
   getL1VotingGovernor,
   isArbitrumGovernor,
@@ -145,4 +153,14 @@ export function getL1ExecutionStages(
     }
     return { phase, label: L1_EXECUTION_PHASE_LABELS[phase], status };
   });
+}
+
+/**
+ * The RPC an L1 voting governor is read through: the local L1 on the testnode,
+ * otherwise the user's Ethereum RPC.
+ */
+export function l1VotingRpcUrl(ethereumRpcUrl?: string): string {
+  return isLocalChainsEnabled()
+    ? LOCAL_L1_RPC_URL
+    : ethereumRpcUrl || ETHEREUM_RPC_URL;
 }
