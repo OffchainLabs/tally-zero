@@ -101,7 +101,9 @@ export const StageItem = memo(function StageItem({
               ? "bg-green-500/20 dark:bg-green-500/25"
               : status === "PENDING"
                 ? "bg-yellow-500/20 dark:bg-yellow-500/25"
-                : "glass-subtle backdrop-blur"
+                : status === "READY"
+                  ? "bg-blue-500/20 dark:bg-blue-500/25"
+                  : "glass-subtle backdrop-blur"
           )}
         >
           {isActive || isRefreshing ? (
@@ -152,6 +154,12 @@ export const StageItem = memo(function StageItem({
             </>
           )}
         </p>
+
+        {status === "READY" && (
+          <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-1">
+            Ready for execution
+          </p>
+        )}
 
         {/* Voting stage specific content */}
         {stageType === "VOTING_ACTIVE" && (
@@ -224,7 +232,9 @@ const StageHeader = memo(function StageHeader({
             ? "text-foreground"
             : status === "PENDING"
               ? "text-yellow-600 dark:text-yellow-400"
-              : "text-muted-foreground"
+              : status === "READY"
+                ? "text-blue-600 dark:text-blue-400"
+                : "text-muted-foreground"
         )}
       >
         {metadata?.title || stageType}
