@@ -328,31 +328,27 @@ test("11. the proposal passes and executes on Ethereum; the retryable waits", as
   await expectStage(page, "RETRYABLE_EXECUTED", "PENDING");
 });
 
-test("12. a delegate redeems the stuck retryable from the UI; the governor is restored", async ({
+test("12. the stuck retryable is redeemed by hand; the page shows it and the governor is restored", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
   const id = await recoveryId();
-  // Anyone can redeem a ticket; a delegate does it from the proposal's Lifecycle tab.
-  const page = await recordedPage(
-    browser,
-    DEV_WALLETS.drafts,
-    proposalPath(id)
-  );
+  // The page shows the stuck ticket; redeeming it is an operator's script, as
+  // proposal pages execute nothing.
+  const page = await recordedPage(browser, null, proposalPath(id));
   const lifecycle = page.getByRole("tab", { name: "Lifecycle" });
   await lifecycle.waitFor({ timeout: 120_000 });
   await lifecycle.click();
-  const redeem = page.getByTestId("retryable-redeem").first();
-  await expect(redeem).toBeVisible({ timeout: 180_000 });
-  await redeem.click();
-  await expectStage(page, "RETRYABLE_EXECUTED", "COMPLETED");
-  await expect(page.locator("[data-ticket-id]").first()).toHaveAttribute(
-    "data-status",
-    "REDEEMED",
-    { timeout: 180_000 }
-  );
-  // The scenario confirms on chain and through the API (and skips its own redeem).
+  const leg = page.locator("[data-ticket-id]").first();
+  await expect(leg).toHaveAttribute("data-status", "REDEEMABLE", {
+    timeout: 180_000,
+  });
+  // The scenario redeems it, then confirms on chain and through the API.
   await scenario("redeem");
+  await expectStage(page, "RETRYABLE_EXECUTED", "COMPLETED");
+  await expect(leg).toHaveAttribute("data-status", "REDEEMED", {
+    timeout: 180_000,
+  });
   const row = await api(
     `/api/tally/proposals/${deployment.governor.toLowerCase()}/${id}`
   );
