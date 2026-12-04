@@ -9,6 +9,7 @@ import {
   CrossCircledIcon,
   DotsHorizontalIcon,
 } from "@radix-ui/react-icons";
+import { AlertCircle } from "lucide-react";
 
 export interface StatusIconProps {
   status: StageStatus;
@@ -24,6 +25,8 @@ export const StatusIcon = memo(function StatusIcon({
       return (
         <DotsHorizontalIcon className="h-5 w-5 text-yellow-500 animate-pulse" />
       );
+    case "READY":
+      return <AlertCircle className="h-5 w-5 text-blue-500" />;
     case "FAILED":
       return <CrossCircledIcon className="h-5 w-5 text-red-500" />;
     case "NOT_STARTED":

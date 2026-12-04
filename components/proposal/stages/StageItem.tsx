@@ -27,6 +27,18 @@ import { StatusIcon } from "./StatusIcon";
 import { TransactionsList } from "./TransactionsList";
 import { VotingStageContent } from "./VotingStageContent";
 
+/**
+ * What a READY stage waits for. gov-tracker marks a stage READY when its next
+ * step can run, and that step differs by stage.
+ */
+const READY_LABELS: Partial<Record<StageType, string>> = {
+  PROPOSAL_QUEUED: "Ready to queue",
+  L2_TIMELOCK: "Ready for execution",
+  L2_TO_L1_MESSAGE: "Ready for execution on Ethereum",
+  L1_TIMELOCK: "Ready for execution",
+  RETRYABLE_EXECUTED: "Ready to redeem",
+};
+
 export interface StageItemProps {
   stage?: ProposalStage;
   stageType: StageType;
@@ -101,7 +113,9 @@ export const StageItem = memo(function StageItem({
               ? "bg-green-500/20 dark:bg-green-500/25"
               : status === "PENDING"
                 ? "bg-yellow-500/20 dark:bg-yellow-500/25"
-                : "glass-subtle backdrop-blur"
+                : status === "READY"
+                  ? "bg-blue-500/20 dark:bg-blue-500/25"
+                  : "glass-subtle backdrop-blur"
           )}
         >
           {isActive || isRefreshing ? (
@@ -153,6 +167,12 @@ export const StageItem = memo(function StageItem({
           )}
         </p>
 
+        {status === "READY" && (
+          <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-1">
+            {READY_LABELS[stageType] ?? "Ready"}
+          </p>
+        )}
+
         {/* Voting stage specific content */}
         {stageType === "VOTING_ACTIVE" && (
           <VotingStageContent
@@ -168,7 +188,9 @@ export const StageItem = memo(function StageItem({
         )}
 
         {/* Estimated completion for non-voting stages */}
+        {/* A READY stage is not counting down to anything, so no estimate */}
         {status !== "COMPLETED" &&
+          status !== "READY" &&
           stageType !== "VOTING_ACTIVE" &&
           (estimatedCompletion || metadata?.estimatedDays) && (
             <EstimatedCompletionDisplay
@@ -224,7 +246,9 @@ const StageHeader = memo(function StageHeader({
             ? "text-foreground"
             : status === "PENDING"
               ? "text-yellow-600 dark:text-yellow-400"
-              : "text-muted-foreground"
+              : status === "READY"
+                ? "text-blue-600 dark:text-blue-400"
+                : "text-muted-foreground"
         )}
       >
         {metadata?.title || stageType}
