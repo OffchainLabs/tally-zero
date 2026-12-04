@@ -10,14 +10,6 @@ const mocks = vi.hoisted(() => ({
   env: {} as Record<string, string | undefined>,
   useIndexerProposalStages: vi.fn(),
   useProposalStages: vi.fn(),
-  ExecuteTimelockButton: vi.fn(),
-}));
-
-vi.mock("./stages/ExecuteTimelockButton", () => ({
-  ExecuteTimelockButton: (props: unknown) => {
-    mocks.ExecuteTimelockButton(props);
-    return <button data-testid="execute-timelock-mock" />;
-  },
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -232,14 +224,9 @@ describe("ProposalStages from the indexer", () => {
     },
   };
 
-  it("offers no execution before the ETA or without a salt", () => {
-    withStages([{ ...readyTimelock, etaAt: 4_000_000_000 }]);
-    expect(render()).not.toContain("execute-timelock-mock");
-
-    withStages([
-      { ...readyTimelock, detail: { ...readyTimelock.detail, salt: null } },
-    ]);
-    expect(render()).not.toContain("execute-timelock-mock");
+  it("offers no Execute button on a timelock stage past its ETA", () => {
+    withStages([readyTimelock]);
+    expect(render()).not.toMatch(/<button[^>]*>[^<]*Execute/);
   });
 
   it("draws an L1 voting proposal's tallies on the voting stage", () => {
