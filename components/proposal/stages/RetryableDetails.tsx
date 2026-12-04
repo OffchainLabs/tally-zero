@@ -5,7 +5,6 @@ import { memo } from "react";
 import type { Chain, L2Chain } from "@gzeoneth/gov-tracker";
 import { ExternalLinkIcon } from "@radix-ui/react-icons";
 
-import { RedeemRetryableButton } from "./RedeemRetryableButton";
 import { getStageTxExplorerUrl } from "./stage-utils";
 
 export interface RetryableCreationDetailsProps {
@@ -58,21 +57,18 @@ export interface RetryableRedemptionDetailsProps {
     targetChain: L2Chain;
     status: string;
     l2TxHash: string | null;
-    /** Set by the indexer; a REDEEMABLE ticket with one gets a Redeem button */
+    /** Set by the indexer; carried as `data-ticket-id` for the e2e checks */
     ticketId?: string | null;
     /** Set by the indexer: the L1 transaction that created the ticket */
     creationTxHash?: string | null;
     /** The creation transaction's explorer chain; "unknown" has no explorer */
     creationChain?: Chain;
   }>;
-  /** Called after a manual redeem is mined */
-  onRedeemed?: () => void;
 }
 
 export const RetryableRedemptionDetails = memo(
   function RetryableRedemptionDetails({
     details,
-    onRedeemed,
   }: RetryableRedemptionDetailsProps) {
     const redeemedCount = details.filter((d) => d.l2TxHash).length;
 
@@ -112,12 +108,6 @@ export const RetryableRedemptionDetails = memo(
               <CreationTxLink
                 hash={detail.creationTxHash}
                 chain={detail.creationChain ?? "ethereum"}
-              />
-            )}
-            {detail.status === "REDEEMABLE" && detail.ticketId && (
-              <RedeemRetryableButton
-                ticketId={detail.ticketId}
-                onRedeemed={onRedeemed}
               />
             )}
           </div>

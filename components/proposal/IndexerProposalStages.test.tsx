@@ -1,4 +1,3 @@
-import { ADDRESSES } from "@gzeoneth/gov-tracker";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,20 +11,12 @@ const mocks = vi.hoisted(() => ({
   useIndexerProposalStages: vi.fn(),
   useProposalStages: vi.fn(),
   ExecuteTimelockButton: vi.fn(),
-  RedeemRetryableButton: vi.fn(),
 }));
 
 vi.mock("./stages/ExecuteTimelockButton", () => ({
   ExecuteTimelockButton: (props: unknown) => {
     mocks.ExecuteTimelockButton(props);
     return <button data-testid="execute-timelock-mock" />;
-  },
-}));
-
-vi.mock("./stages/RedeemRetryableButton", () => ({
-  RedeemRetryableButton: (props: unknown) => {
-    mocks.RedeemRetryableButton(props);
-    return <button data-testid="retryable-redeem-mock" />;
   },
 }));
 
@@ -209,20 +200,18 @@ describe("ProposalStages from the indexer", () => {
 
   function withStages(stages: IndexerProposalStages["stages"], extra = {}) {
     const response = { ...RESPONSE, ...extra, stages };
-    const refetch = vi.fn();
     mocks.useIndexerProposalStages.mockReturnValue({
       data: response,
       stages: mapIndexerStages(response),
       isLoading: false,
       error: null,
-      refetch,
+      refetch: vi.fn(),
     });
-    return refetch;
   }
 
   const SALT = `0x${"22".repeat(32)}`;
   const OPERATION_ID = `0x${"11".repeat(32)}`;
-  const TIMELOCK = ADDRESSES.L1_TIMELOCK;
+  const TIMELOCK = "0x0000000000000000000000000000000000000Ae1";
   const readyTimelock = {
     ...RESPONSE.stages[2],
     etaAt: 1_700_000_000,
@@ -242,73 +231,6 @@ describe("ProposalStages from the indexer", () => {
       ],
     },
   };
-
-  it("offers execution of a timelock past its ETA with a known salt", () => {
-    withStages([RESPONSE.stages[0], RESPONSE.stages[1], readyTimelock]);
-
-    const html = render();
-
-    expect(html).toContain('data-testid="execute-timelock-mock"');
-    expect(mocks.ExecuteTimelockButton).toHaveBeenCalledWith(
-      expect.objectContaining({
-        operation: expect.objectContaining({
-          operationId: OPERATION_ID,
-          timelockAddress: TIMELOCK,
-          chainId: 1,
-          salt: SALT,
-        }),
-      })
-    );
-  });
-
-  it("re-reads the stages after an execution is confirmed", () => {
-    const refetch = withStages([
-      RESPONSE.stages[0],
-      RESPONSE.stages[1],
-      readyTimelock,
-    ]);
-
-    render();
-    const [{ onSuccess }] = mocks.ExecuteTimelockButton.mock.lastCall as [
-      { onSuccess?: () => void },
-    ];
-    onSuccess?.();
-
-    expect(refetch).toHaveBeenCalledTimes(1);
-  });
-
-  it("re-reads the stages after a retryable is redeemed", () => {
-    const refetch = withStages([
-      {
-        type: "RETRYABLE_EXECUTED",
-        status: "PENDING",
-        chain: "arb1",
-        startedAt: 1_700_200_000,
-        completedAt: null,
-        etaAt: null,
-        txHash: null,
-        detail: {
-          legs: [
-            {
-              executionKey: "0x1",
-              executed: false,
-              txHash: null,
-              ticketId: `0x${"44".repeat(32)}`,
-              status: "REDEEMABLE",
-            },
-          ],
-        },
-      },
-    ]);
-
-    expect(render()).toContain('data-testid="retryable-redeem-mock"');
-    const [{ onRedeemed }] = mocks.RedeemRetryableButton.mock.lastCall as [
-      { onRedeemed?: () => void },
-    ];
-    onRedeemed?.();
-
-    expect(refetch).toHaveBeenCalledTimes(1);
-  });
 
   it("offers no execution before the ETA or without a salt", () => {
     withStages([{ ...readyTimelock, etaAt: 4_000_000_000 }]);
