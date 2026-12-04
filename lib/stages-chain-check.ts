@@ -9,6 +9,8 @@
  *
  * Only facts that both sides know are compared: a read that has not arrived,
  * or a field an indexer stage leaves null, is skipped rather than reported.
+ * Vote counts are not compared: they move with every ballot, and the Voters
+ * tab already reads them.
  */
 
 import {
@@ -22,6 +24,7 @@ import {
 } from "viem";
 
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
+import { addressesEqual } from "@/lib/address-utils";
 import { normalizeProposalStateName } from "@/lib/state-utils";
 import type {
   IndexerProposalStages,
@@ -50,7 +53,6 @@ export interface L1ChainFacts {
    */
   creation?: { operationId: Hex } | null;
   state?: ProposalStateName;
-  votes?: { forVotes: bigint; againstVotes: bigint; abstainVotes: bigint };
   quorum?: bigint;
   snapshotBlock?: bigint;
   deadlineBlock?: bigint;
@@ -73,7 +75,7 @@ export function l1OperationFromCreation(
   proposalId: string
 ): { operationId: Hex } | null {
   for (const log of logs) {
-    if (log.address.toLowerCase() !== governor.toLowerCase()) continue;
+    if (!addressesEqual(log.address, governor)) continue;
     let decoded;
     try {
       decoded = decodeEventLog({
@@ -181,9 +183,6 @@ export function compareL1Stages(
   const detail = voting?.detail;
   if (detail) {
     const fields: [string, unknown, unknown][] = [
-      ["forVotes", detail.forVotes, chain.votes?.forVotes],
-      ["againstVotes", detail.againstVotes, chain.votes?.againstVotes],
-      ["abstainVotes", detail.abstainVotes, chain.votes?.abstainVotes],
       ["quorum", detail.quorum, chain.quorum],
       ["startBlock", detail.startBlock, chain.snapshotBlock],
       ["endBlock", detail.endBlock, chain.deadlineBlock],
@@ -246,9 +245,18 @@ export function compareL1Stages(
   return mismatches;
 }
 
-/** READY is PENDING past its ETA, which each side works out at its own moment */
-function settledStatus(status: StageStatus): StageStatus {
-  return status === "READY" ? "PENDING" : status;
+/**
+ * A traced stage's status in the indexer's terms. READY is PENDING past its
+ * ETA, which each side works out at its own moment. gov-tracker marks a
+ * Defeated or Expired vote FAILED, where the indexer completes the voting
+ * stage and keeps the outcome in `detail.result`.
+ */
+function settledStatus(stage: ProposalStage): StageStatus {
+  if (stage.status === "READY") return "PENDING";
+  if (stage.status === "FAILED" && stage.type === "VOTING_ACTIVE") {
+    return "COMPLETED";
+  }
+  return stage.status;
 }
 
 /**
@@ -264,9 +272,12 @@ export function compareWithTrace(
   const tracedByType = new Map(traced.map((stage) => [stage.type, stage]));
 
   for (const stage of response.stages) {
+    // Retryable tickets are not checked yet: gov-tracker fails an expired
+    // ticket where the indexer leaves the stage pending.
+    if (stage.type === "RETRYABLE_EXECUTED") continue;
     const other = tracedByType.get(stage.type);
     if (!other) continue;
-    const tracedStatus = settledStatus(other.status);
+    const tracedStatus = settledStatus(other);
     if (stage.status !== tracedStatus) {
       mismatches.push({
         stage: stage.type,
@@ -299,14 +310,18 @@ export function mismatchKey(mismatch: StageMismatch): string {
 export const MISMATCH_GRACE_MS = 60_000;
 
 /**
- * The mismatches that have lasted at least `graceMs`. `firstSeen` remembers
- * when each one appeared; one that goes away is forgotten, so it must last
- * the full grace period again if it comes back.
+ * The mismatches that have lasted at least `graceMs` and still hold against
+ * an indexer response read at least `graceMs` after they appeared, so a stale
+ * response the page never re-read cannot turn into an error.
+ * `indexerReadAt` is when the compared response was fetched. `firstSeen`
+ * remembers when each mismatch appeared; one that goes away is forgotten, so
+ * it must last the full grace period again if it comes back.
  */
 export function lastingMismatches(
   current: readonly StageMismatch[],
   firstSeen: Map<string, number>,
   now: number,
+  indexerReadAt: number,
   graceMs = MISMATCH_GRACE_MS
 ): StageMismatch[] {
   const keys = new Set(current.map(mismatchKey));
@@ -320,6 +335,29 @@ export function lastingMismatches(
       firstSeen.set(key, now);
       return graceMs <= 0;
     }
-    return now - seen >= graceMs;
+    return now - seen >= graceMs && indexerReadAt - seen >= graceMs;
   });
+}
+
+/**
+ * When the indexer should be re-read so the oldest mismatch still inside its
+ * grace period can be confirmed or cleared, or null when none is waiting. The
+ * indexer query stops polling once no stage is pending, so without this read
+ * a lifecycle step the indexer has not caught up on yet would never resolve.
+ */
+export function nextIndexerReadAt(
+  current: readonly StageMismatch[],
+  lasting: readonly StageMismatch[],
+  firstSeen: ReadonlyMap<string, number>,
+  graceMs = MISMATCH_GRACE_MS
+): number | null {
+  const confirmed = new Set(lasting.map(mismatchKey));
+  let due: number | null = null;
+  for (const mismatch of current) {
+    const key = mismatchKey(mismatch);
+    const seen = firstSeen.get(key);
+    if (confirmed.has(key) || seen === undefined) continue;
+    due = due === null ? seen + graceMs : Math.min(due, seen + graceMs);
+  }
+  return due;
 }

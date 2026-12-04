@@ -12,8 +12,10 @@ const SOURCE_TEXT: Record<StagesChainCheck["source"], string> = {
 /**
  * The result of checking the indexer's stages against the chain, above the
  * Lifecycle stages: an ERROR listing every disagreement, or one muted line.
+ * Nothing for a proposal the check does not cover.
  */
 export function StagesChainCheckNotice({ check }: { check: StagesChainCheck }) {
+  if (check.status === "unsupported") return null;
   if (check.status === "mismatch") {
     return (
       <div

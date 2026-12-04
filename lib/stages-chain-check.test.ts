@@ -20,6 +20,7 @@ import {
   compareWithTrace,
   l1OperationFromCreation,
   lastingMismatches,
+  nextIndexerReadAt,
   type L1ChainFacts,
 } from "./stages-chain-check";
 
@@ -71,11 +72,6 @@ const VOTING = stage({
 
 const ACTIVE_ON_CHAIN: L1ChainFacts = {
   state: "Active",
-  votes: {
-    forVotes: BigInt(300),
-    againstVotes: BigInt(100),
-    abstainVotes: BigInt(0),
-  },
   quorum: BigInt(250),
   snapshotBlock: BigInt(150),
   deadlineBlock: BigInt(400),
@@ -94,16 +90,16 @@ describe("compareL1Stages", () => {
   it("lists every voting field that differs", () => {
     const mismatches = compareL1Stages(response([VOTING]), {
       ...ACTIVE_ON_CHAIN,
-      votes: { ...ACTIVE_ON_CHAIN.votes!, forVotes: BigInt(301) },
+      quorum: BigInt(251),
       deadlineBlock: BigInt(450),
       snapshotLocked: false,
     });
     expect(mismatches).toEqual([
       {
         stage: "VOTING_ACTIVE",
-        field: "forVotes",
-        indexer: "300",
-        chain: "301",
+        field: "quorum",
+        indexer: "250",
+        chain: "251",
       },
       {
         stage: "VOTING_ACTIVE",
@@ -118,6 +114,17 @@ describe("compareL1Stages", () => {
         chain: "false",
       },
     ]);
+  });
+
+  it("leaves the vote counts to the Voters tab", () => {
+    // The indexed counts differ from anything the governor holds, and nothing
+    // in the chain facts carries votes, so nothing is reported.
+    const voting = stage({
+      type: "VOTING_ACTIVE",
+      status: "PENDING",
+      detail: { ...VOTING.detail, forVotes: "1", againstVotes: "2" },
+    });
+    expect(compareL1Stages(response([voting]), ACTIVE_ON_CHAIN)).toEqual([]);
   });
 
   it("flags a voting status or state the governor does not report", () => {
@@ -327,6 +334,24 @@ describe("compareWithTrace", () => {
     );
   });
 
+  it("treats the trace's FAILED vote as the indexer's completed one", () => {
+    // gov-tracker marks a Defeated or Expired vote FAILED; the indexer marks
+    // the voting stage COMPLETED and keeps the outcome in detail.result.
+    const indexed = response([stage({ type: "VOTING_ACTIVE", chain: "arb1" })]);
+    expect(
+      compareWithTrace(indexed, [traced("VOTING_ACTIVE", "FAILED")])
+    ).toEqual([]);
+  });
+
+  it("leaves retryable tickets unchecked", () => {
+    const indexed = response([
+      stage({ type: "RETRYABLE_EXECUTED", chain: "arb1", status: "PENDING" }),
+    ]);
+    expect(
+      compareWithTrace(indexed, [traced("RETRYABLE_EXECUTED", "FAILED")])
+    ).toEqual([]);
+  });
+
   it("flags a different status or completing transaction", () => {
     const indexed = response([
       stage({ type: "L2_TIMELOCK", chain: "arb1", txHash: TX }),
@@ -346,28 +371,67 @@ describe("compareWithTrace", () => {
 describe("lastingMismatches", () => {
   const mismatch = {
     stage: "VOTING_ACTIVE" as const,
-    field: "forVotes",
-    indexer: "1",
-    chain: "2",
+    field: "status",
+    indexer: "NOT_STARTED",
+    chain: "Active",
   };
 
   it("holds a disagreement back until it has lasted the grace period", () => {
     const firstSeen = new Map<string, number>();
-    expect(lastingMismatches([mismatch], firstSeen, 0, 60_000)).toEqual([]);
-    expect(lastingMismatches([mismatch], firstSeen, 59_999, 60_000)).toEqual(
-      []
-    );
-    expect(lastingMismatches([mismatch], firstSeen, 60_000, 60_000)).toEqual([
-      mismatch,
-    ]);
+    expect(lastingMismatches([mismatch], firstSeen, 0, 0, 60_000)).toEqual([]);
+    expect(
+      lastingMismatches([mismatch], firstSeen, 59_999, 59_999, 60_000)
+    ).toEqual([]);
+    expect(
+      lastingMismatches([mismatch], firstSeen, 60_000, 60_000, 60_000)
+    ).toEqual([mismatch]);
+  });
+
+  it("waits for an indexer response read a full grace period later", () => {
+    // The indexer stopped polling: its response is from before the chain
+    // moved, so however long the disagreement lasts it is not confirmed.
+    const firstSeen = new Map<string, number>();
+    lastingMismatches([mismatch], firstSeen, 1_000, 0, 60_000);
+    expect(
+      lastingMismatches([mismatch], firstSeen, 300_000, 30_000, 60_000)
+    ).toEqual([]);
+    expect(
+      lastingMismatches([mismatch], firstSeen, 300_000, 61_000, 60_000)
+    ).toEqual([mismatch]);
   });
 
   it("starts over when a disagreement goes away and comes back", () => {
     const firstSeen = new Map<string, number>();
-    lastingMismatches([mismatch], firstSeen, 0, 60_000);
-    lastingMismatches([], firstSeen, 30_000, 60_000);
-    expect(lastingMismatches([mismatch], firstSeen, 70_000, 60_000)).toEqual(
-      []
+    lastingMismatches([mismatch], firstSeen, 0, 0, 60_000);
+    lastingMismatches([], firstSeen, 30_000, 30_000, 60_000);
+    expect(
+      lastingMismatches([mismatch], firstSeen, 70_000, 70_000, 60_000)
+    ).toEqual([]);
+  });
+});
+
+describe("nextIndexerReadAt", () => {
+  const status = {
+    stage: "VOTING_ACTIVE" as const,
+    field: "status",
+    indexer: "NOT_STARTED",
+    chain: "Active",
+  };
+  const quorum = { ...status, field: "quorum", indexer: "1", chain: "2" };
+
+  it("is due when the oldest unconfirmed disagreement's grace ends", () => {
+    const firstSeen = new Map([
+      ["VOTING_ACTIVE:status", 5_000],
+      ["VOTING_ACTIVE:quorum", 1_000],
+    ]);
+    expect(nextIndexerReadAt([status, quorum], [], firstSeen, 60_000)).toBe(
+      61_000
     );
+  });
+
+  it("skips confirmed disagreements, and is null with none waiting", () => {
+    const firstSeen = new Map([["VOTING_ACTIVE:status", 5_000]]);
+    expect(nextIndexerReadAt([status], [status], firstSeen, 60_000)).toBe(null);
+    expect(nextIndexerReadAt([], [], new Map(), 60_000)).toBe(null);
   });
 });

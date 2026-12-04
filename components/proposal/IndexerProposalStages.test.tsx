@@ -263,6 +263,15 @@ describe("ProposalStages from the indexer", () => {
     expect(html).not.toContain('role="alert"');
   });
 
+  it("says nothing about the chain for a proposal the check does not cover", () => {
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "unsupported",
+      mismatches: [],
+      source: "gov-tracker",
+    });
+    expect(render()).not.toContain('data-testid="stages-chain-check"');
+  });
+
   function withStages(stages: IndexerProposalStages["stages"], extra = {}) {
     const response = { ...RESPONSE, ...extra, stages };
     mocks.useIndexerProposalStages.mockReturnValue({
