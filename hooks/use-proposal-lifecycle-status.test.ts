@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GOVERNORS } from "@/config/governors";
 import { LIFECYCLE_WINDOW_DAYS } from "@/lib/proposal-utils";
@@ -13,13 +13,24 @@ import {
 } from "./use-proposal-lifecycle-status";
 
 const mocks = vi.hoisted(() => ({
+  env: {} as Record<string, string | undefined>,
   useL1Block: vi.fn(),
   useProposalStages: vi.fn(),
 }));
 
+vi.mock("@/env", () => ({ env: mocks.env }));
 vi.mock("@/hooks/use-l1-block", () => ({ useL1Block: mocks.useL1Block }));
 vi.mock("@/hooks/use-proposal-stages", () => ({
   useProposalStages: mocks.useProposalStages,
+}));
+vi.mock("@/hooks/use-indexer-proposal-stages", () => ({
+  useIndexerProposalStages: () => ({
+    data: null,
+    stages: [],
+    isLoading: false,
+    error: null,
+    refetch: () => {},
+  }),
 }));
 
 const CREATION_TX =
@@ -43,6 +54,10 @@ function proposal(overrides: Record<string, unknown> = {}) {
 }
 
 describe("shouldTrackProposalLifecycle", () => {
+  afterEach(() => {
+    delete mocks.env.NEXT_PUBLIC_STAGES_SOURCE;
+  });
+
   // The governor answers Executed the moment the L2 timelock operation runs,
   // which is where the L2 -> L1 -> retryable round trip starts. This is the one
   // case where the stages know something state() does not.
@@ -97,6 +112,13 @@ describe("shouldTrackProposalLifecycle", () => {
     expect(
       shouldTrackProposalLifecycle(proposal({ creationTxHash: "" }), L1_HEAD)
     ).toBe(false);
+  });
+
+  it("needs no creation transaction when the indexer serves the stages", () => {
+    mocks.env.NEXT_PUBLIC_STAGES_SOURCE = "indexer";
+    expect(
+      shouldTrackProposalLifecycle(proposal({ creationTxHash: "" }), L1_HEAD)
+    ).toBe(true);
   });
 });
 
