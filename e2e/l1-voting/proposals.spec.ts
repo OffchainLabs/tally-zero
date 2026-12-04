@@ -94,8 +94,13 @@ test("list: L1 voting proposals appear with their governor", async ({
 test("detail: pending and active proposals show their state", async ({
   browser,
 }) => {
-  test.setTimeout(10 * 60_000);
-  const pending = await recordedPage(browser, null, page(ids.pending));
+  test.setTimeout(20 * 60_000);
+  // Setup's pending proposal is past its snapshot by now: mining the active
+  // one into its voting period mined past every earlier snapshot too. A fresh
+  // one stays pending for the voting delay (300 L1 blocks, about 5 minutes at
+  // the local 1 block/s), and nothing here mines.
+  const fresh = await sc("propose-l1", "pending detail case");
+  const pending = await recordedPage(browser, null, page(fresh.proposalId));
   await expectState(pending, "PENDING");
   const active = await recordedPage(browser, null, page(ids.active));
   await expectState(active, "ACTIVE");

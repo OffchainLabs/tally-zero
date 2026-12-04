@@ -79,7 +79,14 @@ function L1LifecycleCell({ proposal }: LifecycleCellProps) {
         state={state}
         isInProgress={isInProgress}
         phaseLabel={phaseLabel}
-        currentStage={phaseIndex === -1 ? null : phaseIndex + 1}
+        // The indexer follows no leg past L1_TIMELOCK_EXECUTED, so a count
+        // out of the four phases would read as unfinished
+        currentStage={
+          phaseIndex === -1 ||
+          proposal.executionPhase === "L1_TIMELOCK_EXECUTED"
+            ? null
+            : phaseIndex + 1
+        }
         totalStages={L1_EXECUTION_PHASES.length}
         isTracked={false}
         isLoading={false}
@@ -249,9 +256,10 @@ const LifecycleContent = memo(function LifecycleContent({
           // governor, with no lifecycle trace behind it.
           <p className="text-sm">Status read from the governor</p>
         )}
-        {phaseLabel && currentStage !== null && (
+        {phaseLabel && (
           <p className="text-xs text-muted-foreground">
-            Stage {currentStage}/{totalStages} · {phaseLabel}
+            {currentStage !== null && `Stage ${currentStage}/${totalStages} · `}
+            {phaseLabel}
           </p>
         )}
         {isLoading ? (

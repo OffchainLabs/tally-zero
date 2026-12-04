@@ -160,6 +160,26 @@ describe("ProposalStages from the indexer", () => {
     expect(render()).toContain("Governance indexer request failed: 404");
   });
 
+  it("keeps the held stages when a refresh fails", () => {
+    mocks.useIndexerProposalStages.mockReturnValue({
+      data: RESPONSE,
+      stages: mapIndexerStages(RESPONSE),
+      isLoading: false,
+      error: "Governance indexer request failed: 502",
+      refetch: vi.fn(),
+    });
+
+    const html = render();
+
+    expect(html).toContain('data-testid="indexer-proposal-stages"');
+    expect(html).toContain(
+      'data-stage-type="L1_TIMELOCK" data-stage-status="PENDING"'
+    );
+    expect(html).toContain('data-testid="indexer-stages-refresh-error"');
+    expect(html).toContain("Governance indexer request failed: 502");
+    expect(html).not.toContain(">Retry<");
+  });
+
   it("keeps gov-tracker for Arbitrum One proposals by default", () => {
     mocks.useProposalStages.mockReturnValue({
       stages: [],

@@ -15,6 +15,7 @@ import { ProposalVoteSummaryCard } from "@/components/proposal/ProposalVoteSumma
 import { Button } from "@/components/ui/Button";
 import { GovernorBadge } from "@/components/ui/GovernorBadge";
 import { isL1VotingChainId } from "@/config/chains";
+import { isArbitrumGovernor } from "@/config/governors";
 import { proposalSchema } from "@/config/schema";
 import { useProposalById } from "@/hooks/use-proposal-by-id";
 import { useProposalLifecycleStatus } from "@/hooks/use-proposal-lifecycle-status";
@@ -94,8 +95,13 @@ function ProposalPageBody({
   const governorRef = parseGovernorRef(requestedGovId);
 
   // A governor id on an L1 chain is the L1 voting governor, which the Arbitrum
-  // One reads below know nothing about.
-  if (governorRef && isL1VotingChainId(governorRef.chainId)) {
+  // One reads below know nothing about. The Core and Treasury governors are
+  // Arbitrum One's whatever chain the id names.
+  if (
+    governorRef &&
+    isL1VotingChainId(governorRef.chainId) &&
+    !isArbitrumGovernor(governorRef.governorAddress)
+  ) {
     return (
       <ProposalPageFrame>
         <L1ProposalPage

@@ -405,6 +405,17 @@ describe("L1 voting proposals", () => {
       });
     });
 
+    // The indexer's last phase when the L1 execution sent a retryable to a
+    // chain it does not follow: nothing moves the proposal on from there.
+    it("reads L1_TIMELOCK_EXECUTED as Executed", () => {
+      expect(getL1DisplayState("Executed", "L1_TIMELOCK_EXECUTED")).toEqual({
+        display: "Executed",
+        state: "Executed",
+        isInProgress: false,
+        phaseLabel: "L1 timelock executed, other-chain retryable not tracked",
+      });
+    });
+
     it("keeps the governor's answer when execution was cancelled", () => {
       expect(
         getL1DisplayState("Executed", "L2_RETRYABLE_PENDING", true).state

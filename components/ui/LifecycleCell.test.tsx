@@ -12,6 +12,17 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/hooks/use-proposal-lifecycle-status", () => ({
   useProposalLifecycleStatus: mocks.useProposalLifecycleStatus,
 }));
+// The hover card's content renders only while open; inline it so the stage
+// line can be read from static markup.
+vi.mock("@/components/ui/HoverCard", () => ({
+  HoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => (
+    <>{children}</>
+  ),
+  HoverCardContent: ({ children }: { children: React.ReactNode }) => (
+    <div data-testid="hover-card">{children}</div>
+  ),
+}));
 
 const PROPOSAL_ID = "9950";
 const UNREGISTERED_L1_GOVERNOR = "0x4444444444444444444444444444444444444444";
@@ -153,5 +164,21 @@ describe("LifecycleCell for an L1 voting proposal", () => {
     );
 
     expect(html).toContain(">Executed<");
+    expect(html).toContain("Stage 4/4 · Fully executed");
+  });
+
+  it("shows Executed, without a stage count, when no further leg is tracked", () => {
+    const html = renderToStaticMarkup(
+      <LifecycleCell
+        proposal={{ ...l1Proposal, executionPhase: "L1_TIMELOCK_EXECUTED" }}
+      />
+    );
+
+    expect(html).toContain(">Executed<");
+    expect(html).not.toContain(">Executing<");
+    expect(html).toContain(
+      "L1 timelock executed, other-chain retryable not tracked"
+    );
+    expect(html).not.toContain("Stage 2/4");
   });
 });
