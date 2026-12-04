@@ -27,6 +27,18 @@ import { StatusIcon } from "./StatusIcon";
 import { TransactionsList } from "./TransactionsList";
 import { VotingStageContent } from "./VotingStageContent";
 
+/**
+ * What a READY stage waits for. gov-tracker marks a stage READY when its next
+ * step can run, and that step differs by stage.
+ */
+const READY_LABELS: Partial<Record<StageType, string>> = {
+  PROPOSAL_QUEUED: "Ready to queue",
+  L2_TIMELOCK: "Ready for execution",
+  L2_TO_L1_MESSAGE: "Ready for execution on Ethereum",
+  L1_TIMELOCK: "Ready for execution",
+  RETRYABLE_EXECUTED: "Ready to redeem",
+};
+
 export interface StageItemProps {
   stage?: ProposalStage;
   stageType: StageType;
@@ -157,7 +169,7 @@ export const StageItem = memo(function StageItem({
 
         {status === "READY" && (
           <p className="text-xs font-medium text-blue-600 dark:text-blue-400 mt-1">
-            Ready for execution
+            {READY_LABELS[stageType] ?? "Ready"}
           </p>
         )}
 
@@ -176,7 +188,9 @@ export const StageItem = memo(function StageItem({
         )}
 
         {/* Estimated completion for non-voting stages */}
+        {/* A READY stage is not counting down to anything, so no estimate */}
         {status !== "COMPLETED" &&
+          status !== "READY" &&
           stageType !== "VOTING_ACTIVE" &&
           (estimatedCompletion || metadata?.estimatedDays) && (
             <EstimatedCompletionDisplay
