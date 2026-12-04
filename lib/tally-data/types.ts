@@ -217,15 +217,13 @@ export type IndexerStageStatus =
 export type IndexerRetryableLeg = {
   executionKey: string | null;
   /** A retryable some other operation created; not counted toward done */
-  foreign?: boolean;
-  executed: boolean;
+  foreign: boolean;
   /** Unix seconds */
   executedAt?: number | null;
   txHash: string | null;
-  /** The ticket id to redeem; null when the indexer has not resolved it */
+  /** Null when the indexer has not resolved it */
   ticketId?: string | null;
-  /** Older indexer deployments do not report it */
-  status?: IndexerRetryableStatus;
+  status: IndexerRetryableStatus;
   /** The L1 execution transaction that created the ticket */
   creationTxHash?: string | null;
 };
@@ -236,13 +234,6 @@ export type IndexerRetryableStatus =
   | "PENDING"
   | "EXPIRED"
   | "FOREIGN";
-
-/** One call of a scheduled timelock operation; `value` is a decimal string */
-export type IndexerTimelockCall = {
-  target: string;
-  value: string;
-  data: string;
-};
 
 /** One L2-to-L1 message; the numbers are decimal strings */
 export type IndexerL2ToL1Message = {
@@ -274,14 +265,7 @@ export type IndexerStageDetail = {
   wasExtended?: boolean | null;
   // L2_TIMELOCK, L1_TIMELOCK
   operationId?: string;
-  calls?: number;
   scheduledTxHash?: string | null;
-  predecessor?: string | null;
-  /** Null when the indexer cannot recover it */
-  salt?: string | null;
-  timelockAddress?: string | null;
-  chainId?: number | null;
-  operations?: IndexerTimelockCall[];
   // L2_TO_L1_MESSAGE
   l1OperationId?: string | null;
   messages?: IndexerL2ToL1Message[];

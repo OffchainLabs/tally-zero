@@ -4,14 +4,10 @@ import { Button } from "@/components/ui/Button";
 import type { GovernorType } from "@/config/governors";
 import { useIndexerProposalStages } from "@/hooks/use-indexer-proposal-stages";
 import { useVotingPeriod } from "@/hooks/use-voting-period";
-import {
-  indexerStageEstimatedCompletion,
-  indexerTimelockExecution,
-} from "@/lib/indexer-stages";
+import { indexerStageEstimatedCompletion } from "@/lib/indexer-stages";
 import { ReloadIcon } from "@radix-ui/react-icons";
 
 import { LoadingSkeleton, StageItem } from "./stages";
-import { ExecuteTimelockButton } from "./stages/ExecuteTimelockButton";
 
 export interface IndexerProposalStagesProps {
   proposalId: string;
@@ -27,8 +23,6 @@ export interface IndexerProposalStagesProps {
  * The Lifecycle tab drawn from the indexer's `/stages` endpoint: exactly the
  * stages it returns, in its order, through the same `StageItem` gov-tracker's
  * stages use. There is no per-stage re-trace; refreshing re-reads the endpoint.
- * A timelock past its ETA gets an execute button when the indexer knows its
- * calls and salt.
  */
 export default function IndexerProposalStages({
   proposalId,
@@ -95,7 +89,6 @@ export default function IndexerProposalStages({
 
       <div className="relative">
         {stages.map((stage, idx) => {
-          const execution = indexerTimelockExecution(data.stages[idx]);
           return (
             // The endpoint's own status, before READY is derived, for e2e checks
             <div
@@ -120,16 +113,6 @@ export default function IndexerProposalStages({
                 governorType={effectiveGovernorType}
                 proposalId={proposalId}
                 governorAddress={governorAddress}
-                footer={
-                  execution && (
-                    <div className="mt-2" data-testid="timelock-execute">
-                      <ExecuteTimelockButton
-                        operation={execution}
-                        onSuccess={refetch}
-                      />
-                    </div>
-                  )
-                }
               />
             </div>
           );

@@ -21,14 +21,11 @@ const ETA_RELEVANT_STATUSES = new Set(["PENDING", "READY"]);
 export interface StageDataDisplayProps {
   data: TrackedStage["data"];
   status: string;
-  /** Re-reads the stage, e.g. after a retryable is redeemed from here */
-  onRefresh?: () => void;
 }
 
 export const StageDataDisplay = memo(function StageDataDisplay({
   data,
   status,
-  onRefresh,
 }: StageDataDisplayProps) {
   const eta =
     "eta" in data && data.eta && ETA_RELEVANT_STATUSES.has(status)
@@ -85,10 +82,7 @@ export const StageDataDisplay = memo(function StageDataDisplay({
         <RetryableCreationDetails details={creationDetails} />
       ) : null}
       {redemptionDetails ? (
-        <RetryableRedemptionDetails
-          details={redemptionDetails}
-          onRedeemed={onRefresh}
-        />
+        <RetryableRedemptionDetails details={redemptionDetails} />
       ) : null}
       {l2ToL1Messages ? (
         <L2ToL1MessageDetails messages={l2ToL1Messages} />

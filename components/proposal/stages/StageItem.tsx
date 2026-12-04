@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, memo, type ReactNode } from "react";
+import { Fragment, memo } from "react";
 
 import type { GovernorType } from "@/config/governors";
 import {
@@ -55,8 +55,6 @@ export interface StageItemProps {
   governorType: GovernorType;
   proposalId: string;
   governorAddress: string;
-  /** An action under the stage, such as executing a ready timelock */
-  footer?: ReactNode;
 }
 
 export const StageItem = memo(function StageItem({
@@ -74,7 +72,6 @@ export const StageItem = memo(function StageItem({
   governorType,
   proposalId,
   governorAddress,
-  footer,
 }: StageItemProps) {
   // gov-tracker's getStageMetadata always reports the 8-day Constitutional L2
   // timelock, so override estimatedDays here for treasury (non-Constitutional)
@@ -215,15 +212,7 @@ export const StageItem = memo(function StageItem({
         )}
 
         {/* Stage data */}
-        {stage?.data && (
-          <StageDataDisplay
-            data={stage.data}
-            status={status}
-            onRefresh={() => onRefresh(stageIndex)}
-          />
-        )}
-
-        {footer}
+        {stage?.data && <StageDataDisplay data={stage.data} status={status} />}
       </div>
     </div>
   );
