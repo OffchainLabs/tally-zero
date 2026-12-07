@@ -113,6 +113,23 @@ export function getStageEstimatedDays(
   return baseEstimatedDays;
 }
 
+/**
+ * Where gov-tracker's Arbitrum One metadata is wrong for an L1 voting
+ * proposal. Its governor runs on Ethereum, so the stages gov-tracker places on
+ * Arbitrum One run there, and a passed vote queues into the L1 timelock.
+ */
+export function getL1StageMetadata(
+  stageType: StageType,
+  baseChain: string
+): { chain?: string; description?: string } {
+  return {
+    ...(baseChain === "arb1" && { chain: "ethereum" }),
+    ...(stageType === "PROPOSAL_QUEUED" && {
+      description: "Voting succeeded, proposal queued in the L1 timelock",
+    }),
+  };
+}
+
 export interface BlockBasedTiming {
   startBlock: number;
   endBlock: number;

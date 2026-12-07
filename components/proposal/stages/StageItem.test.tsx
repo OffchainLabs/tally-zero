@@ -69,3 +69,55 @@ describe("StageItem READY label", () => {
     expect(view.queryByText(/^Ready/)).toBeNull();
   });
 });
+
+describe("StageItem on an L1 voting proposal", () => {
+  afterEach(cleanup);
+
+  function renderL1(stageType: StageType) {
+    const stage = {
+      type: stageType,
+      status: "COMPLETED",
+      chain: "ethereum",
+      chainId: 1,
+      transactions: [],
+      data: {},
+    } as unknown as ProposalStage;
+    return render(
+      <StageItem
+        stage={stage}
+        stageType={stageType}
+        stageIndex={0}
+        isLast
+        isTracking={false}
+        isLoading={false}
+        isRefreshing={false}
+        onRefresh={() => {}}
+        votingTimeRange={null}
+        governorType="l1"
+        proposalId="1"
+        governorAddress="0x0000000000000000000000000000000000000001"
+      />
+    );
+  }
+
+  it.each(["PROPOSAL_CREATED", "PROPOSAL_QUEUED"] as const)(
+    "puts %s on the L1, not Arbitrum One",
+    (type) => {
+      const view = renderL1(type);
+      expect(view.getByText("L1")).toBeTruthy();
+      expect(view.queryByText("Arb1")).toBeNull();
+    }
+  );
+
+  it("queues into the L1 timelock", () => {
+    const view = renderL1("PROPOSAL_QUEUED");
+    expect(view.getByText(/queued in the L1 timelock/)).toBeTruthy();
+    expect(view.queryByText(/L2 timelock/)).toBeNull();
+  });
+
+  it("keeps the Arbitrum One badge for a core proposal", () => {
+    const view = renderReady("PROPOSAL_QUEUED", "COMPLETED");
+    expect(view.getByText("Arb1")).toBeTruthy();
+    expect(view.getByText(/queued in L2 timelock/)).toBeTruthy();
+  });
+});
