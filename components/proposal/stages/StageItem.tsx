@@ -200,7 +200,7 @@ export const StageItem = memo(function StageItem({
         {status !== "COMPLETED" &&
           status !== "READY" &&
           stageType !== "VOTING_ACTIVE" &&
-          (estimatedCompletion || metadata?.estimatedDays) && (
+          (estimatedCompletion || (metadata?.estimatedDays ?? 0) > 0) && (
             <EstimatedCompletionDisplay
               metadata={metadata}
               estimatedCompletion={estimatedCompletion}

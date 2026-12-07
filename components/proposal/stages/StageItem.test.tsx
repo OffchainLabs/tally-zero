@@ -115,6 +115,26 @@ describe("StageItem on an L1 voting proposal", () => {
     expect(view.queryByText(/L2 timelock/)).toBeNull();
   });
 
+  it("renders nothing for a zero-day stage with no estimate", () => {
+    const view = render(
+      <StageItem
+        stageType="PROPOSAL_QUEUED"
+        stageIndex={0}
+        isLast
+        isTracking={false}
+        isLoading={false}
+        isRefreshing={false}
+        onRefresh={() => {}}
+        votingTimeRange={null}
+        governorType="l1"
+        proposalId="1"
+        governorAddress="0x0000000000000000000000000000000000000001"
+      />
+    );
+    expect(view.queryByText("0")).toBeNull();
+    expect(view.queryByText(/Est\. (completion|duration)/)).toBeNull();
+  });
+
   it("keeps the Arbitrum One badge for a core proposal", () => {
     const view = renderReady("PROPOSAL_QUEUED", "COMPLETED");
     expect(view.getByText("Arb1")).toBeTruthy();
