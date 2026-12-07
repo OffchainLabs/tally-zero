@@ -35,6 +35,7 @@ import {
   prefetchProposalDelegateVotesCache,
   PROPOSAL_DELEGATE_VOTES_PAGE_SIZE,
 } from "@/hooks/use-proposal-delegate-votes";
+import { usesIndexerStages } from "@/lib/indexer-stages";
 import { isL1VotingProposal } from "@/lib/l1-voting";
 import { type ProposalTab } from "@/lib/proposal-url";
 import { isArbitrumGovernor } from "@config/governors";
@@ -93,6 +94,8 @@ function ProposalTabsContent({
   DescriptionWrapper,
   currentL1Block,
 }: ProposalTabsContentProps) {
+  // The indexer serves stages without the creation hash gov-tracker needs.
+  const stagesFromIndexer = usesIndexerStages(proposal);
   return (
     <>
       <TabsContent
@@ -158,7 +161,7 @@ function ProposalTabsContent({
         </div>
       </TabsContent>
 
-      {showStagesTab && proposal.creationTxHash && (
+      {showStagesTab && (proposal.creationTxHash || stagesFromIndexer) && (
         <TabsContent
           forceMount={mountedTabs.has("stages") ? true : undefined}
           value="stages"
@@ -177,7 +180,8 @@ function ProposalTabsContent({
             >
               <ProposalStages
                 proposalId={proposal.id}
-                creationTxHash={proposal.creationTxHash}
+                creationTxHash={proposal.creationTxHash ?? ""}
+                networkId={proposal.networkId}
                 governorAddress={proposal.contractAddress}
                 isL1Voting={isL1VotingProposal(proposal)}
                 currentL1Block={currentL1Block ?? undefined}
@@ -189,7 +193,7 @@ function ProposalTabsContent({
         </TabsContent>
       )}
 
-      {showStagesTab && !proposal.creationTxHash && (
+      {showStagesTab && !proposal.creationTxHash && !stagesFromIndexer && (
         <TabsContent
           forceMount={mountedTabs.has("stages") ? true : undefined}
           value="stages"
