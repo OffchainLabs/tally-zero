@@ -10,14 +10,6 @@ const mocks = vi.hoisted(() => ({
   env: {} as Record<string, string | undefined>,
   useIndexerProposalStages: vi.fn(),
   useProposalStages: vi.fn(),
-  ExecuteTimelockButton: vi.fn(),
-}));
-
-vi.mock("./stages/ExecuteTimelockButton", () => ({
-  ExecuteTimelockButton: (props: unknown) => {
-    mocks.ExecuteTimelockButton(props);
-    return <button data-testid="execute-timelock-mock" />;
-  },
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -209,55 +201,15 @@ describe("ProposalStages from the indexer", () => {
     });
   }
 
-  const SALT = `0x${"22".repeat(32)}`;
-  const OPERATION_ID = `0x${"11".repeat(32)}`;
-  const TIMELOCK = "0x0000000000000000000000000000000000000Ae1";
   const readyTimelock = {
     ...RESPONSE.stages[2],
     etaAt: 1_700_000_000,
-    detail: {
-      operationId: OPERATION_ID,
-      calls: 1,
-      salt: SALT,
-      predecessor: null,
-      timelockAddress: TIMELOCK,
-      chainId: 1,
-      operations: [
-        {
-          target: "0x0000000000000000000000000000000000000001",
-          value: "0",
-          data: "0x",
-        },
-      ],
-    },
+    detail: { operationId: `0x${"11".repeat(32)}` },
   };
 
-  it("offers execution of a timelock past its ETA with a known salt", () => {
-    withStages([RESPONSE.stages[0], RESPONSE.stages[1], readyTimelock]);
-
-    const html = render();
-
-    expect(html).toContain('data-testid="execute-timelock-mock"');
-    expect(mocks.ExecuteTimelockButton).toHaveBeenCalledWith(
-      expect.objectContaining({
-        operation: expect.objectContaining({
-          operationId: OPERATION_ID,
-          timelockAddress: TIMELOCK,
-          chainId: 1,
-          salt: SALT,
-        }),
-      })
-    );
-  });
-
-  it("offers no execution before the ETA or without a salt", () => {
-    withStages([{ ...readyTimelock, etaAt: 4_000_000_000 }]);
-    expect(render()).not.toContain("execute-timelock-mock");
-
-    withStages([
-      { ...readyTimelock, detail: { ...readyTimelock.detail, salt: null } },
-    ]);
-    expect(render()).not.toContain("execute-timelock-mock");
+  it("offers no Execute button on a timelock stage past its ETA", () => {
+    withStages([readyTimelock]);
+    expect(render()).not.toMatch(/<button[^>]*>[^<]*Execute/);
   });
 
   it("draws an L1 voting proposal's tallies on the voting stage", () => {

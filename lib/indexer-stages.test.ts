@@ -6,10 +6,10 @@ import type {
 } from "@/lib/tally-data/types";
 
 import {
+  dropStagesAfterFailedVote,
   getStagesSource,
   hasPendingIndexerStage,
   indexerStageEstimatedCompletion,
-  indexerTimelockExecution,
   mapIndexerStage,
   mapIndexerStages,
   usesIndexerStages,
@@ -26,8 +26,6 @@ const LEG_TX = `0x${"cd".repeat(32)}`;
 const NOW = 1_800_000_000;
 const SCHEDULE_TX = `0x${"ef".repeat(32)}`;
 const OPERATION_ID = `0x${"11".repeat(32)}`;
-const SALT = `0x${"22".repeat(32)}`;
-const PREDECESSOR = `0x${"33".repeat(32)}`;
 const TIMELOCK = "0x0000000000000000000000000000000000000Ae1";
 const TICKET = `0x${"44".repeat(32)}`;
 const E18 = BigInt(10) ** BigInt(18);
@@ -93,7 +91,6 @@ describe("mapIndexerStage", () => {
       status: "COMPLETED",
       chain: "arb1",
       chainId: 42161,
-      executable: false,
       timing: { startedAt: NOW - 100 },
       transactions: [
         { hash: TX, chain: "arb1", chainId: 42161, timestamp: NOW - 50 },
@@ -102,15 +99,13 @@ describe("mapIndexerStage", () => {
     });
   });
 
-  it("marks a pending timelock past its ETA as READY and executable", () => {
+  it("marks a pending timelock past its ETA as READY", () => {
     const ready = mapIndexerStage(stage({ etaAt: NOW - 1 }), NOW);
     expect(ready.status).toBe("READY");
-    expect(ready.executable).toBe(true);
     expect(ready.timing?.eta).toBe(NOW - 1);
 
     const waiting = mapIndexerStage(stage({ etaAt: NOW + 60 }), NOW);
     expect(waiting.status).toBe("PENDING");
-    expect(waiting.executable).toBe(false);
   });
 
   it("keeps CANCELED and NOT_STARTED as they are", () => {
@@ -123,7 +118,7 @@ describe("mapIndexerStage", () => {
     ).toBe("NOT_STARTED");
   });
 
-  it("turns retryable legs into Arbitrum transactions and a count", () => {
+  it("turns redeemed retryable legs into Arbitrum transactions", () => {
     const mapped = mapIndexerStage(
       stage({
         type: "RETRYABLE_EXECUTED",
@@ -132,15 +127,15 @@ describe("mapIndexerStage", () => {
           legs: [
             {
               executionKey: "0x1",
-              executed: true,
+              foreign: false,
+              status: "REDEEMED",
               executedAt: NOW - 5,
               txHash: LEG_TX,
             },
-            { executionKey: "0x2", executed: false, txHash: null },
             {
-              executionKey: null,
-              foreign: true,
-              executed: false,
+              executionKey: "0x2",
+              foreign: false,
+              status: "PENDING",
               txHash: null,
             },
           ],
@@ -157,9 +152,6 @@ describe("mapIndexerStage", () => {
         timestamp: NOW - 5,
       }),
     ]);
-    expect(mapped.data).toEqual({
-      note: "Retryable tickets executed: 1/2",
-    });
   });
 
   it("does not list the completing transaction twice", () => {
@@ -170,7 +162,14 @@ describe("mapIndexerStage", () => {
         chain: "arb1",
         txHash: LEG_TX,
         detail: {
-          legs: [{ executionKey: "0x1", executed: true, txHash: LEG_TX }],
+          legs: [
+            {
+              executionKey: "0x1",
+              foreign: false,
+              status: "REDEEMED",
+              txHash: LEG_TX,
+            },
+          ],
         },
       }),
       NOW
@@ -336,12 +335,7 @@ describe("stage details from the extended endpoint", () => {
         txHash: TX,
         detail: {
           operationId: OPERATION_ID,
-          calls: 2,
           scheduledTxHash: SCHEDULE_TX,
-          salt: SALT,
-          predecessor: PREDECESSOR,
-          timelockAddress: TIMELOCK,
-          chainId: 42161,
         },
       }),
       NOW
@@ -358,13 +352,6 @@ describe("stage details from the extended endpoint", () => {
         timestamp: NOW - 10,
       }),
     ]);
-    expect(mapped.data).toMatchObject({
-      operationId: OPERATION_ID,
-      timelockAddress: TIMELOCK,
-      salt: SALT,
-      predecessor: PREDECESSOR,
-      isBatchOperation: true,
-    });
   });
 
   it("lists a pending timelock's schedule transaction once", () => {
@@ -378,17 +365,6 @@ describe("stage details from the extended endpoint", () => {
     expect(mapped.transactions).toEqual([
       expect.objectContaining({ hash: SCHEDULE_TX, description: "scheduled" }),
     ]);
-  });
-
-  it("puts a timelock on the chain the indexer names", () => {
-    const mapped = mapIndexerStage(
-      stage({
-        chain: "ethereum",
-        detail: { operationId: OPERATION_ID, chainId: 1337 },
-      }),
-      NOW
-    );
-    expect(mapped.chainId).toBe(1337);
   });
 
   it("carries L2-to-L1 messages and their sending transactions", () => {
@@ -436,7 +412,7 @@ describe("stage details from the extended endpoint", () => {
           legs: [
             {
               executionKey: "0x1",
-              executed: true,
+              foreign: false,
               executedAt: NOW - 5,
               txHash: LEG_TX,
               ticketId: `0x${"55".repeat(32)}`,
@@ -444,7 +420,7 @@ describe("stage details from the extended endpoint", () => {
             },
             {
               executionKey: "0x2",
-              executed: false,
+              foreign: false,
               txHash: null,
               ticketId: TICKET,
               status: "REDEEMABLE",
@@ -452,7 +428,6 @@ describe("stage details from the extended endpoint", () => {
             {
               executionKey: null,
               foreign: true,
-              executed: false,
               txHash: null,
               ticketId: null,
               status: "FOREIGN",
@@ -511,7 +486,7 @@ describe("stage details from the extended endpoint", () => {
               legs: [
                 {
                   executionKey: "0x1",
-                  executed: false,
+                  foreign: false,
                   txHash: null,
                   ticketId: TICKET,
                   status: "REDEEMABLE",
@@ -519,7 +494,7 @@ describe("stage details from the extended endpoint", () => {
                 },
                 {
                   executionKey: "0x2",
-                  executed: false,
+                  foreign: false,
                   txHash: null,
                   status: "PENDING",
                 },
@@ -589,76 +564,49 @@ describe("stage details from the extended endpoint", () => {
   });
 });
 
-describe("indexerTimelockExecution", () => {
-  beforeEach(() => {
-    for (const key of Object.keys(mocks.env)) delete mocks.env[key];
+describe("dropStagesAfterFailedVote", () => {
+  function voteThen(
+    result: string,
+    queuedStatus: IndexerProposalStage["status"]
+  ): IndexerProposalStages {
+    return {
+      proposalId: "1",
+      governorAddress: "0x0000000000000000000000000000000000000001",
+      governorType: "L1_VOTING",
+      executionPhase: null,
+      executionCancelled: false,
+      stages: [
+        stage({ type: "PROPOSAL_CREATED", status: "COMPLETED", txHash: TX }),
+        stage({
+          type: "VOTING_ACTIVE",
+          status: "COMPLETED",
+          detail: { result },
+        }),
+        stage({ type: "PROPOSAL_QUEUED", status: queuedStatus }),
+      ],
+    };
+  }
+
+  it.each(["DEFEATED", "EXPIRED", "CANCELED"])(
+    "stops at the vote when it ended %s and nothing was queued",
+    (result) => {
+      const trimmed = dropStagesAfterFailedVote(
+        voteThen(result, "NOT_STARTED")
+      );
+      expect(trimmed.stages.map((s) => s.type)).toEqual([
+        "PROPOSAL_CREATED",
+        "VOTING_ACTIVE",
+      ]);
+    }
+  );
+
+  it("keeps the queue step of a vote that passed", () => {
+    const response = voteThen("SUCCEEDED", "NOT_STARTED");
+    expect(dropStagesAfterFailedVote(response)).toBe(response);
   });
 
-  const call = {
-    target: "0x0000000000000000000000000000000000000001",
-    value: "0",
-    data: "0x1234",
-  };
-  const ready = stage({
-    type: "L2_TIMELOCK",
-    chain: "arb1",
-    etaAt: NOW - 1,
-    detail: {
-      operationId: OPERATION_ID,
-      calls: 1,
-      salt: SALT,
-      predecessor: PREDECESSOR,
-      timelockAddress: TIMELOCK,
-      chainId: 42161,
-      operations: [call],
-    },
-  });
-
-  it("returns the inputs of a pending timelock past its ETA", () => {
-    expect(indexerTimelockExecution(ready, NOW)).toEqual({
-      operationId: OPERATION_ID,
-      timelockAddress: TIMELOCK,
-      chainId: 42161,
-      calls: [call],
-      predecessor: PREDECESSOR,
-      salt: SALT,
-    });
-  });
-
-  it("runs an L1 timelock on the L1 voting chain when the indexer names none", () => {
-    mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
-    const l1 = indexerTimelockExecution(
-      {
-        ...ready,
-        type: "L1_TIMELOCK",
-        chain: "ethereum",
-        detail: { ...ready.detail!, chainId: null, predecessor: null },
-      },
-      NOW
-    );
-    expect(l1?.chainId).toBe(1337);
-    expect(l1?.predecessor).toBe(`0x${"0".repeat(64)}`);
-  });
-
-  it("returns null before the ETA, once done, without a salt, or without calls", () => {
-    expect(indexerTimelockExecution(ready, NOW - 2)).toBeNull();
-    expect(
-      indexerTimelockExecution({ ...ready, status: "COMPLETED" }, NOW)
-    ).toBeNull();
-    expect(
-      indexerTimelockExecution(
-        { ...ready, detail: { ...ready.detail!, salt: null } },
-        NOW
-      )
-    ).toBeNull();
-    expect(
-      indexerTimelockExecution(
-        { ...ready, detail: { ...ready.detail!, operations: undefined } },
-        NOW
-      )
-    ).toBeNull();
-    expect(
-      indexerTimelockExecution({ ...ready, type: "PROPOSAL_QUEUED" }, NOW)
-    ).toBeNull();
+  it("keeps the queue step once the proposal was queued", () => {
+    const response = voteThen("EXPIRED", "COMPLETED");
+    expect(dropStagesAfterFailedVote(response)).toBe(response);
   });
 });

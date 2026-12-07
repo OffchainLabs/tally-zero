@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, memo, type ReactNode } from "react";
+import { Fragment, memo } from "react";
 
 import type { GovernorType } from "@/config/governors";
 import {
@@ -18,6 +18,7 @@ import {
 
 import {
   createStageCalendarUrl,
+  getL1StageMetadata,
   getStageEstimatedDays,
   getStageExtraInfo,
   type VotingTimeRange,
@@ -55,8 +56,6 @@ export interface StageItemProps {
   governorType: GovernorType;
   proposalId: string;
   governorAddress: string;
-  /** An action under the stage, such as executing a ready timelock */
-  footer?: ReactNode;
 }
 
 export const StageItem = memo(function StageItem({
@@ -74,14 +73,18 @@ export const StageItem = memo(function StageItem({
   governorType,
   proposalId,
   governorAddress,
-  footer,
 }: StageItemProps) {
-  // gov-tracker's getStageMetadata always reports the 8-day Constitutional L2
-  // timelock, so override estimatedDays here for treasury (non-Constitutional)
-  // proposals, which only have a 3-day L2 waiting period.
+  // The extra info and voting details describe the Arbitrum One governors;
+  // an L1 voting proposal shows its own on the proposal page.
+  const isL1 = governorType === "l1";
+  // gov-tracker's getStageMetadata describes Arbitrum One proposals: it puts
+  // an L1 voting proposal's stages on Arbitrum One, and always reports the
+  // 8-day Constitutional L2 timelock, which treasury (non-Constitutional)
+  // proposals replace with a 3-day L2 waiting period.
   const baseMetadata = getStageMetadata(stageType);
   const metadata = {
     ...baseMetadata,
+    ...(isL1 && getL1StageMetadata(stageType, baseMetadata.chain)),
     estimatedDays: getStageEstimatedDays(
       stageType,
       baseMetadata.estimatedDays,
@@ -91,9 +94,6 @@ export const StageItem = memo(function StageItem({
   const status = stage?.status || "NOT_STARTED";
   const isActive = isTracking && !stage;
   const canRefresh = Boolean(stage && !isLoading);
-  // The extra info and voting details describe the Arbitrum One governors;
-  // an L1 voting proposal shows its own on the proposal page.
-  const isL1 = governorType === "l1";
   const extraInfo = isL1 ? null : getStageExtraInfo(stageType, governorAddress);
 
   return (
@@ -200,7 +200,7 @@ export const StageItem = memo(function StageItem({
         {status !== "COMPLETED" &&
           status !== "READY" &&
           stageType !== "VOTING_ACTIVE" &&
-          (estimatedCompletion || metadata?.estimatedDays) && (
+          (estimatedCompletion || (metadata?.estimatedDays ?? 0) > 0) && (
             <EstimatedCompletionDisplay
               metadata={metadata}
               estimatedCompletion={estimatedCompletion}
@@ -215,15 +215,7 @@ export const StageItem = memo(function StageItem({
         )}
 
         {/* Stage data */}
-        {stage?.data && (
-          <StageDataDisplay
-            data={stage.data}
-            status={status}
-            onRefresh={() => onRefresh(stageIndex)}
-          />
-        )}
-
-        {footer}
+        {stage?.data && <StageDataDisplay data={stage.data} status={status} />}
       </div>
     </div>
   );
