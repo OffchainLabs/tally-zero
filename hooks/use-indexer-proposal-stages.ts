@@ -4,7 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { getErrorMessage } from "@/lib/error-utils";
-import { hasPendingIndexerStage, mapIndexerStages } from "@/lib/indexer-stages";
+import {
+  dropStagesAfterFailedVote,
+  hasPendingIndexerStage,
+  mapIndexerStages,
+} from "@/lib/indexer-stages";
 import { getProposalStages } from "@/lib/tally-data/client";
 import type { IndexerProposalStages } from "@/lib/tally-data/types";
 import type { ProposalStage } from "@/types/proposal-stage";
@@ -53,7 +57,10 @@ export function useIndexerProposalStages({
 
   const query = useQuery({
     queryKey: indexerProposalStagesQueryKey(governorAddress, proposalId),
-    queryFn: () => getProposalStages(governorAddress, proposalId),
+    queryFn: async () => {
+      const response = await getProposalStages(governorAddress, proposalId);
+      return response && dropStagesAfterFailedVote(response);
+    },
     enabled: isEnabled,
     staleTime: PENDING_REFETCH_INTERVAL_MS / 2,
     refetchInterval: (current) =>

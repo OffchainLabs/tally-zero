@@ -6,6 +6,7 @@ import type {
 } from "@/lib/tally-data/types";
 
 import {
+  dropStagesAfterFailedVote,
   getStagesSource,
   hasPendingIndexerStage,
   indexerStageEstimatedCompletion,
@@ -560,5 +561,52 @@ describe("stage details from the extended endpoint", () => {
     expect(member.data).toEqual({
       note: "Cohort 0, Member voting blocks 40 to 50",
     });
+  });
+});
+
+describe("dropStagesAfterFailedVote", () => {
+  function voteThen(
+    result: string,
+    queuedStatus: IndexerProposalStage["status"]
+  ): IndexerProposalStages {
+    return {
+      proposalId: "1",
+      governorAddress: "0x0000000000000000000000000000000000000001",
+      governorType: "L1_VOTING",
+      executionPhase: null,
+      executionCancelled: false,
+      stages: [
+        stage({ type: "PROPOSAL_CREATED", status: "COMPLETED", txHash: TX }),
+        stage({
+          type: "VOTING_ACTIVE",
+          status: "COMPLETED",
+          detail: { result },
+        }),
+        stage({ type: "PROPOSAL_QUEUED", status: queuedStatus }),
+      ],
+    };
+  }
+
+  it.each(["DEFEATED", "EXPIRED", "CANCELED"])(
+    "stops at the vote when it ended %s and nothing was queued",
+    (result) => {
+      const trimmed = dropStagesAfterFailedVote(
+        voteThen(result, "NOT_STARTED")
+      );
+      expect(trimmed.stages.map((s) => s.type)).toEqual([
+        "PROPOSAL_CREATED",
+        "VOTING_ACTIVE",
+      ]);
+    }
+  );
+
+  it("keeps the queue step of a vote that passed", () => {
+    const response = voteThen("SUCCEEDED", "NOT_STARTED");
+    expect(dropStagesAfterFailedVote(response)).toBe(response);
+  });
+
+  it("keeps the queue step once the proposal was queued", () => {
+    const response = voteThen("EXPIRED", "COMPLETED");
+    expect(dropStagesAfterFailedVote(response)).toBe(response);
   });
 });

@@ -308,6 +308,38 @@ function toNumber(value: string | null | undefined): number | null {
   return parsed === null ? null : Number(parsed);
 }
 
+const FAILED_VOTE_RESULTS: ReadonlySet<string> = new Set([
+  "DEFEATED",
+  "EXPIRED",
+  "CANCELED",
+]);
+
+/**
+ * The stages without the queue step when the vote failed and nothing was
+ * queued, so the list stops at the vote as gov-tracker's does. Some indexer
+ * deployments still send that step as NOT_STARTED.
+ */
+export function dropStagesAfterFailedVote(
+  response: IndexerProposalStages
+): IndexerProposalStages {
+  const votingIdx = response.stages.findIndex(
+    (stage) => stage.type === "VOTING_ACTIVE"
+  );
+  if (votingIdx === -1) return response;
+  const result = response.stages[votingIdx].detail?.result;
+  const queued = response.stages.find(
+    (stage) => stage.type === "PROPOSAL_QUEUED"
+  );
+  if (
+    !result ||
+    !FAILED_VOTE_RESULTS.has(result) ||
+    queued?.status === "COMPLETED"
+  ) {
+    return response;
+  }
+  return { ...response, stages: response.stages.slice(0, votingIdx + 1) };
+}
+
 export function mapIndexerStages(
   response: IndexerProposalStages,
   nowSeconds?: number
