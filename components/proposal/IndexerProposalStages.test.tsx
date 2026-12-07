@@ -10,11 +10,15 @@ const mocks = vi.hoisted(() => ({
   env: {} as Record<string, string | undefined>,
   useIndexerProposalStages: vi.fn(),
   useProposalStages: vi.fn(),
+  useStagesChainCheck: vi.fn(),
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
 vi.mock("@/hooks/use-indexer-proposal-stages", () => ({
   useIndexerProposalStages: mocks.useIndexerProposalStages,
+}));
+vi.mock("@/hooks/use-stages-chain-check", () => ({
+  useStagesChainCheck: mocks.useStagesChainCheck,
 }));
 vi.mock("@/hooks/use-proposal-stages", () => ({
   useProposalStages: mocks.useProposalStages,
@@ -97,6 +101,11 @@ describe("ProposalStages from the indexer", () => {
       isLoading: false,
       error: null,
       refetch: vi.fn(),
+    });
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "match",
+      mismatches: [],
+      source: "l1-rpc",
     });
   });
 
@@ -188,6 +197,79 @@ describe("ProposalStages from the indexer", () => {
 
     expect(html).toContain('data-testid="indexer-proposal-stages"');
     expect(mocks.useProposalStages).not.toHaveBeenCalled();
+  });
+
+  it("checks the stages against the chain, with gov-tracker's trace for Arbitrum One", () => {
+    mocks.env.NEXT_PUBLIC_STAGES_SOURCE = "indexer";
+    const CREATION_TX = `0x${"cd".repeat(32)}`;
+
+    const html = render({
+      governorAddress: CORE_GOVERNOR,
+      indexerGovernorType: "CONSTITUTIONAL",
+      networkId: "42161",
+      creationTxHash: CREATION_TX,
+    });
+
+    expect(mocks.useStagesChainCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        governorAddress: CORE_GOVERNOR,
+        creationTxHash: CREATION_TX,
+        enabled: true,
+      })
+    );
+    expect(html).toMatch(
+      /data-testid="stages-chain-check"[^>]*data-status="match"/
+    );
+  });
+
+  it("shows ERROR with every field the indexer and chain disagree on", () => {
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "mismatch",
+      mismatches: [
+        {
+          stage: "VOTING_ACTIVE",
+          field: "forVotes",
+          indexer: "100",
+          chain: "250",
+        },
+        {
+          stage: "L1_TIMELOCK",
+          field: "status",
+          indexer: "PENDING",
+          chain: "done",
+        },
+      ],
+      source: "l1-rpc",
+    });
+
+    const html = render();
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("ERROR: the indexer and the chain disagree");
+    expect(html).toContain("forVotes:");
+    expect(html).toMatch(/indexer <span[^>]*>100<\/span>/);
+    expect(html).toMatch(/chain <span[^>]*>250<\/span>/);
+    expect(html).toContain("status:");
+  });
+
+  it("says so when the chain cannot be read, without an error", () => {
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "unavailable",
+      mismatches: [],
+      source: "l1-rpc",
+    });
+    const html = render();
+    expect(html).toContain("Couldn&#x27;t check against the chain");
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("says nothing about the chain for a proposal the check does not cover", () => {
+    mocks.useStagesChainCheck.mockReturnValue({
+      status: "unsupported",
+      mismatches: [],
+      source: "gov-tracker",
+    });
+    expect(render()).not.toContain('data-testid="stages-chain-check"');
   });
 
   function withStages(stages: IndexerProposalStages["stages"], extra = {}) {

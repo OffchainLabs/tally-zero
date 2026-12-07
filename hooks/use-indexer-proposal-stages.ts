@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import { getErrorMessage } from "@/lib/error-utils";
 import {
@@ -30,6 +30,8 @@ export interface UseIndexerProposalStagesResult {
   isLoading: boolean;
   error: string | null;
   refetch: () => void;
+  /** When `data` was last fetched, in epoch ms; 0 before the first response */
+  updatedAt: number;
 }
 
 export function indexerProposalStagesQueryKey(
@@ -71,13 +73,15 @@ export function useIndexerProposalStages({
 
   const data = query.data ?? null;
   const stages = useMemo(() => (data ? mapIndexerStages(data) : []), [data]);
-  const { refetch } = query;
+  const { refetch: refetchQuery } = query;
+  const refetch = useCallback(() => void refetchQuery(), [refetchQuery]);
 
   return {
     data,
     stages,
     isLoading: isEnabled && query.isPending,
     error: query.error ? getErrorMessage(query.error) : null,
-    refetch: () => void refetch(),
+    refetch,
+    updatedAt: query.dataUpdatedAt,
   };
 }

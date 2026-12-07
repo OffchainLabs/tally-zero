@@ -10,6 +10,7 @@ import IndexerProposalStages from "@/components/proposal/IndexerProposalStages";
 import { L1ProposalVoters } from "@/components/proposal/L1ProposalVoters";
 import { ProposalPageError } from "@/components/proposal/ProposalPageError";
 import { ProposalPageSkeleton } from "@/components/proposal/ProposalPageSkeleton";
+import { StagesChainCheckBadge } from "@/components/proposal/StagesChainCheckNotice";
 import { Badge } from "@/components/ui/Badge";
 import { GovernorBadge } from "@/components/ui/GovernorBadge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
@@ -18,6 +19,7 @@ import {
   registerL1VotingGovernor,
 } from "@/config/governors";
 import { useL1Proposal } from "@/hooks/use-l1-proposal";
+import { useStagesChainCheck } from "@/hooks/use-stages-chain-check";
 import { VOTE_COLORS, type VoteType } from "@/lib/badge-colors";
 import {
   explorerChainForChainId,
@@ -58,6 +60,14 @@ export function L1ProposalPage({
   const { entry, voteSummary, onChain, currentBlock, isLoading, error } =
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
+  // Run here rather than in the Lifecycle tab, so the header can flag a
+  // disagreement before anyone opens the tab.
+  const chainCheck = useStagesChainCheck({
+    proposalId,
+    governorAddress,
+    governorType: "l1",
+    chainId,
+  });
 
   if (isLoading) return <ProposalPageSkeleton />;
   if (error) {
@@ -106,6 +116,7 @@ export function L1ProposalPage({
                 {display.display}
               </Badge>
             )}
+            <StagesChainCheckBadge check={chainCheck} />
             {display.phaseLabel && (
               <span className="text-xs text-muted-foreground">
                 {display.phaseLabel}
@@ -168,6 +179,7 @@ export function L1ProposalPage({
                   proposalId={proposalId}
                   governorAddress={governorAddress}
                   governorType="l1"
+                  chainCheck={chainCheck}
                 />
               </div>
             </TabsContent>

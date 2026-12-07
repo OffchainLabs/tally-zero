@@ -3,11 +3,16 @@
 import { Button } from "@/components/ui/Button";
 import type { GovernorType } from "@/config/governors";
 import { useIndexerProposalStages } from "@/hooks/use-indexer-proposal-stages";
+import {
+  useStagesChainCheck,
+  type StagesChainCheck,
+} from "@/hooks/use-stages-chain-check";
 import { useVotingPeriod } from "@/hooks/use-voting-period";
 import { indexerStageEstimatedCompletion } from "@/lib/indexer-stages";
 import { ReloadIcon } from "@radix-ui/react-icons";
 
 import { LoadingSkeleton, StageItem } from "./stages";
+import { StagesChainCheckNotice } from "./StagesChainCheckNotice";
 
 export interface IndexerProposalStagesProps {
   proposalId: string;
@@ -17,12 +22,20 @@ export interface IndexerProposalStagesProps {
   startBlock?: string;
   /** Scheduled vote end block, likewise */
   endBlock?: string;
+  /** An Arbitrum One proposal's creation transaction, for the gov-tracker check */
+  creationTxHash?: string;
+  /**
+   * The chain check, when the page runs it already (the L1 proposal page does,
+   * for its header). Left out, this component runs it.
+   */
+  chainCheck?: StagesChainCheck;
 }
 
 /**
  * The Lifecycle tab drawn from the indexer's `/stages` endpoint: exactly the
  * stages it returns, in its order, through the same `StageItem` gov-tracker's
  * stages use. There is no per-stage re-trace; refreshing re-reads the endpoint.
+ * The stages are checked against the chain, and a disagreement shows as ERROR.
  */
 export default function IndexerProposalStages({
   proposalId,
@@ -30,6 +43,8 @@ export default function IndexerProposalStages({
   governorType,
   startBlock,
   endBlock,
+  creationTxHash,
+  chainCheck,
 }: IndexerProposalStagesProps) {
   const { data, stages, isLoading, error, refetch } = useIndexerProposalStages({
     proposalId,
@@ -42,6 +57,14 @@ export default function IndexerProposalStages({
   const { votingPeriod, extensionStillPossible } = useVotingPeriod(
     isL1 ? {} : { proposalId, governorAddress, startBlock, endBlock }
   );
+  const ownCheck = useStagesChainCheck({
+    proposalId,
+    governorAddress,
+    governorType,
+    creationTxHash,
+    enabled: !chainCheck,
+  });
+  const check = chainCheck ?? ownCheck;
 
   if (error) {
     return (
@@ -86,6 +109,8 @@ export default function IndexerProposalStages({
               : "Stages from the governance indexer"}
         </p>
       </div>
+
+      <StagesChainCheckNotice check={check} />
 
       <div className="relative">
         {stages.map((stage, idx) => {

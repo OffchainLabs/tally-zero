@@ -17,6 +17,8 @@ export interface UseMultiGovernorSearchOptions {
   enabled: boolean;
   /** Custom RPC URL to use instead of default */
   customRpcUrl?: string;
+  /** The user's Ethereum RPC, which L1 voting governor rows are re-read through */
+  customL1RpcUrl?: string;
   /** Block range size for chunked queries */
   blockRange?: number;
 }

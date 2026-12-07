@@ -31,7 +31,7 @@ export default function Search({ onProposalCountChange }: SearchProps = {}) {
     DEFAULT_FORM_VALUES.blockRange
   );
 
-  const { l2Rpc } = useRpcSettings();
+  const { l1Rpc, l2Rpc } = useRpcSettings();
 
   const daysToSearch =
     parseInt(searchParams.get("days") || "") ||
@@ -45,6 +45,7 @@ export default function Search({ onProposalCountChange }: SearchProps = {}) {
       daysToSearch,
       enabled: true,
       customRpcUrl: customRpc || undefined,
+      customL1RpcUrl: l1Rpc || undefined,
       blockRange: storedBlockRange,
     });
 
