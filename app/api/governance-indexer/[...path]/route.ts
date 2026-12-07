@@ -58,13 +58,19 @@ async function proxy(
       headers.append("set-cookie", value);
     }
     // Only shared-cache anonymous GETs; anything with credentials is per-user.
-    // An upstream `no-store` (a vote plan, read live from the chain) wins.
-    const upstreamNoStore = /no-store/.test(
+    // An upstream `no-store`, `no-cache` or `private` (a vote plan, read live
+    // from the chain) wins.
+    const upstreamNoStore = /\b(?:no-store|no-cache|private)\b/i.test(
       upstream.headers.get("cache-control") ?? ""
     );
+    // L1 voting reads and a proposal's stages change right after a user acts
+    // (a claim, a vote, an execute), so a shared copy would show the old state.
+    const changesOnAction =
+      encodedPath.startsWith("api/l1-voting/") ||
+      encodedPath.endsWith("/stages");
     headers.set(
       "cache-control",
-      method === "GET" && !cookie && !upstreamNoStore
+      method === "GET" && !cookie && !upstreamNoStore && !changesOnAction
         ? "public, s-maxage=30, stale-while-revalidate=300"
         : "no-store"
     );

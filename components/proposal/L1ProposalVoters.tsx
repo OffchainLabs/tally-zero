@@ -69,27 +69,47 @@ export function L1ProposalVoters({
   if (isPending) {
     return <p className="text-sm text-muted-foreground">Loading voters...</p>;
   }
-  if (error) {
+  if (error && !votes) {
     return (
       <p className="text-sm text-red-500">
         Failed to load voters: {error.message}
       </p>
     );
   }
+  // A failed refresh keeps the held voters on screen, with a note below
+  const refreshError = error && (
+    <p
+      className="text-xs text-red-500 mt-2"
+      data-testid="l1-voters-refresh-error"
+    >
+      Could not refresh: {error.message}
+    </p>
+  );
   if (!votes || votes.length === 0) {
-    return <p className="text-sm text-muted-foreground">No votes yet.</p>;
+    return (
+      <>
+        <p className="text-sm text-muted-foreground">No votes yet.</p>
+        {refreshError}
+      </>
+    );
   }
 
   return (
-    <ul className="divide-y divide-border/50" data-testid="l1-proposal-voters">
-      {votes.map((vote) => (
-        <VoterRow
-          key={`${vote.voter}-${vote.delegate ?? ""}`}
-          vote={vote}
-          delegateRecords={delegateRecords}
-        />
-      ))}
-    </ul>
+    <>
+      <ul
+        className="divide-y divide-border/50"
+        data-testid="l1-proposal-voters"
+      >
+        {votes.map((vote) => (
+          <VoterRow
+            key={`${vote.voter}-${vote.delegate ?? ""}`}
+            vote={vote}
+            delegateRecords={delegateRecords}
+          />
+        ))}
+      </ul>
+      {refreshError}
+    </>
   );
 }
 

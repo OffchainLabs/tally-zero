@@ -252,6 +252,8 @@ export interface L1DisplayStatus {
  * L1 timelock ran; the payload still has a retryable to clear on Arbitrum, so
  * that stretch reads `Executing` until the indexer reports `FULLY_EXECUTED`.
  * A cancelled operation stops there, and the governor's own answer stands.
+ * `L1_TIMELOCK_EXECUTED` is where the indexer stops when the execution sent a
+ * retryable to a chain it does not follow, so it is settled too.
  */
 export function getL1DisplayState(
   governorState: string | null | undefined,
@@ -260,14 +262,19 @@ export function getL1DisplayState(
 ): L1DisplayStatus {
   const state = normalizeProposalStateName(governorState);
   const index = l1ExecutionPhaseIndex(executionPhase);
-  const phaseLabel =
-    index === -1 ? null : L1_EXECUTION_PHASE_LABELS[L1_EXECUTION_PHASES[index]];
+  const isUntrackedLeg = executionPhase === "L1_TIMELOCK_EXECUTED";
+  const phaseLabel = isUntrackedLeg
+    ? "L1 timelock executed, other-chain retryable not tracked"
+    : index === -1
+      ? null
+      : L1_EXECUTION_PHASE_LABELS[L1_EXECUTION_PHASES[index]];
 
   const isExecuting =
     state === "Executed" &&
     !executionCancelled &&
     index !== -1 &&
-    executionPhase !== "FULLY_EXECUTED";
+    executionPhase !== "FULLY_EXECUTED" &&
+    !isUntrackedLeg;
 
   if (isExecuting) {
     return {

@@ -247,4 +247,74 @@ describe("governance indexer proxy", () => {
     );
     expect(sent).toEqual(["203.0.113.7", "198.51.100.2", null]);
   });
+
+  describe("reads that change after a user acts", () => {
+    async function cacheControlFor(
+      path: string[],
+      upstream: Response = jsonResponse({ ok: true }, { status: 200 })
+    ) {
+      vi.stubEnv("GOVERNANCE_INDEXER_URL", "http://indexer.test");
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(upstream);
+      const response = await GET(
+        new Request(
+          `https://example.test/api/governance-indexer/${path.join("/")}`
+        ),
+        context(path)
+      );
+      return response.headers.get("cache-control");
+    }
+
+    it("never shared-caches the L1 voting registrations", async () => {
+      await expect(
+        cacheControlFor(["api", "l1-voting", "registrations"])
+      ).resolves.toBe("no-store");
+      await expect(
+        cacheControlFor([
+          "api",
+          "l1-voting",
+          "registrations",
+          "0x1111111111111111111111111111111111111111",
+        ])
+      ).resolves.toBe("no-store");
+    });
+
+    it("never shared-caches a 404 from the L1 voting deployment", async () => {
+      await expect(
+        cacheControlFor(
+          ["api", "l1-voting", "deployment"],
+          jsonResponse({ error: "not deployed" }, { status: 404 })
+        )
+      ).resolves.toBe("no-store");
+    });
+
+    it("never shared-caches a proposal's stages", async () => {
+      await expect(
+        cacheControlFor([
+          "api",
+          "tally",
+          "proposals",
+          "0x00000000000000000000000000000000000e11e1",
+          "42",
+          "stages",
+        ])
+      ).resolves.toBe("no-store");
+    });
+
+    it("keeps other reads shared-cacheable", async () => {
+      await expect(cacheControlFor(["api", "tally", "stats"])).resolves.toBe(
+        "public, s-maxage=30, stale-while-revalidate=300"
+      );
+    });
+
+    it("does not rewrite an upstream private or no-cache to public", async () => {
+      for (const directive of ["private, max-age=0", "no-cache"]) {
+        const upstream = jsonResponse({ ok: true }, { status: 200 });
+        upstream.headers.set("cache-control", directive);
+        await expect(
+          cacheControlFor(["api", "tally", "stats"], upstream)
+        ).resolves.toBe("no-store");
+        vi.restoreAllMocks();
+      }
+    });
+  });
 });
