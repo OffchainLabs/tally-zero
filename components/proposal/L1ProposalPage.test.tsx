@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { isL1VotingGovernor } from "@/config/governors";
 import type { UseL1ProposalResult } from "@/hooks/use-l1-proposal";
 
 import { L1ProposalVoters } from "./L1ProposalVoters";
@@ -9,6 +10,7 @@ import { ProposalPage } from "./ProposalPage";
 const L1_GOVERNOR = "0x00000000000000000000000000000000000E11e1";
 const VOTER = "0x1111111111111111111111111111111111111111";
 const DELEGATE = "0x2222222222222222222222222222222222222222";
+const FOREIGN_GOVERNOR = "0x000000000000000000000000000000000000f0e1";
 
 // The governor ids here are on the local testnode L1 (1337), which a build
 // only accepts with NEXT_PUBLIC_LOCAL_CHAINS=1.
@@ -21,6 +23,7 @@ afterAll(() => {
 
 const mocks = vi.hoisted(() => ({
   verification: null as unknown,
+  deployment: null as unknown,
   searchParams: new URLSearchParams(),
   useL1Proposal: vi.fn(),
   useProposalById: vi.fn(),
@@ -43,13 +46,23 @@ vi.mock("@/components/proposal/ProposalVoteCard", () => ({
   ProposalVoteCard: () => null,
 }));
 vi.mock("@/components/l1-voting/L1VotePanel", () => ({
-  L1VotePanel: ({ proposalId }: { proposalId: string }) => (
-    <div data-testid="l1-vote-panel" data-proposal-id={proposalId} />
+  L1VotePanel: ({
+    proposalId,
+    blockedReason,
+  }: {
+    proposalId: string;
+    blockedReason?: string | null;
+  }) => (
+    <div
+      data-testid="l1-vote-panel"
+      data-proposal-id={proposalId}
+      data-blocked-reason={blockedReason ?? ""}
+    />
   ),
 }));
 // The trust hooks read Ethereum through wagmi; here the chain agrees with the indexer.
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
-  useL1VotingDeployment: () => ({ data: { governor: L1_GOVERNOR } }),
+  useL1VotingDeployment: () => mocks.deployment,
   useVerifiedProposal: () => mocks.verification,
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
@@ -108,6 +121,10 @@ describe("ProposalPage for an L1 voting proposal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.useL1Proposal.mockReturnValue(l1Proposal());
+    mocks.deployment = {
+      data: { governor: L1_GOVERNOR },
+      isLoading: false,
+    };
     mocks.verification = {
       data: {
         proposal: { description: "# Recover the bridge\n\nMove funds back." },
@@ -181,6 +198,67 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(html).toContain('data-testid="l1-tallies"');
     expect(html).toContain("2 voters");
     expect(html).toContain('data-testid="l1-vote-panel"');
+  });
+
+  it("warns when the indexer's text differs from Ethereum's, shows Ethereum's, and leaves voting on", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        entry: {
+          ...l1Proposal().entry!,
+          description: "# Harmless housekeeping\n\nNothing to see.",
+        },
+      })
+    );
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+
+    expect(html).toContain('data-testid="l1-proposal-mismatch"');
+    expect(html).toContain("Recover the bridge");
+    expect(html).not.toContain("Harmless housekeeping");
+    expect(html).not.toMatch(/voting is disabled/i);
+    expect(html).toContain('data-blocked-reason=""');
+  });
+
+  it("refuses a governor in the link that is not the pinned one, before reading or registering it", () => {
+    const html = renderPage(`eip155:1337:${FOREIGN_GOVERNOR}`);
+
+    expect(html).toContain("does not recognize");
+    expect(html).toContain(FOREIGN_GOVERNOR);
+    expect(html).not.toContain('data-testid="l1-proposal-page"');
+    expect(html).not.toContain('data-testid="l1-vote-panel"');
+    expect(mocks.useL1Proposal).not.toHaveBeenCalled();
+    expect(isL1VotingGovernor(FOREIGN_GOVERNOR)).toBe(false);
+  });
+
+  it("reads and registers the pinned governor as before", () => {
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR.toLowerCase()}`);
+
+    expect(html).toContain('data-testid="l1-proposal-page"');
+    expect(mocks.useL1Proposal).toHaveBeenCalledWith({
+      proposalId: "42",
+      governorAddress: L1_GOVERNOR.toLowerCase(),
+      chainId: 1337,
+    });
+    expect(isL1VotingGovernor(L1_GOVERNOR)).toBe(true);
+  });
+
+  it("waits for the pinned deployment before reading the governor", () => {
+    mocks.deployment = { data: undefined, isLoading: true };
+    renderPage(`eip155:1337:${FOREIGN_GOVERNOR}`);
+
+    expect(mocks.useL1Proposal).not.toHaveBeenCalled();
+    expect(isL1VotingGovernor(FOREIGN_GOVERNOR)).toBe(false);
+  });
+
+  it("with no pinned deployment, reads the link's governor as before", () => {
+    mocks.deployment = { data: null, isLoading: false };
+    const html = renderPage(`eip155:1337:${FOREIGN_GOVERNOR}`);
+
+    expect(html).toContain('data-testid="l1-proposal-page"');
+    expect(mocks.useL1Proposal).toHaveBeenCalledWith({
+      proposalId: "42",
+      governorAddress: FOREIGN_GOVERNOR,
+      chainId: 1337,
+    });
   });
 
   it("reports a missing proposal", () => {
