@@ -64,14 +64,11 @@ export interface RetryableRedemptionDetailsProps {
     /** The creation transaction's explorer chain; "unknown" has no explorer */
     creationChain?: Chain;
   }>;
-  /** Called after a manual redeem is mined */
-  onRedeemed?: () => void;
 }
 
 export const RetryableRedemptionDetails = memo(
   function RetryableRedemptionDetails({
     details,
-    onRedeemed,
   }: RetryableRedemptionDetailsProps) {
     const redeemedCount = details.filter((d) => d.l2TxHash).length;
 
