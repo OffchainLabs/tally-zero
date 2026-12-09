@@ -145,10 +145,13 @@ export function L1VotePanel(props: L1VotePanelProps) {
 }
 
 /** Arbitrum One from the RPC settings (an archive node), or the local testnode's. */
-function useArbitrumClient(): PublicClient | undefined {
+function useArbitrumClient(): {
+  client: PublicClient | undefined;
+  url: string;
+} {
   const { l2Rpc, isHydrated } = useRpcSettings();
   const url = isLocalChainsEnabled() ? LOCAL_L2_RPC_URL : l2Rpc;
-  return useMemo(
+  const client = useMemo(
     () =>
       isHydrated
         ? createPublicClient({
@@ -157,6 +160,7 @@ function useArbitrumClient(): PublicClient | undefined {
         : undefined,
     [url, isHydrated]
   );
+  return { client, url };
 }
 
 function Addr({ value }: { value: Address }) {
@@ -210,7 +214,8 @@ function VotePanel({
   const { openSettings } = useSettingsSheet();
   const chainId = l1VotingChainId();
   const l1 = usePublicClient({ chainId });
-  const l2 = useArbitrumClient();
+  // The URL keys the reads, so a new Arbitrum RPC from the settings reads again at once.
+  const { client: l2, url: l2Url } = useArbitrumClient();
   const { ensure } = useEnsureChain(chainId);
   const { sendTransactionAsync } = useSendTransaction();
   const { signTypedDataAsync } = useSignTypedData();
@@ -327,6 +332,7 @@ function VotePanel({
       proposalId,
       forDelegate,
       address,
+      l2Url,
     ],
     queryFn: () => read(forDelegate!, address!),
     enabled: ready && !running,

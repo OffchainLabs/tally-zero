@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => ({
   l2Claimed: vi.fn(),
   l2Code: vi.fn(),
   openSettings: vi.fn(),
+  l2Rpc: "https://arb.example",
   toast: Object.assign(vi.fn(), {
     error: vi.fn(),
     info: vi.fn(),
@@ -88,7 +89,7 @@ vi.mock("@/hooks/use-ensure-chain", () => ({
   useEnsureChain: () => ({ ensure: async () => {} }),
 }));
 vi.mock("@/hooks/use-rpc-settings", () => ({
-  useRpcSettings: () => ({ l2Rpc: "https://arb.example", isHydrated: true }),
+  useRpcSettings: () => ({ l2Rpc: mocks.l2Rpc, isHydrated: true }),
 }));
 vi.mock("@/context/SettingsSheetContext", () => ({
   useSettingsSheet: () => ({ openSettings: mocks.openSettings }),
@@ -278,6 +279,7 @@ beforeEach(() => {
   chain.voters.clear();
   chain.sent.clear();
   connect(VOTER);
+  mocks.l2Rpc = "https://arb.example";
   mocks.readContract.mockResolvedValue(zeroAddress);
   mocks.readLaterVote.mockImplementation(
     async (
@@ -613,6 +615,23 @@ describe("when voting can't go ahead", () => {
     expect(screen.getByTestId("l1-vote-blocked").textContent).toMatch(
       /archive node.*missing trie node/
     );
+  });
+
+  it("reads again as soon as the Arbitrum RPC changes", async () => {
+    chain.blocker = {
+      code: "L2_UNREADABLE",
+      l2Block: BigInt(5000),
+      detail: "missing trie node",
+    };
+    const { rerenderPanel } = renderPanel();
+    await screen.findByText("Open RPC settings");
+    chain.blocker = null;
+    mocks.l2Rpc = "https://archive.example";
+    rerenderPanel();
+    // Well inside the 15 s poll: the new RPC's read replaces the cached failure.
+    expect(
+      await screen.findByTestId("l1-vote-submit", {}, { timeout: 2_000 })
+    ).toBeTruthy();
   });
 
   it("stops a run the chain blocks partway, and sends nothing more", async () => {
