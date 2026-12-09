@@ -1019,8 +1019,7 @@ function Blocked({
 function stepCopy(
   kind: VoteStepKind,
   vote: ReadyVote | null,
-  ctx: CopyCtx,
-  supportLabel: string
+  ctx: CopyCtx
 ): { text: string; cost: string } {
   switch (kind) {
     case "sign":
@@ -1046,7 +1045,7 @@ function stepCopy(
       };
     }
     case "vote":
-      return { text: `Cast your ${supportLabel} vote`, cost: "1 transaction" };
+      return { text: "Cast your vote", cost: "1 transaction" };
   }
 }
 
@@ -1200,7 +1199,7 @@ function Ready({
         </p>
         <ol className="text-sm" data-testid="l1-vote-steps">
           {shown.map((row, i) => {
-            const copy = stepCopy(row.kind, vote, ctx, supportLabel);
+            const copy = stepCopy(row.kind, vote, ctx);
             const active =
               row.status === "wallet" || row.status === "confirming";
             return (

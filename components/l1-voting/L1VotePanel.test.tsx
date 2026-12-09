@@ -337,13 +337,23 @@ describe("ready to vote", () => {
           /Pair this address with the same address on Arbitrum One.*one time/
         ),
       ],
-      ["vote", expect.stringMatching(/Cast your For vote/)],
+      ["vote", expect.stringMatching(/Cast your vote1 transaction$/)],
     ]);
     expect(screen.getByTestId("l1-vote-count").textContent).toBe(
       "1 signature and 3 transactions"
     );
     expect(screen.getByTestId("l1-vote-submit").textContent).toBe("Vote For");
     expect(mocks.sendTransactionAsync).not.toHaveBeenCalled();
+
+    // Only the button names the choice; the step keeps its wording.
+    fireEvent.click(screen.getByTestId("l1-vote-support-abstain"));
+    expect(screen.getByTestId("l1-vote-submit").textContent).toBe(
+      "Vote Abstain"
+    );
+    expect(
+      screen.getByTestId("l1-vote-steps").querySelector('li[data-kind="vote"]')
+        ?.textContent
+    ).toMatch(/Cast your vote1 transaction$/);
   });
 
   it("signs, proves, claims and votes the chosen way at the pinned governor", async () => {
