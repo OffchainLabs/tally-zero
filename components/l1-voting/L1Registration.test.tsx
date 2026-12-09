@@ -70,6 +70,9 @@ const mocks = vi.hoisted(() => ({
   registration: vi.fn(),
   /** The Safe the SIWE session acts as, if any. */
   actingAs: null as string | null,
+  /** DelegateMapping.claimed reads so far; failClaimed(n) makes the nth one (from 0) reject. */
+  claimedReads: 0,
+  failClaimed: null as ((n: number) => boolean) | null,
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -140,6 +143,8 @@ vi.mock("wagmi", () => ({
       args?: string[];
     }) => {
       if (functionName === "claimed") {
+        if (mocks.failClaimed?.(mocks.claimedReads++))
+          throw new Error("RPC rate limited");
         const map =
           address.toLowerCase() === L1_MAPPING.toLowerCase()
             ? chain.l1
@@ -195,6 +200,8 @@ beforeEach(() => {
   mocks.deploymentUnavailable = false;
   mocks.params = new URLSearchParams();
   mocks.actingAs = null;
+  mocks.claimedReads = 0;
+  mocks.failClaimed = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
   chain.l2.clear();
@@ -263,6 +270,36 @@ describe("pairing states", () => {
       (screen.getByTestId("l1-reg-l1-voter") as HTMLInputElement).value
     ).toBe(ALICE);
     expect(screen.getByTestId("l1-reg-step-arbitrum")).toBeTruthy();
+  });
+
+  it("says so when the wallet's own claims can't be read, instead of showing a fresh pair", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    mocks.failClaimed = () => true;
+    renderPage();
+    expect(
+      (await screen.findByTestId("l1-reg-claims-error")).textContent
+    ).toMatch(/rate limited/);
+    expect(screen.queryByTestId("l1-reg-status")).toBeNull();
+
+    mocks.failClaimed = null;
+    fireEvent.click(screen.getByText("Try again"));
+    expect(await status()).toBe("paired");
+  });
+
+  it("says so when the pairing can't be read", async () => {
+    // The wallet's own two claims read fine; the pairing's reads fail.
+    mocks.failClaimed = (n) => n >= 2;
+    renderPage();
+    expect(
+      (await screen.findByTestId("l1-reg-pairing-error")).textContent
+    ).toMatch(/rate limited/);
+    expect(screen.queryByTestId("l1-reg-status")).toBeNull();
+
+    mocks.failClaimed = null;
+    fireEvent.click(screen.getByText("Try again"));
+    expect(await status()).toBe("same");
   });
 
   it("offers the Safe that named this Ethereum wallet, then finishes the pairing on Ethereum", async () => {
