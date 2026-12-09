@@ -1,5 +1,6 @@
 import { Metadata } from "next";
 
+import { AnalyticsPreferences } from "@/components/PostHogProvider";
 import { pageMetadata } from "@/lib/seo";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +49,8 @@ export default function PrivacyPolicyPage() {
         subject to, this Privacy Policy (collectively, the{" "}
         <strong>&ldquo;Services&rdquo;</strong>).
       </p>
+
+      <AnalyticsPreferences />
 
       <h3 className="mb-5 text-xl font-medium">Table of Contents</h3>
       <ol className="mb-6 opacity-80">
