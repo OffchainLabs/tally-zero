@@ -2,12 +2,27 @@
 // transaction with an off-chain EIP-712 signature, others add confirmations, and whoever executes
 // gathers them from the service. Plain fetch against the service's v1 REST API; no SDK.
 
-import { type Address, getAddress, type Hex } from "viem";
+import {
+  type Address,
+  getAddress,
+  type Hex,
+  isAddress,
+  isAddressEqual,
+  isHex,
+  recoverAddress,
+  recoverMessageAddress,
+  size,
+} from "viem";
 
 import { isLocalChainsEnabled } from "@/config/chains";
 import { env } from "@/env";
 
-import { execArgs, type OwnerSignature, type SafeTxState } from "./safe";
+import {
+  execArgs,
+  type OwnerSignature,
+  safeEcdsaSignature,
+  type SafeTxState,
+} from "./safe";
 
 /** Safe's hosted services, by chain id */
 export const DEFAULT_SAFE_TX_SERVICE_URLS: Readonly<Record<number, string>> = {
@@ -161,25 +176,52 @@ export function safeTxServiceClient(baseUrl: string, fetcher: Fetch = fetch) {
 export type SafeTxServiceClient = ReturnType<typeof safeTxServiceClient>;
 
 /**
- * The confirmations execution can use as ECDSA signatures. An APPROVED_HASH one is only good once
- * it is on chain, where `readSafeTx` already counts it; a contract signature is not supported.
+ * The confirmations execution can use as ECDSA signatures, each checked against the owner the
+ * service lists for it: an EIP-712 one must recover to that owner over `safeTxHash`, an eth_sign
+ * one over the prefixed hash. The service is not trusted to say who approved, so anything else (a
+ * malformed entry, a signature over another hash or by someone else) is dropped. An APPROVED_HASH
+ * confirmation is only good once it is on chain, where `readSafeTx` already counts it; a contract
+ * signature is not supported.
  */
-export function ecdsaConfirmations(
-  confirmations: SafeServiceConfirmation[]
-): OwnerSignature[] {
-  return confirmations.flatMap((c): OwnerSignature[] => {
-    if (c.signatureType === "EOA")
-      return [
-        { owner: getAddress(c.owner), signature: c.signature, kind: "EIP712" },
-      ];
-    if (c.signatureType === "ETH_SIGN")
-      return [
-        {
+export async function verifiedConfirmations(
+  confirmations: SafeServiceConfirmation[],
+  safeTxHash: Hex
+): Promise<OwnerSignature[]> {
+  const verified: OwnerSignature[] = [];
+  for (const c of confirmations) {
+    const kind =
+      c.signatureType === "EOA"
+        ? "EIP712"
+        : c.signatureType === "ETH_SIGN"
+          ? "ETH_SIGN"
+          : null;
+    if (
+      !kind ||
+      typeof c.owner !== "string" ||
+      !isAddress(c.owner) ||
+      !isHex(c.signature) ||
+      size(c.signature) !== 65
+    )
+      continue;
+    try {
+      // v as plain ECDSA (27/28), whichever form the service stored.
+      const signature = safeEcdsaSignature(c.signature, "EIP712");
+      const signer =
+        kind === "EIP712"
+          ? await recoverAddress({ hash: safeTxHash, signature })
+          : await recoverMessageAddress({
+              message: { raw: safeTxHash },
+              signature,
+            });
+      if (isAddressEqual(signer, c.owner))
+        verified.push({
           owner: getAddress(c.owner),
           signature: c.signature,
-          kind: "ETH_SIGN",
-        },
-      ];
-    return [];
-  });
+          kind,
+        });
+    } catch {
+      // Not a recoverable signature: not an approval.
+    }
+  }
+  return verified;
 }

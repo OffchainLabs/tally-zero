@@ -7,9 +7,10 @@
  *   Registration  EOA status; an EOA naming a separate voting address on Arbitrum One;
  *                 confirmation; accepting on Ethereum; a Safe revoking; a Safe registering
  *                 too late for a locked snapshot
- *   Voting        a pending proposal; two first voters racing to lock; a wallet that rejects;
- *                 a separate voting address; nothing left to prove; already voted; no power;
- *                 the indexer going down with the panel open
+ *   Voting        a pending proposal; waiting for the scripted first vote, then voting; a
+ *                 wallet that rejects; a separate voting address; nothing left to prove;
+ *                 already voted; no power; voting while the indexer is down (the panel never
+ *                 uses it)
  *   Outcomes      defeated; short of quorum; cancelled in the timelock; executed
  *
  * Runs on the stack e2e/l1-voting/run-worst-case.sh boots (PERMUTATIONS=1).
@@ -91,9 +92,17 @@ async function vote(p: Page, support: "for" | "against" | "abstain") {
 
 async function expectBlocker(p: Page, code: string) {
   await expect(
-    panelOf(p).locator(`[data-testid="l1-vote-blockers"] [data-code="${code}"]`)
+    panelOf(p).locator(`[data-testid="l1-vote-blocked"][data-code="${code}"]`)
   ).toBeVisible({ timeout: 120_000 });
-  await expect(panelOf(p).getByTestId("l1-vote-submit")).toBeDisabled();
+  await expect(panelOf(p).getByTestId("l1-vote-submit")).toHaveCount(0);
+}
+
+/** Vote for a delegate other than the one the connected address claimed on Ethereum. */
+async function chooseDelegate(p: Page, delegate: string) {
+  await panelOf(p)
+    .getByTestId("l1-vote-choose-delegate")
+    .click({ timeout: 120_000 });
+  await panelOf(p).getByTestId("l1-vote-delegate-input").fill(delegate);
 }
 
 async function expectState(p: Page, state: string) {
@@ -125,8 +134,8 @@ test("setup: fresh delegates for every case", async () => {
   governor = (await api("/api/l1-voting/deployment")).governor;
   for (const name of [
     "sep",
-    "race1",
-    "race2",
+    "first",
+    "later",
     "reject",
     "proven",
     "outage",
@@ -147,24 +156,21 @@ test("registration: an EOA names a separate voting address, which accepts on Eth
     w.sep,
     "/delegates/l1-registration"
   );
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    "an EOA can sign",
-    {
-      timeout: 120_000,
-    }
+  await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "same",
+    { timeout: 120_000 }
   );
   await owner.getByTestId("l1-reg-l1-voter").fill(w.sepVoter.address);
   await owner.getByTestId("l1-reg-l2-submit").click();
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    w.sepVoter.address,
-    {
-      ignoreCase: true,
-      timeout: 120_000,
-    }
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(w.sepVoter.address, "i"),
+    { timeout: 120_000 }
   );
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("not yet");
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Not yet");
   await sc("settle");
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("yes", {
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Yes", {
     timeout: 120_000,
   });
 
@@ -173,11 +179,17 @@ test("registration: an EOA names a separate voting address, which accepts on Eth
     w.sepVoter,
     "/delegates/l1-registration"
   );
-  await voter.getByTestId("l1-reg-delegate").fill(w.sep.address);
+  await voter
+    .locator(
+      `[data-testid="l1-reg-use-suggested"][data-arbitrum="${w.sep.address}" i]`
+    )
+    .click({ timeout: 120_000 });
   await voter.getByTestId("l1-reg-l1-submit").click();
-  await expect(voter.getByTestId("l1-reg-l1-done")).toBeVisible({
-    timeout: 120_000,
-  });
+  await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "paired",
+    { timeout: 120_000 }
+  );
   const reg = await api(`/api/l1-voting/registrations/${w.sep.address}`);
   expect(reg.l1Claimers.map((c: any) => c.l1Address.toLowerCase())).toContain(
     w.sepVoter.address.toLowerCase()
@@ -189,28 +201,24 @@ test("voting: a pending proposal cannot be voted on yet", async ({
 }) => {
   test.setTimeout(20 * 60_000);
   const pending = await sc("propose-l1", "pending case");
-  const p = await recordedPage(browser, w.race1, page(pending.proposalId));
+  const p = await recordedPage(browser, w.first, page(pending.proposalId));
   await expectState(p, "PENDING");
-  await expectBlocker(p, "NOT_ACTIVE");
+  await expectBlocker(p, "NOT_STARTED");
 });
 
-test("voting: two first voters race to lock the snapshot; both votes land", async ({
+test("voting: the panel waits for the scripted first vote, then votes", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
   const main = await sc("propose-l1", "main voting case", "active");
   ids.main = main.proposalId;
-  const [a, b] = await Promise.all([
-    recordedPage(browser, w.race1, page(ids.main)),
-    recordedPage(browser, w.race2, page(ids.main)),
-  ]);
-  await expectState(a, "ACTIVE");
-  // Both plans include the checkpoint and the lock before either sends anything.
-  for (const p of [a, b])
-    await expect(panelOf(p).locator('[data-kind="checkpoint"]')).toBeVisible({
-      timeout: 120_000,
-    });
-  await Promise.all([vote(a, "for"), vote(b, "against")]);
+  const later = await recordedPage(browser, w.later, page(ids.main));
+  await expectState(later, "ACTIVE");
+  // Nobody has locked the snapshot: the site sends no checkpoint or lock, it waits.
+  await expectBlocker(later, "NOT_LOCKED");
+  // The first voter's script checkpoints, proves the shared values and locks.
+  await sc("vote-as", w.first.key, 1, ids.main);
+  await vote(later, "against");
   await until("both votes and the lock indexed", async () => {
     const [row, v] = [await proposal(ids.main), await votes(ids.main)];
     return row.snapshotLocked && v.length >= 2;
@@ -243,10 +251,9 @@ test("voting: a separate voting address votes with its delegate's power", async 
   browser,
 }) => {
   test.setTimeout(20 * 60_000);
+  // The voting address claimed its delegate on Ethereum during registration, so the panel
+  // votes for that delegate without being told.
   const p = await recordedPage(browser, w.sepVoter, page(ids.main));
-  const select = panelOf(p).getByTestId("l1-vote-delegate");
-  await expect(select).toBeVisible({ timeout: 120_000 });
-  await select.selectOption(w.sep.address);
   await expect(panelOf(p).getByTestId("l1-vote-power")).toContainText(
     "2,000,000",
     {
@@ -269,9 +276,9 @@ test("voting: with every proof already in place, only the vote is left", async (
   test.setTimeout(20 * 60_000);
   await sc("prove-only", w.proven.key, ids.main);
   const p = await recordedPage(browser, w.proven, page(ids.main));
-  const plan = panelOf(p).getByTestId("l1-vote-plan");
-  await expect(plan.locator("li")).toHaveCount(1, { timeout: 120_000 });
-  await expect(plan.locator('[data-kind="vote"]')).toBeVisible();
+  const steps = panelOf(p).getByTestId("l1-vote-steps");
+  await expect(steps.locator("li")).toHaveCount(1, { timeout: 120_000 });
+  await expect(steps.locator('[data-kind="vote"]')).toBeVisible();
   await vote(p, "abstain");
 });
 
@@ -279,13 +286,13 @@ test("voting: already voted, and no voting power, are refused with a reason", as
   browser,
 }) => {
   test.setTimeout(20 * 60_000);
-  const voted = await recordedPage(browser, w.race1, page(ids.main));
+  const voted = await recordedPage(browser, w.first, page(ids.main));
   await expectBlocker(voted, "ALREADY_VOTED");
   const none = await recordedPage(browser, w.powerless, page(ids.main));
   await expectBlocker(none, "NO_VOTING_POWER");
 });
 
-test("voting: the indexer goes down with the panel open, comes back, and the vote goes through", async ({
+test("voting: the indexer goes down and the vote goes through anyway", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
@@ -293,14 +300,9 @@ test("voting: the indexer goes down with the panel open, comes back, and the vot
   await expect(panelOf(p).getByTestId("l1-vote-submit")).toBeEnabled({
     timeout: 120_000,
   });
-  // The orchestrator restarts a killed indexer after a 45s outage (run-worst-case.sh).
+  // The orchestrator restarts a killed indexer after a 45s outage (run-worst-case.sh). The panel
+  // reads only Ethereum and Arbitrum One, so the vote doesn't wait for it.
   await killIndexer();
-  await expect(panelOf(p).getByTestId("l1-vote-error")).toBeVisible({
-    timeout: 120_000,
-  });
-  await expect(panelOf(p).getByTestId("l1-vote-error")).toHaveCount(0, {
-    timeout: 10 * 60_000,
-  });
   await vote(p, "for");
 });
 
@@ -326,7 +328,11 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
       .textContent())!;
     if (/of 2/.test(approvals)) {
       await sc("safe-approve", SAFE, hash);
-      await owner.getByRole("button", { name: "Refresh approvals" }).click();
+      // The page re-reads approvals on its own.
+      await expect(owner.getByTestId("safe-approvals")).toContainText(
+        "1 of 2",
+        { timeout: 60_000 }
+      );
     }
     await owner.getByTestId("safe-execute").click();
     await expect(owner.getByTestId("safe-tx-hash")).toHaveCount(0, {
@@ -337,7 +343,7 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   // Revoke: claiming the zero address leaves nothing provable for the Safe. Confirm it, so the
   // next snapshot sees it.
   await safeClaim(ZERO);
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText("revoked", {
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText("removed", {
     timeout: 120_000,
   });
   await sc("settle");
@@ -348,18 +354,16 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   await sc("vote-as", w.small.key, 1, ids.late);
   // ...then the Safe names one. It is too late for this snapshot.
   await safeClaim(w.lateVoter.address);
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    w.lateVoter.address,
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(w.lateVoter.address, "i"),
     {
-      ignoreCase: true,
       timeout: 120_000,
     }
   );
   const voter = await recordedPage(browser, w.lateVoter, page(ids.late));
-  const select = panelOf(voter).getByTestId("l1-vote-delegate");
-  await expect(select).toBeVisible({ timeout: 120_000 });
-  await select.selectOption(SAFE);
-  await expectBlocker(voter, "L2_CLAIM_NOT_PROVABLE");
+  await chooseDelegate(voter, SAFE);
+  await expectBlocker(voter, "NEEDS_L2_CLAIM");
 });
 
 test("outcomes: defeated, short of quorum, cancelled and executed proposals", async ({
@@ -383,7 +387,7 @@ test("outcomes: defeated, short of quorum, cancelled and executed proposals", as
 
   const defeated = await recordedPage(browser, w.small, page(ids.defeated));
   await expectState(defeated, "DEFEATED");
-  await expectBlocker(defeated, "NOT_ACTIVE");
+  await expectBlocker(defeated, "CLOSED");
   await expect(defeated.locator('[data-stage-type="L1_TIMELOCK"]')).toHaveCount(
     0
   );

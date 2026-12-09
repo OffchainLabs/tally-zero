@@ -55,19 +55,23 @@ test("an EOA names a separate voting address, which accepts on Ethereum", async 
     w.sep,
     "/delegates/l1-registration"
   );
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    "an EOA can sign",
+  // One EOA on both chains needs nothing, until it pairs a separate Ethereum address.
+  await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "same",
     { timeout: 120_000 }
   );
   await owner.getByTestId("l1-reg-l1-voter").fill(w.sepVoter.address);
   await owner.getByTestId("l1-reg-l2-submit").click();
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    w.sepVoter.address,
-    { ignoreCase: true, timeout: 120_000 }
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(w.sepVoter.address, "i"),
+    { timeout: 120_000 }
   );
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("not yet");
+  await expect(owner.getByTestId("l1-reg-switch-ethereum")).toBeVisible();
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Not yet");
   await sc("settle");
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("yes", {
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Yes", {
     timeout: 120_000,
   });
 
@@ -76,11 +80,18 @@ test("an EOA names a separate voting address, which accepts on Ethereum", async 
     w.sepVoter,
     "/delegates/l1-registration"
   );
-  await voter.getByTestId("l1-reg-delegate").fill(w.sep.address);
+  // The indexer suggests the address that named this wallet; picking it reads both chains.
+  await voter
+    .locator(
+      `[data-testid="l1-reg-use-suggested"][data-arbitrum="${w.sep.address}" i]`
+    )
+    .click({ timeout: 120_000 });
   await voter.getByTestId("l1-reg-l1-submit").click();
-  await expect(voter.getByTestId("l1-reg-l1-done")).toBeVisible({
-    timeout: 120_000,
-  });
+  await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "paired",
+    { timeout: 120_000 }
+  );
   const reg = await api(`/api/l1-voting/registrations/${w.sep.address}`);
   expect(reg.l1Claimers.map((c: any) => c.l1Address.toLowerCase())).toContain(
     w.sepVoter.address.toLowerCase()
@@ -109,7 +120,11 @@ test("a Safe revokes its voting address, then names a new one", async ({
       .textContent())!;
     if (/of 2/.test(approvals)) {
       await sc("safe-approve", SAFE, hash);
-      await owner.getByRole("button", { name: "Refresh approvals" }).click();
+      // The page re-reads approvals on its own.
+      await expect(owner.getByTestId("safe-approvals")).toContainText(
+        "1 of 2",
+        { timeout: 60_000 }
+      );
     }
     await owner.getByTestId("safe-execute").click();
     await expect(owner.getByTestId("safe-tx-hash")).toHaveCount(0, {
@@ -119,17 +134,18 @@ test("a Safe revokes its voting address, then names a new one", async ({
 
   // Revoke: claiming the zero address leaves nothing provable for the Safe.
   await safeClaim(ZERO);
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText("revoked", {
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText("removed", {
     timeout: 120_000,
   });
 
   await safeClaim(w.safeVoter.address);
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    w.safeVoter.address,
-    { ignoreCase: true, timeout: 120_000 }
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(w.safeVoter.address, "i"),
+    { timeout: 120_000 }
   );
   await sc("settle");
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("yes", {
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Yes", {
     timeout: 120_000,
   });
 });

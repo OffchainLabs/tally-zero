@@ -23,6 +23,8 @@ export const STORAGE_KEYS = {
   DRAFT_SUBMISSION: "tally-zero-draft-submission",
   BLOCK_RANGE: "tally-zero-block-range",
   L1_BLOCK_RANGE: "tally-zero-l1-block-range",
+  /** sessionStorage: the address pair being set up on the L1 voting registration page. */
+  L1_PAIRING_DRAFT: "tally-zero-l1-pairing-draft",
   STAGES_CACHE_PREFIX: "tally-zero-stages-",
   CHECKPOINT_CACHE_PREFIX: "tally-zero-checkpoint-",
   DAYS_TO_SEARCH: "tally-zero-days-to-search",

@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({
   usePathname: mocks.usePathname,
 }));
 
-vi.mock("@/hooks/use-l1-voting-deployment", () => ({
+vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: mocks.useL1VotingDeployment,
 }));
 
@@ -21,18 +21,18 @@ describe("DelegatesSideMenu", () => {
     vi.clearAllMocks();
     mocks.usePathname.mockReturnValue("/delegates");
     mocks.useL1VotingDeployment.mockReturnValue({
-      deployment: null,
+      data: null,
       isPending: false,
     });
   });
 
-  it("hides L1 voting registration while no L1 voting deployment is served", () => {
+  it("hides Ethereum voting while no L1 voting deployment is pinned", () => {
     expect(renderMenu()).not.toContain('href="/delegates/l1-registration"');
   });
 
-  it("links L1 voting registration once the indexer serves a deployment", () => {
+  it("links Ethereum voting once the pinned deployment loads", () => {
     mocks.useL1VotingDeployment.mockReturnValue({
-      deployment: { governor: "0x1" },
+      data: { governor: "0x1" },
       isPending: false,
     });
     expect(renderMenu()).toContain('href="/delegates/l1-registration"');

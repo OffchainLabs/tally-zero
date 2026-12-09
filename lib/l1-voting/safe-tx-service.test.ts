@@ -27,11 +27,11 @@ import {
   type SafeTxState,
 } from "./safe";
 import {
-  ecdsaConfirmations,
   proposalBody,
   safeTxServiceClient,
   SafeTxServiceError,
   safeTxServiceUrl,
+  verifiedConfirmations,
 } from "./safe-tx-service";
 
 const SAFE = getAddress("0x5afe00000000000000000000000000000000beef");
@@ -378,26 +378,53 @@ describe("Safe Transaction Service client", () => {
     ).rejects.toThrow(/422.*not an owner/);
   });
 
-  it("uses only ECDSA confirmations for execution", () => {
-    const sig = `0x${"ab".repeat(65)}` as Hex;
+  it("keeps only ECDSA confirmations that recover to their listed owner", async () => {
+    const hash = `0x${"5a".repeat(32)}` as Hex;
+    const aliceSig = await alice.sign({ hash });
+    // eth_sign over the hash; the service stores v + 4 (31/32), as Safe expects it.
+    const bobSig = safeEcdsaSignature(
+      await bob.signMessage({ message: { raw: hash } }),
+      "ETH_SIGN"
+    );
+    const carolSig = await carol.sign({ hash });
+    const otherHash = await carol.sign({ hash: `0x${"6b".repeat(32)}` });
     expect(
-      ecdsaConfirmations([
-        { owner: alice.address, signature: sig, signatureType: "EOA" },
-        { owner: bob.address, signature: sig, signatureType: "ETH_SIGN" },
-        {
-          owner: carol.address,
-          signature: sig,
-          signatureType: "APPROVED_HASH",
-        },
-        {
-          owner: carol.address,
-          signature: sig,
-          signatureType: "CONTRACT_SIGNATURE",
-        },
-      ])
+      await verifiedConfirmations(
+        [
+          { owner: alice.address, signature: aliceSig, signatureType: "EOA" },
+          { owner: bob.address, signature: bobSig, signatureType: "ETH_SIGN" },
+          // Carol's signature listed as Bob's: a forged confirmation.
+          { owner: bob.address, signature: carolSig, signatureType: "EOA" },
+          // Carol signed another transaction.
+          { owner: carol.address, signature: otherHash, signatureType: "EOA" },
+          {
+            owner: carol.address,
+            signature: carolSig,
+            signatureType: "APPROVED_HASH",
+          },
+          {
+            owner: carol.address,
+            signature: carolSig,
+            signatureType: "CONTRACT_SIGNATURE",
+          },
+          // Malformed entries are dropped, not thrown.
+          {
+            owner: "not an address" as Address,
+            signature: carolSig,
+            signatureType: "EOA",
+          },
+          {
+            owner: carol.address,
+            signature: `0x${"ab".repeat(65)}`,
+            signatureType: "EOA",
+          },
+          { owner: carol.address, signature: "0x1234", signatureType: "EOA" },
+        ],
+        hash
+      )
     ).toEqual([
-      { owner: alice.address, signature: sig, kind: "EIP712" },
-      { owner: bob.address, signature: sig, kind: "ETH_SIGN" },
+      { owner: alice.address, signature: aliceSig, kind: "EIP712" },
+      { owner: bob.address, signature: bobSig, kind: "ETH_SIGN" },
     ]);
   });
 });
