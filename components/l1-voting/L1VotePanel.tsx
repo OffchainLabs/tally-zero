@@ -386,6 +386,9 @@ function VotePanel({
       });
     // The block of the last receipt: a read from an older head may still list that step.
     let minedAt = BigInt(0);
+    // Steps this run saw mined successfully. A read still stale after its retries can list one
+    // as missing; sending it again would only revert, so it counts as done.
+    const mined = new Map<string, Hex>();
     const fresh = async () => {
       for (let attempt = 1; ; attempt++) {
         live();
@@ -402,6 +405,8 @@ function VotePanel({
       onSent: (hash: Hex) => void
     ) => {
       const key = [chainId, address, tx.to, tx.data].join(":").toLowerCase();
+      const done = mined.get(key);
+      if (done) return done;
       let hash = unmined.get(key);
       if (!hash) {
         live();
@@ -417,6 +422,7 @@ function VotePanel({
         live();
         if (receipt.status !== "success")
           throw new Error("The transaction failed on Ethereum.");
+        mined.set(key, hash);
         return hash;
       } catch (error) {
         if (!(error instanceof WaitForTransactionReceiptTimeoutError))
