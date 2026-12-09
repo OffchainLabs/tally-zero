@@ -4,7 +4,7 @@ import { Landmark, UserPlus, Users, Vote } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { useL1VotingDeployment } from "@/hooks/use-l1-voting-deployment";
+import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
 import { cn } from "@lib/utils";
 
 interface SideMenuItem {
@@ -25,15 +25,16 @@ const allItems: SideMenuItem[] = [
   },
   {
     href: L1_REGISTRATION_HREF,
-    title: "L1 Voting Registration",
+    title: "Ethereum Voting",
     icon: Landmark,
   },
 ];
 
 export function DelegatesSideMenu() {
   const pathname = usePathname();
-  // L1 voting registration only shows once the indexer serves an L1 voting deployment.
-  const { deployment } = useL1VotingDeployment();
+  // Pairing for L1 voting shows once the pinned L1 voting deployment loads from Ethereum. It
+  // doesn't depend on the indexer, so it stays reachable while the indexer is down.
+  const { data: deployment } = useL1VotingDeployment();
   const items = deployment
     ? allItems
     : allItems.filter((item) => item.href !== L1_REGISTRATION_HREF);
