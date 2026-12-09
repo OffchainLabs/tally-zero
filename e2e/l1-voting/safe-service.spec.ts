@@ -7,7 +7,7 @@
  *
  * Runs on the stack e2e/l1-voting/run-worst-case.sh boots, which starts the service for this spec.
  */
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
@@ -23,6 +23,10 @@ test.skip(
 );
 test.describe.configure({ mode: "serial" });
 test.afterEach(async ({}, testInfo) => saveVideos(testInfo));
+
+/** A Safe owner's row in the approvals list; data-status is approved, signed or pending. */
+const owner = (page: Page, address: string) =>
+  page.locator(`[data-testid="safe-owner"][data-owner="${address}" i]`);
 
 async function json<T = any>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -69,13 +73,15 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
   const safeTxHash = (await first
     .getByTestId("safe-tx-hash")
     .textContent())!.trim();
-  await expect(first.getByTestId("safe-service-confirmations")).toContainText(
-    "not proposed yet"
+  await expect(first.getByTestId("safe-service-status")).toHaveAttribute(
+    "data-proposed",
+    "false"
   );
   await first.getByTestId("safe-service-propose").click();
-  await expect(first.getByTestId("safe-service-confirmations")).toContainText(
-    DEV_WALLETS.profile.address,
-    { ignoreCase: true, timeout: 60_000 }
+  await expect(owner(first, DEV_WALLETS.profile.address)).toHaveAttribute(
+    "data-status",
+    "signed",
+    { timeout: 60_000 }
   );
   const proposed = await json(
     `${SERVICE}/api/v1/multisig-transactions/${safeTxHash}/`
@@ -96,14 +102,19 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
   await second.getByTestId("l1-reg-l1-voter").fill(voter.address);
   await second.getByTestId("l1-reg-safe-prepare").click();
   await expect(second.getByTestId("safe-tx-hash")).toHaveText(safeTxHash);
-  await expect(second.getByTestId("safe-service-confirmations")).toContainText(
-    DEV_WALLETS.profile.address,
-    { ignoreCase: true, timeout: 60_000 }
+  await expect(owner(second, DEV_WALLETS.profile.address)).toHaveAttribute(
+    "data-status",
+    "signed",
+    { timeout: 60_000 }
   );
+  // With owner #1's signature, owner #2 could execute right away; sign only first, from More
+  // options, so the service holds both signatures.
+  await second.getByText("More options").click();
   await second.getByTestId("safe-service-confirm").click();
-  await expect(second.getByTestId("safe-service-confirmations")).toContainText(
-    DEV_WALLETS.second.address,
-    { ignoreCase: true, timeout: 60_000 }
+  await expect(owner(second, DEV_WALLETS.second.address)).toHaveAttribute(
+    "data-status",
+    "signed",
+    { timeout: 60_000 }
   );
   const confirmed = await json(
     `${SERVICE}/api/v1/multisig-transactions/${safeTxHash}/`
@@ -112,12 +123,10 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
 
   // Either owner can now execute with the two off-chain signatures.
   await second.getByTestId("safe-execute").click();
-  await expect(second.getByTestId("l1-reg-l2-claim")).toContainText(
-    voter.address,
-    {
-      ignoreCase: true,
-      timeout: 120_000,
-    }
+  await expect(second.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(voter.address, "i"),
+    { timeout: 120_000 }
   );
   await until("the indexer has the Safe's new claim", async () => {
     const reg = await json(`${INDEXER}/api/l1-voting/registrations/${SAFE}`);
