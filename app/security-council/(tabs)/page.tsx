@@ -4,19 +4,12 @@ import { CurrentCouncilOverview } from "@/components/election/CurrentCouncilOver
 import { KeyRotationInfo } from "@/components/security-council/KeyRotationInfo";
 import { ELECTION_IMPROVEMENTS_PROPOSAL_ID } from "@/config/security-council";
 import { describeElectionCadence } from "@/lib/security-council/helpers";
-import { getCachedSecurityCouncilSnapshot } from "@/lib/security-council/server";
+import { getSecurityCouncilSnapshot } from "@/lib/security-council/server";
 import { pageMetadata } from "@/lib/seo";
-import { getCachedElectionAddressDisplayRecords } from "@/lib/tally-data/server";
 import type { Metadata } from "next";
 import ElectionPageClient from "./ElectionPageClient";
 
-export const dynamic = "force-static";
-
-/**
- * Refresh hourly: the council roster, term ends and election cadence are all
- * read from chain and change without a redeploy.
- */
-export const revalidate = 3600;
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = pageMetadata({
   title: "Security Council Elections",
@@ -26,10 +19,7 @@ export const metadata: Metadata = pageMetadata({
 });
 
 export default async function ElectionsPage() {
-  const [initialDisplayRecords, council] = await Promise.all([
-    getCachedElectionAddressDisplayRecords(),
-    getCachedSecurityCouncilSnapshot(),
-  ]);
+  const council = await getSecurityCouncilSnapshot();
 
   return (
     <div className="flex flex-col gap-4">
@@ -52,7 +42,7 @@ export default async function ElectionsPage() {
 
       <KeyRotationInfo />
 
-      <ElectionPageClient initialDisplayRecords={initialDisplayRecords} />
+      <ElectionPageClient />
     </div>
   );
 }

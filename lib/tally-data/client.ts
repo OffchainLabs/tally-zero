@@ -12,7 +12,6 @@ import type {
 const EMPTY_DISPLAY_RECORDS = new Map<string, TallyAddressDisplayRecord>();
 
 let client: TallyDataClient | null = null;
-const displayRecordCache = new Map<string, TallyAddressDisplayRecord>();
 
 type DisplayRecordsState = {
   addressKey: string;
@@ -38,35 +37,10 @@ export function getProposalStages(
   return getTallyDataClient().getProposalStages(proposalId, governorAddress);
 }
 
-function cacheDisplayRecords(
-  records: Map<string, TallyAddressDisplayRecord>
-): Map<string, TallyAddressDisplayRecord> {
-  for (const [address, record] of records) {
-    displayRecordCache.set(address.toLowerCase(), record);
-  }
-  return records;
-}
-
-export function getCachedAddressDisplayRecord(
-  address: string
-): TallyAddressDisplayRecord | undefined {
-  return displayRecordCache.get(address.toLowerCase());
-}
-
-export function primeAddressDisplayRecordCache(
-  records: TallyAddressDisplayRecord[]
-): void {
-  for (const record of records) {
-    displayRecordCache.set(record.address.toLowerCase(), record);
-  }
-}
-
 export async function getAddressDisplayRecords(
   addresses: string[]
 ): Promise<Map<string, TallyAddressDisplayRecord>> {
-  return cacheDisplayRecords(
-    await getTallyDataClient().getAddressDisplayRecords(addresses)
-  );
+  return getTallyDataClient().getAddressDisplayRecords(addresses);
 }
 
 export async function getAddressDisplayRecord(
@@ -83,17 +57,6 @@ function getAddressDisplayRecordKey(addresses: string[]): string {
     .join(",");
 }
 
-function getCachedDisplayRecords(
-  addresses: string[]
-): Map<string, TallyAddressDisplayRecord> {
-  const records = new Map<string, TallyAddressDisplayRecord>();
-  for (const address of addresses) {
-    const record = displayRecordCache.get(address);
-    if (record) records.set(address, record);
-  }
-  return records;
-}
-
 export function useAddressDisplayRecordsState(
   addresses: string[]
 ): AddressDisplayRecordsState {
@@ -105,13 +68,6 @@ export function useAddressDisplayRecordsState(
     () => (addressKey ? addressKey.split(",") : []),
     [addressKey]
   );
-  const cachedRecords = useMemo(
-    () => getCachedDisplayRecords(normalized),
-    [normalized]
-  );
-  const allCached =
-    normalized.length > 0 &&
-    normalized.every((address) => displayRecordCache.has(address));
   const [state, setState] = useState<DisplayRecordsState>({
     addressKey: "",
     records: new Map(),
@@ -122,14 +78,6 @@ export function useAddressDisplayRecordsState(
     let cancelled = false;
 
     if (normalized.length === 0) {
-      return;
-    }
-
-    const hasAllRecords = normalized.every((address) =>
-      displayRecordCache.has(address)
-    );
-
-    if (hasAllRecords) {
       return;
     }
 
@@ -164,8 +112,8 @@ export function useAddressDisplayRecordsState(
 
   if (state.addressKey !== addressKey) {
     return {
-      records: cachedRecords,
-      isLoading: !allCached,
+      records: EMPTY_DISPLAY_RECORDS,
+      isLoading: true,
     };
   }
 

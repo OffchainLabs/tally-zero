@@ -6,7 +6,6 @@ import type { DelegateCache, DelegateInfo } from "@/types/delegate";
 import {
   delegateMatchesSearch,
   getDelegateCacheStats,
-  getDelegateLabel,
   getTopDelegates,
   stripExcludedDelegates,
   type TallyDelegateListItem,
@@ -42,22 +41,6 @@ const createMockCache = (delegates: DelegateInfo[]): DelegateCache => ({
 });
 
 describe("delegate-cache", () => {
-  describe("getDelegateLabel", () => {
-    it("returns undefined for unknown addresses", () => {
-      expect(
-        getDelegateLabel("0x0000000000000000000000000000000000000001")
-      ).toBeUndefined();
-    });
-
-    it("handles case-insensitive lookup", () => {
-      const lowerAddress = "0xabcdef1234567890abcdef1234567890abcdef12";
-      const upperAddress = "0xABCDEF1234567890ABCDEF1234567890ABCDEF12";
-      expect(getDelegateLabel(lowerAddress)).toBe(
-        getDelegateLabel(upperAddress)
-      );
-    });
-  });
-
   describe("delegateMatchesSearch", () => {
     it("matches delegate display metadata", () => {
       const delegate: TallyDelegateListItem = {

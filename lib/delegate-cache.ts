@@ -24,7 +24,6 @@ import { STORAGE_KEYS } from "@/config/storage-keys";
 import {
   getAddressDisplayRecord,
   getAddressDisplayRecords,
-  getCachedAddressDisplayRecord,
   getTallyDataClient,
   useAddressDisplayRecord,
   useAddressDisplayRecords,
@@ -242,14 +241,6 @@ export async function getDelegateDisplayRecord(
   address: string
 ): Promise<TallyAddressDisplayRecord | undefined> {
   return getAddressDisplayRecord(address);
-}
-
-export function getDelegateLabel(address: string): string | undefined {
-  return getCachedAddressDisplayRecord(address)?.label ?? undefined;
-}
-
-export function getDelegatePicture(address: string): string | null {
-  return getCachedAddressDisplayRecord(address)?.picture ?? null;
 }
 
 export async function getDelegateVotes(

@@ -6,11 +6,7 @@ import { isAddress } from "viem";
 import { ContenderProfileLoader } from "@/components/election/ContenderProfileLoader";
 import { contenderPath } from "@/lib/election-profile";
 import { pageMetadata } from "@/lib/seo";
-import {
-  getCachedElectionCandidate,
-  getCachedElectionCandidateStaticParams,
-  getElectionCandidateRegistrationSnapshot,
-} from "@/lib/tally-data/server";
+import { resolveContenderPage } from "@/lib/tally-data/server";
 import type { Metadata } from "next";
 
 interface ElectionContenderPageProps {
@@ -32,31 +28,21 @@ export async function generateMetadata({
   });
 }
 
-export const dynamicParams = true;
-export const revalidate = false;
-
-export async function generateStaticParams() {
-  return getCachedElectionCandidateStaticParams();
-}
+export const dynamic = "force-dynamic";
 
 export default async function ElectionContenderPage({
   params,
 }: ElectionContenderPageProps) {
   const { electionIndex: rawIndex, address } = await params;
-  if (!/^\d+$/.test(rawIndex)) notFound();
+  if (!/^\d+$/.test(rawIndex) || !isAddress(address, { strict: false })) {
+    notFound();
+  }
   const electionIndex = Number(rawIndex);
-  const initialCandidate = await getCachedElectionCandidate(
-    address,
-    electionIndex
-  );
-  // A snapshot keeps one registration's original wording, so it belongs only on
-  // the page of the election that registration was for.
-  const snapshot = getElectionCandidateRegistrationSnapshot(address);
-  const registrationSnapshot =
-    snapshot?.registeredAt != null &&
-    snapshot.registeredAt === initialCandidate?.registeredAt
-      ? snapshot
-      : null;
+  const selection = await resolveContenderPage(address, electionIndex);
+  const { candidate, registrationSnapshot } =
+    selection.kind === "show"
+      ? selection
+      : { candidate: null, registrationSnapshot: null };
 
   return (
     <div className="space-y-6 pb-8 pt-6 md:pb-12 md:pt-10 lg:py-16">
@@ -79,8 +65,7 @@ export default async function ElectionContenderPage({
 
         <ContenderProfileLoader
           address={address}
-          electionIndex={electionIndex}
-          initialCandidate={initialCandidate}
+          initialCandidate={candidate}
           registrationSnapshot={registrationSnapshot}
         />
       </div>

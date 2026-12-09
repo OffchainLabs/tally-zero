@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CandidateProfilePage from "@/app/security-council/candidate/page";
 import {
   useCandidateProfile,
-  useNewestPublicCandidateProfile,
+  usePublicCandidateProfile,
 } from "@/hooks/use-candidate-profile";
 import { siweApi } from "@/lib/siwe/client";
 import { siweKeys } from "@/lib/siwe/keys";
@@ -136,6 +136,7 @@ function owned(
       ? [{ version: current.version, createdAt: current.createdAt }]
       : [],
     canWrite: writeBlockedReason === null,
+    canRemove: current !== null,
     writeBlockedReason,
   };
 }
@@ -222,7 +223,8 @@ describe("candidate editor identity and hydration", () => {
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
         ELECTION.id,
-        expect.objectContaining({ name: "Safe profile" })
+        expect.objectContaining({ name: "Safe profile" }),
+        SAFE
       )
     );
   });
@@ -321,7 +323,8 @@ describe("candidate profile saves", () => {
         name: "New name",
         title: null,
         skills: ["Solidity", "Incident response"],
-      })
+      }),
+      SIGNER
     );
     await waitFor(() => expect(nameInput(view).disabled).toBe(true));
 
@@ -361,7 +364,8 @@ describe("candidate profile saves", () => {
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save).toHaveBeenCalledWith(
       ELECTION.id,
-      expect.objectContaining({ twitter: "someone" })
+      expect.objectContaining({ twitter: "someone" }),
+      SIGNER
     );
   });
 
@@ -392,7 +396,7 @@ describe("candidate profile saves", () => {
         scenario === "existing profile" ? profile(SIGNER, "Before") : null;
       const after = { ...profile(SIGNER, "After"), version: 2 };
       client.setQueryData(
-        siweKeys.publicCandidateProfile(ELECTION.id, SIGNER),
+        [...siweKeys.publicCandidateProfile(ELECTION.id, SIGNER), 1],
         before
       );
       vi.spyOn(siweApi, "putCandidateProfile").mockResolvedValue(after);
@@ -403,22 +407,60 @@ describe("candidate profile saves", () => {
         () => ({
           mine: useCandidateProfile(ELECTION.id),
           // The hook the contender page reads through.
-          public: useNewestPublicCandidateProfile([ELECTION], SIGNER),
+          public: usePublicCandidateProfile(ELECTION.id, SIGNER, 1),
         }),
         { wrapper: Wrapper }
       );
-      expect(result.current.public.profile).toEqual(before);
+      expect(result.current.public.data).toEqual(before);
 
       await act(async () => {
         await result.current.mine.save(after);
       });
 
       await waitFor(() =>
-        expect(result.current.public.profile?.name).toBe("After")
+        expect(result.current.public.data?.name).toBe("After")
       );
-      expect(readPublic).toHaveBeenCalledWith(ELECTION.id, SIGNER);
+      expect(readPublic).toHaveBeenCalledWith(ELECTION.id, SIGNER, 1);
     }
   );
+
+  it("removes a closed election's profile after confirmation and clears its caches", async () => {
+    const saved = profile(SIGNER, "Closed election profile", PREVIOUS.id);
+    const ownedKey = siweKeys.candidateProfile(SIGNER, PREVIOUS.id);
+    const publicKey = siweKeys.publicCandidateProfile(PREVIOUS.id, SIGNER);
+    const latestKey = siweKeys.latestCandidateProfile(SIGNER);
+    client.setQueryData(ownedKey, owned(saved, "election_complete"));
+    client.setQueryData(publicKey, saved);
+    client.setQueryData(latestKey, saved);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const remove = vi
+      .spyOn(siweApi, "removeCandidateProfile")
+      .mockImplementation(async () => {
+        vi.mocked(siweApi.getMyCandidateProfile).mockResolvedValue(
+          owned(null, "election_complete")
+        );
+        vi.mocked(siweApi.getMyLatestCandidateProfile).mockResolvedValue(null);
+      });
+    const view = editor();
+    fireEvent.click(view.getByRole("button", { name: "Election #7" }));
+    const button = view.getByRole("button", {
+      name: "Remove submitted profile",
+    });
+    fireEvent.click(button);
+    expect(remove).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(
+        "Submitted profile removed."
+      )
+    );
+    expect(remove).toHaveBeenCalledWith(PREVIOUS.id, SIGNER);
+    expect(nameInput(view).value).toBe("");
+    expect(client.getQueryData(publicKey)).toBeNull();
+    expect(client.getQueryData(latestKey)).toBeNull();
+  });
 
   it("refreshes the saved subject's caches when the session changes during a pending save", async () => {
     const saved = { ...profile(SIGNER, "Saved for signer"), version: 2 };
@@ -548,7 +590,8 @@ describe("the Contender Submission window", () => {
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith(
         ELECTION.id,
-        expect.objectContaining({ name: "Published last time" })
+        expect.objectContaining({ name: "Published last time" }),
+        SIGNER
       )
     );
   });

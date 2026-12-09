@@ -6,11 +6,7 @@ import { isAddress } from "viem";
 import { ContenderProfileLoader } from "@/components/election/ContenderProfileLoader";
 import { contenderPath } from "@/lib/election-profile";
 import { pageMetadata } from "@/lib/seo";
-import {
-  getCachedElectionCandidate,
-  getCachedElectionCandidateStaticParams,
-  getElectionCandidateRegistrationSnapshot,
-} from "@/lib/tally-data/server";
+import { resolveContenderPage } from "@/lib/tally-data/server";
 import type { Metadata } from "next";
 
 interface ContenderPageProps {
@@ -30,29 +26,15 @@ export async function generateMetadata({
   });
 }
 
-export const dynamicParams = true;
-export const revalidate = false;
-
-export async function generateStaticParams() {
-  const params = await getCachedElectionCandidateStaticParams();
-  return params.map(({ address }) => ({ address }));
-}
+export const dynamic = "force-dynamic";
 
 export default async function ContenderPage({ params }: ContenderPageProps) {
   const { address } = await params;
-  // A valid address that is not a known candidate still renders: the loader
-  // may find it in a newer cycle. Anything that is not an address cannot, and
-  // with dynamicParams and revalidate = false it would be cached for good.
   if (!isAddress(address, { strict: false })) notFound();
-  const initialCandidate = await getCachedElectionCandidate(address);
-  // Profiles are per election. An exported registration names its election, so
-  // send the address-only link there; otherwise show the latest election.
-  if (initialCandidate?.electionIndex != null) {
-    redirect(contenderPath(address, initialCandidate.electionIndex));
+  const selection = await resolveContenderPage(address);
+  if (selection.kind === "redirect") {
+    redirect(contenderPath(address, selection.electionIndex));
   }
-  const registrationSnapshot =
-    getElectionCandidateRegistrationSnapshot(address);
-
   return (
     <div className="space-y-6 pb-8 pt-6 md:pb-12 md:pt-10 lg:py-16">
       <div className="container flex flex-col gap-6">
@@ -74,8 +56,7 @@ export default async function ContenderPage({ params }: ContenderPageProps) {
 
         <ContenderProfileLoader
           address={address}
-          initialCandidate={initialCandidate}
-          registrationSnapshot={registrationSnapshot}
+          initialCandidate={selection.candidate}
         />
       </div>
     </div>

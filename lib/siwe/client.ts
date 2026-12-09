@@ -257,29 +257,33 @@ export const siweApi = {
   // and 409 contender_submission_closed for a first profile after registration closes.
   putCandidateProfile(
     electionId: string,
-    fields: CandidateProfileFields
+    fields: CandidateProfileFields,
+    address: string
   ): Promise<CandidateProfileVersion> {
     return send<CandidateProfileVersion>(
       `/api/me/candidate-profile/${seg(electionId)}`,
       "PUT",
-      fields
+      { ...fields, address }
     );
   },
 
-  // Public. Returns the bare version, not a wrapper object. For a completed
-  // election this is frozen to the last version before closedAt.
-  //
-  // 404 is the third intentional exception to "non-2xx throws": the indexer
-  // 404s a candidate who has never filed a profile, and on a public candidate
-  // page that is the ordinary case rather than an error. Without this the
-  // `| null` in the return type is unreachable and every caller writing
-  // `if (!profile)` gets a rejection on the common path. Everything else throws.
-  async getPublicCandidateProfile(
+  async removeCandidateProfile(
     electionId: string,
     address: string
+  ): Promise<void> {
+    await send<null>(`/api/me/candidate-profile/${seg(electionId)}`, "DELETE", {
+      address,
+    });
+  },
+
+  // Read the selected public version. A withdrawn profile returns null.
+  async getPublicCandidateProfile(
+    electionId: string,
+    address: string,
+    version = 1
   ): Promise<CandidateProfileVersion | null> {
     const res = await fetch(
-      `${BASE}/api/elections/${seg(electionId)}/candidate-profiles/${seg(address)}`
+      `${BASE}/api/elections/${seg(electionId)}/candidate-profiles/${seg(address)}?version=${version}`
     );
     if (res.status === 404) return null;
     return parse<CandidateProfileVersion>(res);

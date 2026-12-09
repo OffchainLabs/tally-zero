@@ -18,7 +18,6 @@ import type {
   TallyDelegateSearchResult,
   TallyDelegateSummary,
   TallyDelegateVote,
-  TallyElectionCandidate,
   TallyProposalIndexEntry,
   TallyProposalVoteSummary,
   TallyProposalVoteSummaryEntry,
@@ -151,12 +150,6 @@ export class IndexerTallyDataClient implements TallyDataClient {
   searchDelegates(query: string, limit = 1000) {
     return fetchIndexer<TallyDelegateSearchResult[]>(
       `api/tally/delegates${queryString({ query, limit })}`
-    );
-  }
-
-  getCandidate(address: string) {
-    return fetchIndexer<TallyElectionCandidate | null>(
-      `api/tally/candidates/${normalizeAddress(address)}`
     );
   }
 

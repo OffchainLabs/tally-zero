@@ -132,6 +132,11 @@ describe("governance indexer proxy", () => {
     "api/auth/session",
     "api/me/drafts",
     "api/drafts/shared/synthetic-slug",
+    "api/elections/election-id/candidate-profiles/0xabc",
+    "api/candidate-profiles/0xabc/history",
+    "api/tally/candidates/0xabc",
+    "api/tally/candidate-summaries",
+    "api/tally/address-display-records",
   ])("keeps anonymous reads of %s out of shared caches", async (path) => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
     const fetchMock = vi

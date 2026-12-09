@@ -54,7 +54,7 @@ function SubmissionStatus({ current }: { current: CurrentElection }) {
  *
  * Profiles are per-election rather than per-person, so a candidate standing in
  * two cohorts has two independent profiles. Defaulting to the most recent
- * election is the useful case; older ones stay reachable and read-only.
+ * election is the default. Owners can remove profiles from past elections.
  */
 export function MyCandidateProfiles() {
   const { data: elections, isLoading, error } = useElections();

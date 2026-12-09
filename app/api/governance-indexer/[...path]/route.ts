@@ -38,6 +38,16 @@ async function proxy(
   const accountRoute = path[0] === "api" && path[1] === "me";
   const sharedDraftRoute =
     path[0] === "api" && path[1] === "drafts" && path[2] === "shared";
+  const candidateProfileRoute =
+    path[0] === "api" &&
+    (path[1] === "candidate-profiles" ||
+      (path[1] === "elections" && path[3] === "candidate-profiles") ||
+      (path[1] === "tally" &&
+        [
+          "candidates",
+          "candidate-summaries",
+          "address-display-records",
+        ].includes(path[2])));
   const ip =
     authRoute && (path[2] === "nonce" || path[2] === "verify")
       ? callerIp(request)
@@ -76,6 +86,7 @@ async function proxy(
         !authRoute &&
         !accountRoute &&
         !sharedDraftRoute &&
+        !candidateProfileRoute &&
         !upstreamNoStore
         ? "public, s-maxage=30, stale-while-revalidate=300"
         : "no-store"

@@ -1,157 +1,225 @@
 import "server-only";
 
-import { unstable_cache } from "next/cache";
-
-import electionCandidateHistory from "@/data/election-candidate-history.json";
-import electionCandidateRegistrationSnapshots from "@/data/election-candidate-registration-snapshots.json";
-import electionCandidates from "@/data/election-candidates.json";
-import { contenderPath } from "@/lib/election-profile";
+import { INDIVIDUAL_MEMBERSHIP_OVERRIDE_ADDRESS } from "@/config/security-council";
+import { toTwitterUrl } from "@/lib/election-profile";
+import { indexerFetch } from "@/lib/indexer/server";
+import type {
+  CandidateProfileVersion,
+  ElectionSummary,
+} from "@/lib/siwe/types";
 import type {
   TallyAddressDisplayRecord,
   TallyElectionCandidate,
 } from "@/lib/tally-data/types";
 
-type ElectionCandidateJson = {
-  address?: string;
-  name?: string;
-  title?: string | null;
-  twitter?: string | null;
-  type?: string | null;
-  representative?: string | null;
-  motivation?: string | null;
-  experience?: string | null;
-  skills?: unknown;
-  projects?: string | null;
-  country?: string | null;
-  registered_at?: string | null;
-  message?: string | null;
-  signatureHash?: string | null;
-  electionIndex?: number | null;
-};
+/**
+ * Null means the indexer has nothing at `path` (404 or a null body). Any other
+ * failure throws, so a caller never mistakes an outage for a withdrawal.
+ */
+async function readIndexer<T>(
+  path: string,
+  timeoutMs?: number
+): Promise<T | null> {
+  const response = await indexerFetch(path, {
+    cache: "no-store",
+    ...(timeoutMs ? { timeoutMs } : {}),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`Indexer returned HTTP ${response.status}`);
+  }
+  return (await response.json()) as T | null;
+}
 
-function toElectionCandidate(
-  key: string,
-  candidate: ElectionCandidateJson
+/** Labels are optional on the pages that read them, so they wait less. */
+const DISPLAY_RECORDS_TIMEOUT_MS = 3_000;
+
+export async function getElectionAddressDisplayRecords(
+  addresses: string[]
+): Promise<TallyAddressDisplayRecord[]> {
+  if (!addresses.length) return [];
+  const query = new URLSearchParams({ addresses: addresses.join(",") });
+  return (
+    (await readIndexer<TallyAddressDisplayRecord[]>(
+      `/api/tally/address-display-records?${query}`,
+      DISPLAY_RECORDS_TIMEOUT_MS
+    )) ?? []
+  );
+}
+
+function publicCandidate(
+  candidate: TallyElectionCandidate,
+  electionIndex?: number | null
 ): TallyElectionCandidate {
-  const address = candidate.address ?? key;
+  const {
+    address,
+    name,
+    title,
+    twitter,
+    type,
+    representative,
+    motivation,
+    experience,
+    skills,
+    projects,
+    country,
+    registeredAt,
+    electionId,
+    version,
+  } = candidate;
   return {
     address,
-    name: candidate.name ?? "",
-    title: candidate.title ?? null,
-    twitter: candidate.twitter ?? null,
-    type: candidate.type ?? null,
-    representative: candidate.representative ?? null,
-    motivation: candidate.motivation ?? null,
-    experience: candidate.experience ?? null,
-    skills: candidate.skills ?? null,
-    projects: candidate.projects ?? null,
-    country: candidate.country ?? null,
-    registeredAt: candidate.registered_at ?? null,
-    message: candidate.message ?? null,
-    signatureHash: candidate.signatureHash ?? null,
-    electionIndex: candidate.electionIndex ?? null,
+    name,
+    title,
+    twitter: toTwitterUrl(twitter),
+    type,
+    representative,
+    motivation,
+    experience,
+    skills,
+    projects,
+    country,
+    registeredAt,
+    electionIndex,
+    electionId,
+    version,
+    message: null,
+    signatureHash: null,
   };
 }
 
-/**
- * Registrations from earlier runs, keyed by election then address
- * (scripts/backfill-candidate-history.ts). The export holds only each
- * candidate's latest registration; these are the others.
- */
-const getEarlierRegistrations = unstable_cache(
-  async (): Promise<TallyElectionCandidate[]> =>
-    Object.values(
-      electionCandidateHistory as Record<
-        string,
-        Record<string, ElectionCandidateJson>
-      >
-    ).flatMap((byAddress) =>
-      Object.entries(byAddress).map(([key, candidate]) =>
-        toElectionCandidate(key, candidate)
-      )
-    ),
-  ["tally-zero-election-candidate-history-v1"],
-  { revalidate: false }
-);
+export async function getLatestElectionCandidate(
+  address: string
+): Promise<TallyElectionCandidate | null> {
+  const candidate = await readIndexer<
+    TallyElectionCandidate & { profileSkills?: string[] | null }
+  >(
+    `/api/tally/candidates/${encodeURIComponent(address)}`
+  );
+  if (!candidate) return null;
+  const profile = {
+    ...candidate,
+    skills: candidate.profileSkills ?? candidate.skills,
+  };
+  if (candidate.electionIndex !== undefined || !candidate.electionId) {
+    return publicCandidate(profile, candidate.electionIndex);
+  }
+  const response = await readIndexer<{ elections: ElectionSummary[] }>("/api/elections");
+  const index = response?.elections.find(
+    (election) => election.id === candidate.electionId
+  )?.electionIndex;
+  return publicCandidate(profile, index);
+}
 
-const getElectionCandidates = unstable_cache(
-  async (): Promise<TallyElectionCandidate[]> => {
-    return Object.entries(
-      electionCandidates as Record<string, ElectionCandidateJson>
-    )
-      .map(([key, candidate]) => toElectionCandidate(key, candidate))
-      .sort((a, b) => a.address.localeCompare(b.address));
-  },
-  ["tally-zero-election-candidates-v5"],
-  { revalidate: false }
-);
+export async function getElectionCandidate(
+  address: string,
+  electionIndex: number
+): Promise<TallyElectionCandidate | null> {
+  const listed = await readIndexer<{ elections: ElectionSummary[] }>(
+    "/api/elections"
+  );
+  const election = listed?.elections.find(
+    (entry) => entry.electionIndex === electionIndex
+  );
+  return election
+    ? readElectionPageCandidate(address, election.id, electionIndex)
+    : null;
+}
 
-export async function getCachedElectionAddressDisplayRecords(): Promise<
-  TallyAddressDisplayRecord[]
-> {
-  const candidates = await getElectionCandidates();
-  return candidates.map((candidate) => ({
-    address: candidate.address,
-    label: candidate.name || null,
-    title: candidate.title,
-    picture: null,
-    profileUrl: contenderPath(candidate.address, candidate.electionIndex),
-    source: "candidate",
-  }));
+async function readElectionPageCandidate(
+  address: string,
+  electionId: string,
+  electionIndex: number
+) {
+  const closing = await readShownCandidate(address, electionId, electionIndex);
+  return closing ?? readShownCandidate(address, electionId, electionIndex, true);
 }
 
 /**
- * The exported registration for an address. With an election, only the one
- * registered for that election: the export keeps a candidate's latest
- * registration, which must not stand in for an earlier run.
+ * Read the closing profile for a completed election or its latest publication.
  */
-export async function getCachedElectionCandidate(
+async function readShownCandidate(
+  address: string,
+  electionId: string,
+  electionIndex: number,
+  latest = false
+): Promise<TallyElectionCandidate | null> {
+  const profile = await readIndexer<
+    CandidateProfileVersion & { skillRatings?: Record<string, unknown> }
+  >(
+    `/api/elections/${encodeURIComponent(electionId)}/candidate-profiles/${encodeURIComponent(address)}${latest ? "?latest=1" : ""}`
+  );
+  return profile
+    ? publicCandidate(
+        {
+          ...profile,
+          skills: profile.skillRatings ?? profile.skills,
+          registeredAt: profile.createdAt,
+          message: null,
+          signatureHash: null,
+        },
+        electionIndex
+      )
+    : null;
+}
+
+export type ContenderSelection =
+  | { kind: "redirect"; electionIndex: number }
+  | {
+      kind: "show";
+      candidate: TallyElectionCandidate | null;
+      /** The closing profile, shown under the override member's current one. */
+      registrationSnapshot: TallyElectionCandidate | null;
+    };
+
+/**
+ * Which profile a contender page shows. With an election, the version that
+ * election's public read shows. Without one, the address's latest profile, or
+ * a redirect to its election page when that page would show the same version.
+ * An unreadable profile shows none, never content that may be withdrawn.
+ */
+export async function resolveContenderPage(
   address: string,
   electionIndex?: number
-): Promise<TallyElectionCandidate | null> {
-  const addressLower = address.toLowerCase();
-  const candidates = await getElectionCandidates();
-  const candidate =
-    candidates.find(
-      (candidate) => candidate.address.toLowerCase() === addressLower
-    ) ?? null;
-  if (electionIndex === undefined) return candidate;
-  if (candidate?.electionIndex === electionIndex) return candidate;
-  const earlier = await getEarlierRegistrations();
-  return (
-    earlier.find(
-      (registration) =>
-        registration.electionIndex === electionIndex &&
-        registration.address.toLowerCase() === addressLower
-    ) ?? null
-  );
-}
+): Promise<ContenderSelection> {
+  const isOverride =
+    address.toLowerCase() === INDIVIDUAL_MEMBERSHIP_OVERRIDE_ADDRESS;
 
-/** Original submissions retained when a member's current profile changes. */
-export function getElectionCandidateRegistrationSnapshot(
-  address: string
-): TallyElectionCandidate | null {
-  const snapshot = Object.entries(electionCandidateRegistrationSnapshots).find(
-    ([key]) => key.toLowerCase() === address.toLowerCase()
-  );
-  return snapshot ? toElectionCandidate(snapshot[0], snapshot[1]) : null;
-}
+  if (electionIndex === undefined) {
+    const latest = await getLatestElectionCandidate(address).catch(() => null);
+    const show = {
+      kind: "show",
+      candidate: latest,
+      registrationSnapshot: null,
+    } as const;
+    if (latest?.electionIndex == null || !latest.electionId) return show;
+    const redirect = {
+      kind: "redirect",
+      electionIndex: latest.electionIndex,
+    } as const;
+    if (isOverride) return redirect;
+    const shown = await readElectionPageCandidate(
+      address,
+      latest.electionId,
+      latest.electionIndex
+    ).catch(() => null);
+    return shown && shown.version === latest.version ? redirect : show;
+  }
 
-export async function getCachedElectionCandidateStaticParams(): Promise<
-  Array<{ electionIndex: string; address: string }>
-> {
-  const candidates = [
-    ...(await getElectionCandidates()),
-    ...(await getEarlierRegistrations()),
-  ];
-  return candidates.flatMap((candidate) =>
-    candidate.electionIndex == null
-      ? []
-      : [
-          {
-            electionIndex: String(candidate.electionIndex),
-            address: candidate.address.toLowerCase(),
-          },
-        ]
-  );
+  const [shown, latest] = await Promise.all([
+    getElectionCandidate(address, electionIndex).catch(() => null),
+    isOverride ? getLatestElectionCandidate(address).catch(() => null) : null,
+  ]);
+  // The override member's current profile is a post-election edit, which the
+  // election's closing view leaves out. Show it above the closing profile.
+  const updated =
+    latest?.electionIndex === electionIndex &&
+    (latest.version ?? 1) > (shown?.version ?? 0)
+      ? latest
+      : null;
+  return {
+    kind: "show",
+    candidate: updated ?? shown,
+    registrationSnapshot: updated ? shown : null,
+  };
 }

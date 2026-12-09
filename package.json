@@ -6,8 +6,6 @@
     "dev": "next dev",
     "build": "next build",
     "vote-history:fetch": "tsx scripts/fetch-vote-history.ts",
-    "candidates:assign-elections": "tsx scripts/assign-candidate-elections.ts",
-    "candidates:backfill-history": "tsx scripts/backfill-candidate-history.ts",
     "avatars:upload": "tsx scripts/upload-governance-avatars.ts",
     "avatars:reconcile": "tsx scripts/reconcile-avatars.ts",
     "abis:sync:l1-voting": "tsx scripts/sync-l1-voting-abis.ts",

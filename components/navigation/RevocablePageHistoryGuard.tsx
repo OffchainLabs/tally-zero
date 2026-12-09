@@ -3,12 +3,15 @@
 import { useEffect } from "react";
 
 const sharedDraftPath = /^\/drafts\/shared\/[^/]+\/?$/;
+const candidatePath =
+  /^\/security-council(?:\/(?:elections\/\d+\/)?contender\/[^/]+)?\/?$/;
 
 export function RevocablePageHistoryGuard() {
   useEffect(() => {
     function refreshPage() {
-      if (!sharedDraftPath.test(window.location.pathname)) return;
-      // Hide the restored content while the server checks the share link.
+      const { pathname } = window.location;
+      if (!sharedDraftPath.test(pathname) && !candidatePath.test(pathname)) return;
+      // Hide the restored content while the server checks whether it is still public.
       const main = document.querySelector("main");
       if (main) main.style.visibility = "hidden";
       window.location.reload();

@@ -3,13 +3,11 @@
 import {
   skipToken,
   useMutation,
-  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { electionsNewestFirst } from "@/lib/election-profile";
-import { SiweApiError, siweApi } from "@/lib/siwe/client";
+import { siweApi } from "@/lib/siwe/client";
 import { siweKeys } from "@/lib/siwe/keys";
 import type {
   CandidateProfileFields,
@@ -61,7 +59,7 @@ export function useLatestCandidateProfile() {
  * The effective subject's candidate profile for one election, plus its version
  * history.
  *
- * Writes are append-only: saving never overwrites, it adds v(N+1). The indexer
+ * Saving adds a new version. The indexer
  * reports `canWrite` by the same rule its PUT enforces (election complete, not a
  * candidate, or registration closed before a first profile), so callers
  * disable the form on that rather than let a save fail.
@@ -82,8 +80,10 @@ export function useCandidateProfile(electionId: string) {
   });
 
   const save = useMutation({
-    mutationFn: (fields: CandidateProfileFields) =>
-      siweApi.putCandidateProfile(electionId, fields),
+    mutationFn: (fields: CandidateProfileFields) => {
+      if (!effectiveAddress) throw new Error("Sign in to save a candidate profile.");
+      return siweApi.putCandidateProfile(electionId, fields, effectiveAddress);
+    },
     // The session may have switched subjects while the save was in flight.
     // Refresh both views of the profile that was actually saved.
     onSuccess: (version) =>
@@ -106,65 +106,69 @@ export function useCandidateProfile(electionId: string) {
       ]),
   });
 
+  const removal = useMutation({
+    mutationFn: async (address: string) => {
+      await siweApi.removeCandidateProfile(electionId, address);
+      return address;
+    },
+    onSuccess: async (address) => {
+      const owned = siweKeys.candidateProfile(address, electionId);
+      const published = siweKeys.publicCandidateProfile(electionId, address);
+      const latest = siweKeys.latestCandidateProfile(address);
+      const keys = [owned, published, latest];
+      await Promise.all(
+        keys.map((queryKey) => queryClient.cancelQueries({ queryKey }))
+      );
+      queryClient.setQueryData<MyCandidateProfile>(owned, (previous) =>
+        previous
+          ? { ...previous, current: null, versions: [], canRemove: false }
+          : undefined
+      );
+      queryClient.setQueriesData({ queryKey: published }, null);
+      queryClient.setQueryData<CandidateProfileVersion | null>(
+        latest,
+        (previous) => (previous?.electionId === electionId ? null : previous)
+      );
+      await Promise.all(
+        keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))
+      );
+    },
+  });
+
   return {
     current: query.data?.current ?? null,
     versions: query.data?.versions ?? [],
     canWrite: query.data?.canWrite ?? false,
+    canRemove: query.data?.canRemove ?? false,
     writeBlockedReason: query.data?.writeBlockedReason ?? null,
     isLoading: query.isLoading,
     error: query.error as Error | null,
     save: save.mutateAsync,
     isSaving: save.isPending,
     saveError: save.error as Error | null,
+    remove: removal.mutateAsync,
+    isRemoving: removal.isPending,
   };
 }
 
 /**
- * The newest candidate profile an address has published in any election, and
- * the election it belongs to. For a completed election the indexer freezes the
- * profile to the last version written before it closed.
- *
- * Pass the elections a page covers: one for an election's contender page, all
- * of them for the address-only page. Asking only the newest election there
- * would drop a candidate's edits the moment the next election is created, so
- * this asks each election given and takes the newest one that has a profile. It waits until every
- * newer election has answered, so an older profile never flashes up before a
- * newer one arrives. A failed lookup counts as no profile there.
- *
- * Because of that wait, a failing newer election holds back the whole result
- * for its retries, so a server or network error gets one retry (about 1s)
- * rather than the client default of three (about 7s). A 4xx will not fix
- * itself, so it fails at once. A 404 never gets here: it resolves to null.
- *
- * Each lookup uses `siweKeys.publicCandidateProfile`, the key the editor's
- * save invalidates, so saving refreshes this too.
+ * One version of the profile an address has published for one election, or
+ * null when it has none. Keyed under `siweKeys.publicCandidateProfile`, the
+ * prefix the editor's save and removal update, so those refresh this too. A
+ * null `electionId` reads nothing.
  */
-export function useNewestPublicCandidateProfile(
-  elections: ElectionSummary[] | undefined,
-  address: string
-): {
-  profile: CandidateProfileVersion | null;
-  election: ElectionSummary | null;
-} {
-  const ordered = electionsNewestFirst(elections ?? []);
-
-  return useQueries({
-    queries: ordered.map((election) => ({
-      queryKey: siweKeys.publicCandidateProfile(election.id, address),
-      queryFn: () => siweApi.getPublicCandidateProfile(election.id, address),
-      staleTime: 60_000,
-      retry: (failureCount: number, error: Error) =>
-        failureCount < 1 &&
-        !(error instanceof SiweApiError && error.status < 500),
-    })),
-    combine: (results) => {
-      for (const [index, result] of results.entries()) {
-        if (result.isPending) break;
-        if (result.data) {
-          return { profile: result.data, election: ordered[index] };
-        }
-      }
-      return { profile: null, election: null };
-    },
+export function usePublicCandidateProfile(
+  electionId: string | null,
+  address: string,
+  version: number
+) {
+  const key = siweKeys.publicCandidateProfile(electionId ?? "", address);
+  return useQuery<CandidateProfileVersion | null>({
+    queryKey: [...key, version],
+    queryFn: electionId
+      ? () => siweApi.getPublicCandidateProfile(electionId, address, version)
+      : skipToken,
+    staleTime: 0,
+    gcTime: 0,
   });
 }

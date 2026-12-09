@@ -173,6 +173,7 @@ export type CandidateProfileVersion = CandidateProfileFields & {
 // GET /api/me/candidate-profile/:electionId. Versions are append-only, so
 // `versions` is history metadata only — the field payload lives on `current`.
 export type MyCandidateProfile = {
+  canRemove?: boolean;
   current: CandidateProfileVersion | null;
   versions: { version: number; createdAt: string }[];
   /** The server's verdict on a save, by the same rule the PUT enforces. */
