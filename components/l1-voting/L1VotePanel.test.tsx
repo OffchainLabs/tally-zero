@@ -828,6 +828,70 @@ describe("run lifetime and repeated sends", () => {
     expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
   }, 20_000);
 
+  it("doesn't call a vote cancelled in the wallet recorded", async () => {
+    // The wallet replaces the vote with a 0-value self-send; viem resolves with that receipt.
+    mocks.waitForTransactionReceipt.mockImplementation(
+      async ({
+        hash,
+        onReplaced,
+      }: {
+        hash: Hex;
+        onReplaced?: (r: {
+          reason: string;
+          transactionReceipt: { transactionHash: Hex };
+        }) => void;
+      }) => {
+        if (!isAddressEqual(chain.sent.get(hash)!.to, deployment.governor))
+          return mine(hash);
+        const cancel = keccak256(toHex("cancel"));
+        onReplaced?.({
+          reason: "cancelled",
+          transactionReceipt: { transactionHash: cancel },
+        });
+        chain.head += BigInt(1);
+        return { status: "success" as const, blockNumber: chain.head };
+      }
+    );
+    renderPanel();
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith(
+        "The transaction was cancelled in your wallet.",
+        expect.anything()
+      )
+    );
+    expect(screen.queryByTestId("l1-vote-done")).toBeNull();
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
+  it("follows a vote the wallet sped up to its new hash", async () => {
+    const sped = keccak256(toHex("sped up"));
+    mocks.waitForTransactionReceipt.mockImplementation(
+      async ({
+        hash,
+        onReplaced,
+      }: {
+        hash: Hex;
+        onReplaced?: (r: {
+          reason: string;
+          transactionReceipt: { transactionHash: Hex };
+        }) => void;
+      }) => {
+        const receipt = mine(hash);
+        if (isAddressEqual(chain.sent.get(hash)!.to, deployment.governor))
+          onReplaced?.({
+            reason: "repriced",
+            transactionReceipt: { transactionHash: sped },
+          });
+        return receipt;
+      }
+    );
+    renderPanel();
+    await voteWhenReady();
+    const done = await screen.findByTestId("l1-vote-done");
+    expect(done.innerHTML).toContain(sped);
+  });
+
   it("goes on when a step fails because another account already did it", async () => {
     Object.assign(voterState(VOTER), { votesProven: false });
     // The proof transaction reverts: someone proved the same votes first.

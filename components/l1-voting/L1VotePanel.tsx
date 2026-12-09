@@ -17,6 +17,7 @@ import {
   isAddress,
   isAddressEqual,
   type PublicClient,
+  type ReplacementReason,
   WaitForTransactionReceiptTimeoutError,
   zeroAddress,
 } from "viem";
@@ -416,14 +417,36 @@ function VotePanel({
       onSent(hash);
       live();
       try {
-        const receipt = await l1.waitForTransactionReceipt({ hash });
+        // The wallet can speed a transaction up (repriced: same call, new hash) or cancel or
+        // replace it with another call. viem then resolves with the replacement's receipt, whose
+        // success says nothing about this step.
+        const replaced: {
+          current: { reason: ReplacementReason; hash: Hex } | null;
+        } = { current: null };
+        const receipt = await l1.waitForTransactionReceipt({
+          hash,
+          onReplaced: ({ reason, transactionReceipt }) => {
+            replaced.current = {
+              reason,
+              hash: transactionReceipt.transactionHash,
+            };
+          },
+        });
         unmined.delete(key);
         if (receipt.blockNumber > minedAt) minedAt = receipt.blockNumber;
         live();
+        const replacement = replaced.current;
+        if (replacement && replacement.reason !== "repriced")
+          throw new Error(
+            replacement.reason === "cancelled"
+              ? "The transaction was cancelled in your wallet."
+              : "The transaction was replaced in your wallet by a different one."
+          );
         if (receipt.status !== "success")
           throw new Error("The transaction failed on Ethereum.");
-        mined.set(key, hash);
-        return hash;
+        const minedHash = replacement?.hash ?? hash;
+        mined.set(key, minedHash);
+        return minedHash;
       } catch (error) {
         if (!(error instanceof WaitForTransactionReceiptTimeoutError))
           unmined.delete(key);
