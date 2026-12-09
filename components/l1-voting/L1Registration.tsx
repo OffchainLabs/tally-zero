@@ -39,6 +39,7 @@ import {
 import { Input } from "@/components/ui/Input";
 import { KeyValueRow } from "@/components/ui/KeyValueRow";
 import { Label } from "@/components/ui/Label";
+import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
@@ -55,7 +56,6 @@ import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 const GET_VOTES_ABI = parseAbi([
   "function getVotes(address account) view returns (uint256)",
 ]);
-const ARBITRUM_ONE = 42161;
 /** Arbitrum One assertions confirm about a week after they're posted. */
 const CONFIRMATION_DAYS = 7;
 
@@ -792,7 +792,7 @@ function PairingSides({
   const revoked = !arbitrumNames && !!indexed?.l2Claim?.revoked;
   const visible = arbitrumNames && status !== "same";
   const visibleBy =
-    l2ChainId() === ARBITRUM_ONE && indexed?.l2Claim?.timestamp
+    l2ChainId() === ARBITRUM_CHAIN_ID && indexed?.l2Claim?.timestamp
       ? new Date(
           (indexed.l2Claim.timestamp + CONFIRMATION_DAYS * 86_400) * 1000
         ).toLocaleDateString()
