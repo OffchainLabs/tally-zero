@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { usePublicClient } from "wagmi";
 
 import { l1VotingChainId } from "@/config/chains";
+import { useRpcSettings } from "@/hooks/use-rpc-settings";
 import { loadDeployment, type PinnedDeployment } from "@/lib/l1-voting/trust";
 
 /** The L1 voting deployment every transaction is checked against (see lib/l1-voting/trust.ts). */
@@ -31,25 +32,47 @@ export interface ProposalVerification {
 
 /**
  * The proposal's content as Ethereum records it, through the user's own L1 RPC, checked against
- * the proposal id. Independent of the indexer, which only shows it.
+ * the proposal id. Independent of the indexer, which only shows it: the indexer's creation block
+ * is only where the search starts. `createdBlockHint` is undefined while the indexer entry loads
+ * (the query waits) and null when there is none. Log ranges follow the L1 block range setting.
  */
 export function useVerifiedProposal(
   proposalId: string,
-  deployment: PinnedDeployment | null | undefined
+  deployment: PinnedDeployment | null | undefined,
+  createdBlockHint: number | null | undefined
 ) {
   const chainId = l1VotingChainId();
   const l1 = usePublicClient({ chainId });
+  const { l1ChunkSize, isHydrated } = useRpcSettings();
+  const hint =
+    createdBlockHint != null &&
+    Number.isSafeInteger(createdBlockHint) &&
+    createdBlockHint > 0
+      ? createdBlockHint
+      : null;
   return useQuery({
-    queryKey: ["l1-voting", "verified-proposal", chainId, proposalId],
+    queryKey: [
+      "l1-voting",
+      "verified-proposal",
+      chainId,
+      proposalId,
+      l1ChunkSize,
+      hint,
+    ],
     queryFn: async (): Promise<ProposalVerification> => {
       const proposal = await verifyProposal(
         l1!,
         deployment!,
-        BigInt(proposalId)
+        BigInt(proposalId),
+        {
+          chunk: BigInt(Math.max(1, Math.floor(l1ChunkSize))),
+          createdBlockHint: hint === null ? null : BigInt(hint),
+        }
       );
       return { proposal, actions: decodeActions(proposal) };
     },
-    enabled: !!l1 && !!deployment,
+    enabled:
+      !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,
     retry: 2,
   });

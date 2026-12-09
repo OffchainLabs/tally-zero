@@ -100,7 +100,13 @@ function L1ProposalPageBody({
   const { entry, voteSummary, onChain, currentBlock, isLoading, error } =
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
-  const verification = useVerifiedProposal(proposalId, deployment);
+  // The indexer's creation block only says where to look first; the content is still checked
+  // against the proposal id. Wait for the entry so the search doesn't start without it.
+  const verification = useVerifiedProposal(
+    proposalId,
+    deployment,
+    isLoading ? undefined : (entry?.createdAtBlock ?? null)
+  );
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
   // vote panel never uses the indexer, so a delegate can vote while it is down.
@@ -197,6 +203,10 @@ function L1ProposalPageBody({
             >
               Could not confirm this proposal on Ethereum:{" "}
               {verification.error.message}
+              <span className="block text-muted-foreground">
+                If your Ethereum RPC limits log ranges, lower the L1 block range
+                in RPC settings.
+              </span>
             </p>
           ) : null}
         </div>
