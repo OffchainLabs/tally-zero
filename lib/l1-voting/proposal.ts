@@ -1,0 +1,211 @@
+// What an L1 proposal actually does, from the chain alone. The governor's ProposalCreated event
+// carries the targets, values, calldatas and description; the proposal id is OpenZeppelin's
+// hashProposal over them (L1ArbitrumGovernor.propose calls super.propose; thresholdBlock is not
+// hashed), so recomputing it proves the content is the proposal's and not an indexer's story.
+// Ported from the indexer repo's l1-voting-tooling (src/proposal.ts, src/contracts/logs.ts) so
+// this app builds without it.
+
+import {
+  type Address,
+  decodeFunctionData,
+  encodeAbiParameters,
+  type Hex,
+  keccak256,
+  parseAbi,
+  type PublicClient,
+  toBytes,
+} from "viem";
+
+import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
+import type { PinnedDeployment } from "@/lib/l1-voting/deployment";
+
+export interface VerifiedProposal {
+  proposalId: bigint;
+  proposer: Address;
+  targets: readonly Address[];
+  values: readonly bigint[];
+  calldatas: readonly Hex[];
+  description: string;
+  startBlock: bigint;
+  endBlock: bigint;
+  /** The L1 block and tx of the ProposalCreated event. */
+  createdBlock: bigint;
+  createdTx: Hex;
+}
+
+/** Log queries span at most this many blocks: hosted RPCs cap eth_getLogs ranges. */
+export const LOG_CHUNK = BigInt(50_000);
+
+/**
+ * The newest match, scanning back from `head` to `floor` in LOG_CHUNK windows. `query` returns the
+ * matches in one window, oldest first; the scan stops at the first window with any.
+ */
+export async function scanBack<T>(
+  range: { head: bigint; floor: bigint },
+  query: (fromBlock: bigint, toBlock: bigint) => Promise<readonly T[]>
+): Promise<T | undefined> {
+  const zero = BigInt(0);
+  const one = BigInt(1);
+  const floor = range.floor < zero ? zero : range.floor;
+  for (let to = range.head; to >= floor; ) {
+    const from =
+      to - (LOG_CHUNK - one) > floor ? to - (LOG_CHUNK - one) : floor;
+    const found = (await query(from, to)).at(-1);
+    if (found !== undefined) return found;
+    if (from === floor) return undefined;
+    to = from - one;
+  }
+  return undefined;
+}
+
+/** OpenZeppelin Governor.hashProposal. */
+export function hashProposal(
+  targets: readonly Address[],
+  values: readonly bigint[],
+  calldatas: readonly Hex[],
+  description: string
+): bigint {
+  return BigInt(
+    keccak256(
+      encodeAbiParameters(
+        [
+          { type: "address[]" },
+          { type: "uint256[]" },
+          { type: "bytes[]" },
+          { type: "bytes32" },
+        ],
+        [targets, values, calldatas, keccak256(toBytes(description))]
+      )
+    )
+  );
+}
+
+/**
+ * The proposal's content from its ProposalCreated event, scanning back from the head in chunks
+ * to the governor's deploy block. Throws if no event matches, or if the event's content does not
+ * hash to the proposal id (an RPC returning forged logs). Only the targets, values, calldatas and
+ * description are proven that way; the proposer, startBlock and endBlock are the log's, unchecked.
+ */
+export async function verifyProposal(
+  l1: PublicClient,
+  deployment: Pick<PinnedDeployment, "governor" | "governorDeployBlock">,
+  proposalId: bigint
+): Promise<VerifiedProposal> {
+  const head = await l1.getBlockNumber();
+  const log = await scanBack(
+    { head, floor: deployment.governorDeployBlock },
+    async (fromBlock, toBlock) =>
+      (
+        await l1.getContractEvents({
+          address: deployment.governor,
+          abi: L1ArbitrumGovernorAbi,
+          eventName: "ProposalCreated",
+          fromBlock,
+          toBlock,
+          strict: true,
+        })
+      ).filter((l) => l.args.proposalId === proposalId)
+  );
+  if (!log)
+    throw new Error(
+      `no ProposalCreated event for proposal ${proposalId} on ${deployment.governor}`
+    );
+  const {
+    proposer,
+    targets,
+    values,
+    calldatas,
+    description,
+    startBlock,
+    endBlock,
+  } = log.args;
+  const recomputed = hashProposal(targets, values, calldatas, description);
+  if (recomputed !== proposalId)
+    throw new Error(
+      `ProposalCreated for ${proposalId} hashes to ${recomputed}: the RPC's log is not genuine`
+    );
+  return {
+    proposalId,
+    proposer,
+    targets,
+    values,
+    calldatas,
+    description,
+    startBlock,
+    endBlock,
+    createdBlock: log.blockNumber,
+    createdTx: log.transactionHash,
+  };
+}
+
+// Calls an Arbitrum governance proposal is made of: a retryable to L2, run by an UpgradeExecutor,
+// usually upgrading a proxy or running an action contract.
+const ACTION_ABI = parseAbi([
+  "function createRetryableTicket(address to, uint256 l2CallValue, uint256 maxSubmissionCost, address excessFeeRefundAddress, address callValueRefundAddress, uint256 gasLimit, uint256 maxFeePerGas, bytes data) payable returns (uint256)",
+  "function unsafeCreateRetryableTicket(address to, uint256 l2CallValue, uint256 maxSubmissionCost, address excessFeeRefundAddress, address callValueRefundAddress, uint256 gasLimit, uint256 maxFeePerGas, bytes data) payable returns (uint256)",
+  "function execute(address upgrade, bytes upgradeCallData) payable",
+  "function executeCall(address target, bytes targetCallData) payable",
+  "function upgrade(address proxy, address implementation)",
+  "function upgradeAndCall(address proxy, address implementation, bytes data) payable",
+  "function perform()",
+]);
+
+export interface DecodedCall {
+  target: Address;
+  value: bigint;
+  data: Hex;
+  /** Set when the calldata matched a known function. */
+  functionName?: string;
+  args?: readonly unknown[];
+  /** The call this one carries (a retryable's L2 call, an executor's target call). */
+  inner?: DecodedCall;
+}
+
+/** Best-effort, recursive decode of a proposal's actions; unknown calldata stays raw. */
+export function decodeActions(
+  p: Pick<VerifiedProposal, "targets" | "values" | "calldatas">
+): DecodedCall[] {
+  return p.targets.map((target, i) =>
+    decodeCall(target, p.values[i] ?? BigInt(0), p.calldatas[i]!)
+  );
+}
+
+function decodeCall(
+  target: Address,
+  value: bigint,
+  data: Hex,
+  depth = 0
+): DecodedCall {
+  const call: DecodedCall = { target, value, data };
+  if (depth > 4) return call;
+  let decoded: ReturnType<typeof decodeFunctionData<typeof ACTION_ABI>>;
+  try {
+    decoded = decodeFunctionData({ abi: ACTION_ABI, data });
+  } catch {
+    return call;
+  }
+  call.functionName = decoded.functionName;
+  call.args = decoded.args;
+  const a = decoded.args as readonly unknown[];
+  switch (decoded.functionName) {
+    case "createRetryableTicket":
+    case "unsafeCreateRetryableTicket":
+      call.inner = decodeCall(
+        a[0] as Address,
+        a[1] as bigint,
+        a[7] as Hex,
+        depth + 1
+      );
+      break;
+    case "execute":
+    case "executeCall":
+      call.inner = decodeCall(
+        a[0] as Address,
+        BigInt(0),
+        a[1] as Hex,
+        depth + 1
+      );
+      break;
+  }
+  return call;
+}

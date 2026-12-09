@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PinnedDeployment } from "@offchainlabs/l1-voting-proving";
+import type { PinnedDeployment } from "@/lib/l1-voting/deployment";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
