@@ -1,15 +1,17 @@
 /* eslint-disable no-process-env */
 /**
  * Worst case, end to end: Arbitrum One governance is bricked by a bad upgrade, the rollup stops
- * confirming, then Arbitrum goes down completely (no blocks, no RPC) while delegates vote on L1,
- * the indexer loses Ethereum for a while, and the retryable carrying the fix is never
- * auto-redeemed — and the DAO still recovers through L1 voting, with this frontend and the indexer
+ * confirming, then Arbitrum goes down completely (no blocks, no RPC) while the first vote locks
+ * the snapshot on L1, the indexer loses Ethereum for a while, and the retryable carrying the fix is
+ * never auto-redeemed. The DAO still recovers through L1 voting, with this frontend and the indexer
  * in use the whole time.
  *
- * Users do what users do through the UI (a Safe registering its L1 voter, delegates voting); the
- * scripted steps (core proposals, rollup admin, mining, timelocks) run in the indexer repo
- * (e2e/l1-voting/scenario.ts). Every step is checked on chain by the scenario, through the indexer
- * API, and here in the browser.
+ * Users do what users do through the UI (a Safe registering its L1 voter, then voting). The first
+ * vote is always cast by script, so it runs with the other scripted steps (core proposals, rollup
+ * admin, mining, timelocks) in the indexer repo (e2e/l1-voting/scenario.ts). The vote panel proves
+ * against an Arbitrum RPC, so the Safe votes once Arbitrum is back, against the same stalled
+ * assertion. Every step is checked on chain by the scenario, through the indexer API, and here in
+ * the browser.
  *
  * Run it with e2e/l1-voting/run-worst-case.sh, which boots the whole stack.
  */
@@ -108,20 +110,17 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
     .textContent())!.trim();
   await expect(owner.getByTestId("safe-approvals")).toContainText("0 of 2");
   await scenario("safe-approve", safe, safeTxHash);
-  // Approvals are re-read only on Refresh, and the Arbitrum node can serve the approval a beat
-  // after the scenario's receipt: refresh until it shows.
-  await expect(async () => {
-    await owner.getByRole("button", { name: "Refresh approvals" }).click();
-    await expect(owner.getByTestId("safe-approvals")).toContainText("1 of 2", {
-      timeout: 3_000,
-    });
-  }).toPass({ timeout: 60_000 });
+  // The page re-reads approvals every few seconds.
+  await expect(owner.getByTestId("safe-approvals")).toContainText("1 of 2", {
+    timeout: 60_000,
+  });
   await owner.getByTestId("safe-execute").click();
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText(
-    safeVoter.address,
-    { ignoreCase: true, timeout: 120_000 }
+  await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(safeVoter.address, "i"),
+    { timeout: 120_000 }
   );
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("not yet");
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Not yet");
 
   // The Safe's new voter accepts the Safe on Ethereum.
   const voter = await recordedPage(
@@ -129,17 +128,26 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
     safeVoter,
     "/delegates/l1-registration"
   );
-  await voter.getByTestId("l1-reg-delegate").fill(safe);
+  await voter
+    .locator(`[data-testid="l1-reg-use-suggested"][data-arbitrum="${safe}" i]`)
+    .click({ timeout: 120_000 });
   await voter.getByTestId("l1-reg-l1-submit").click();
-  await expect(voter.getByTestId("l1-reg-l1-done")).toBeVisible({
-    timeout: 120_000,
-  });
+  await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "paired",
+    { timeout: 120_000 }
+  );
 
   // Once Arbitrum confirms the block, Ethereum can see the claim.
   await scenario("settle");
+  // The reloaded page restores the pair from the session: now paired, so read-only.
   await owner.reload();
-  await owner.getByTestId("l1-reg-delegate").fill(safe);
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("yes", {
+  await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "paired",
+    { timeout: 120_000 }
+  );
+  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Yes", {
     timeout: 120_000,
   });
   const reg = await api(`/api/l1-voting/registrations/${safe}`);
@@ -202,29 +210,13 @@ test("5. Arbitrum goes down completely: no blocks, no batches, no RPC", async ()
   expect(health?.ok, "indexer still serving").toBe(true);
 });
 
-test("6. the first voter votes in the UI with Arbitrum down, and locks the snapshot", async ({
+test("6. the first vote is cast by script with Arbitrum down, and locks the snapshot", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
   const id = await recoveryId();
-  const page = await recordedPage(
-    browser,
-    DEV_WALLETS.second,
-    proposalPath(id)
-  );
-  const panel = page.getByTestId("l1-vote-panel");
-  await expect(panel).toBeVisible({ timeout: 120_000 });
-  await expect(panel.getByTestId("l1-vote-plan")).toContainText("Checkpoint", {
-    timeout: 120_000,
-  });
-  await panel.getByTestId("l1-vote-support-for").click();
-  await panel.getByTestId("l1-vote-submit").click();
-  await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
-    timeout: 15 * 60_000,
-  });
-  await expect(
-    panel.locator('[data-testid="l1-vote-progress"] [data-kind="bundle"]')
-  ).toHaveAttribute("data-status", "done");
+  // dev2 (DEV_WALLETS.second) votes For through the indexer's proof cache: no Arbitrum RPC answers.
+  await scenario("vote", 2, 1);
 
   const state = await scenarioState();
   const p = await eventually("snapshot locked and vote indexed", async () => {
@@ -242,25 +234,37 @@ test("6. the first voter votes in the UI with Arbitrum down, and locks the snaps
     `/api/l1-voting/vote-plan/${id}?delegate=${safe}&l1Voter=${safeVoter.address}`
   );
   expect(plan.assertionHash).toBe(state.stalledAssertion);
-  await page.reload();
-  await page.getByRole("tab", { name: "Voters" }).click();
+  const page = await recordedPage(browser, null, proposalPath(id));
+  await page.getByRole("tab", { name: "Voters" }).click({ timeout: 120_000 });
   await expect(page.getByTestId("l1-proposal-voters")).toContainText(
     DEV_WALLETS.second.address.slice(0, 6),
     { timeout: 120_000, ignoreCase: true }
   );
 });
 
-test("7. the Safe votes through its L1 voter in the UI, Arbitrum still down", async ({
+test("7. Arbitrum comes back with its history intact, and the indexer catches up", async () => {
+  test.setTimeout(30 * 60_000);
+  await scenario("resume-l2");
+});
+
+test("8. the Safe votes through its L1 voter in the UI, the rollup still stalled", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
   const id = await recoveryId();
   const page = await recordedPage(browser, safeVoter, proposalPath(id));
   const panel = page.getByTestId("l1-vote-panel");
-  await expect(panel.getByTestId("l1-vote-delegate")).toBeVisible({
-    timeout: 120_000,
-  });
-  await panel.getByTestId("l1-vote-delegate").selectOption(safe);
+  // Step 1 linked this address to the Safe on Ethereum, so the panel votes for the Safe and offers
+  // no other delegate.
+  await expect(panel.getByTestId("l1-vote-as")).toHaveAttribute(
+    "data-linked",
+    "true",
+    { timeout: 120_000 }
+  );
+  await expect(panel.getByTestId("l1-vote-as")).toContainText(
+    safe.slice(0, 6),
+    { ignoreCase: true }
+  );
   await expect(panel.getByTestId("l1-vote-power")).toContainText("5,000,000", {
     timeout: 120_000,
   });
@@ -279,11 +283,6 @@ test("7. the Safe votes through its L1 voter in the UI, Arbitrum still down", as
         v.delegate === safe.toLowerCase()
     );
   });
-});
-
-test("8. Arbitrum comes back with its history intact, and the indexer catches up", async () => {
-  test.setTimeout(30 * 60_000);
-  await scenario("resume-l2");
 });
 
 test("9. the indexer loses Ethereum; a vote lands anyway and is indexed on recovery", async () => {
