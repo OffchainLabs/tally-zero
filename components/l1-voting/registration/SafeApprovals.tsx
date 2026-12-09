@@ -29,9 +29,9 @@ import {
   safeTxTypedData,
 } from "@/lib/l1-voting/safe";
 import {
-  ecdsaConfirmations,
   safeTxServiceClient,
   safeTxServiceUrl,
+  verifiedConfirmations,
 } from "@/lib/l1-voting/safe-tx-service";
 
 import { type RunTx, TxButton, type TxState } from "./tx";
@@ -106,18 +106,23 @@ export function SafeApprovals({
     refetchInterval: 5_000,
   });
 
-  // null: the service has never seen this transaction
-  const { data: serviceConfirmations, refetch: refetchConfirmations } =
-    useQuery({
-      queryKey: ["l1-voting", "safe-service", safeTx?.safeTxHash],
-      queryFn: () => service!.confirmations(safeTx!.safeTxHash),
-      enabled: !!service && !!safeTx,
-      refetchInterval: 15_000,
-    });
-  const offchain = serviceConfirmations
-    ? ecdsaConfirmations(serviceConfirmations)
-    : [];
-  const offchainSigners = offchain.map((s) => s.owner);
+  // The service's confirmations that check out against their owners. null: the service has never
+  // seen this transaction.
+  const {
+    data: serviceConfirmations,
+    status: serviceStatus,
+    error: serviceError,
+    refetch: refetchConfirmations,
+  } = useQuery({
+    queryKey: ["l1-voting", "safe-service", safeTx?.safeTxHash],
+    queryFn: async () => {
+      const listed = await service!.confirmations(safeTx!.safeTxHash);
+      return listed ? verifiedConfirmations(listed, safeTx!.safeTxHash) : null;
+    },
+    enabled: !!service && !!safeTx,
+    refetchInterval: 15_000,
+  });
+  const offchainSigners = (serviceConfirmations ?? []).map((s) => s.owner);
 
   const L2 = { chainName: "Arbitrum One", chainId: l2ChainId };
 
@@ -184,10 +189,27 @@ export function SafeApprovals({
         // Off-chain signatures only count for the transaction they signed.
         const signatures =
           service && fresh.safeTxHash === safeTx!.safeTxHash
-            ? ecdsaConfirmations(
-                (await service.confirmations(fresh.safeTxHash)) ?? []
+            ? await verifiedConfirmations(
+                (await service.confirmations(fresh.safeTxHash)) ?? [],
+                fresh.safeTxHash
               )
             : [];
+        // The Safe's nonce can move between the last poll and this click (another transaction
+        // executed), which voids the off-chain signatures collected for the old hash.
+        if (
+          approvalsIfExecutedBy(
+            fresh,
+            address,
+            signatures.map((s) => s.owner)
+          ) < fresh.threshold
+        ) {
+          void refetchSafeTx();
+          throw new Error(
+            fresh.safeTxHash !== safeTx!.safeTxHash
+              ? "The Safe's nonce changed since these approvals were collected. The owners need to approve the new transaction."
+              : "Not enough owners have approved yet."
+          );
+        }
         const hash = await writeContractAsync({
           address: fresh.safe,
           abi: SAFE_ABI,
@@ -215,10 +237,14 @@ export function SafeApprovals({
       <div className="space-y-2">
         <Button
           data-testid="l1-reg-safe-prepare"
-          disabled={!!busy || prepared}
-          onClick={() => setPrepared(true)}
+          disabled={!!busy || (prepared && !safeTxError)}
+          onClick={() => (prepared ? void refetchSafeTx() : setPrepared(true))}
         >
-          {prepared ? "Preparing…" : "Prepare Safe transaction"}
+          {safeTxError
+            ? "Try again"
+            : prepared
+              ? "Preparing…"
+              : "Prepare Safe transaction"}
         </Button>
         <p className="text-xs text-muted-foreground">
           Nothing is sent yet. The Safe&apos;s owners approve it next, then one
@@ -245,17 +271,22 @@ export function SafeApprovals({
   const reachable = approvalsIfExecutedBy(safeTx, address, offchainSigners);
   const canExecute = reachable >= safeTx.threshold;
   const proposed = !!serviceConfirmations;
+  // Until the service answers, it is unknown whether another owner already proposed; offering
+  // "Share" then could propose twice. If it fails, approving on chain still works.
+  const serviceReady = !!service && serviceStatus === "success";
   const prefix = SAFE_APP_PREFIX[l2ChainId];
 
   const primary = canExecute
     ? "execute"
     : mine !== "pending"
       ? "wait"
-      : service
-        ? proposed
-          ? "confirm"
-          : "propose"
-        : "approve";
+      : service && serviceStatus === "pending"
+        ? "loading"
+        : serviceReady
+          ? proposed
+            ? "confirm"
+            : "propose"
+          : "approve";
 
   return (
     <div className="space-y-4" data-testid="l1-reg-safe">
@@ -337,7 +368,7 @@ export function SafeApprovals({
             );
           })}
         </ul>
-        {service && (
+        {serviceReady && (
           <p
             className="text-xs text-muted-foreground"
             data-testid="safe-service-status"
@@ -346,6 +377,23 @@ export function SafeApprovals({
             {proposed
               ? "Shared with the other owners through the Safe service."
               : "Not shared with the other owners yet."}
+          </p>
+        )}
+        {service && serviceStatus === "pending" && (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="safe-service-loading"
+          >
+            Checking the Safe service…
+          </p>
+        )}
+        {service && serviceError && (
+          <p
+            className="text-xs text-destructive"
+            data-testid="safe-service-error"
+          >
+            Couldn&apos;t reach the Safe service ({serviceError.message}).
+            Approving on chain still works.
           </p>
         )}
       </div>
@@ -399,7 +447,7 @@ export function SafeApprovals({
         </p>
       )}
 
-      {service && mine === "pending" && (
+      {serviceReady && mine === "pending" && (
         <details className="text-xs text-muted-foreground">
           <summary className="cursor-pointer">More options</summary>
           <div className="flex flex-wrap gap-3 pt-2">
