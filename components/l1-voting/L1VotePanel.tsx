@@ -242,7 +242,12 @@ function VotePanel({
 
   // The delegate this address votes for: the one it claimed on Ethereum, else itself, unless the
   // voter names another.
-  const { data: claimedOnL1, status: claimStatus } = useQuery({
+  const {
+    data: claimedOnL1,
+    status: claimStatus,
+    error: claimError,
+    refetch: refetchClaim,
+  } = useQuery({
     queryKey: ["l1-voting", "l1-claim", chainId, address],
     queryFn: () =>
       l1!.readContract({
@@ -258,7 +263,8 @@ function VotePanel({
     : null;
   // An address that already names a delegate on Ethereum votes for that delegate, and changing it
   // happens on the registration page, not here. Until the L1 claim is read the delegate is
-  // unknown; if the read fails, it is the voter itself.
+  // unknown, and a failed read leaves it unknown: guessing the voter itself would offer to
+  // re-pair an address that names a Safe.
   const linkedDelegate =
     claimedOnL1 && claimedOnL1 !== zeroAddress ? getAddress(claimedOnL1) : null;
   // Both sides of that pairing, read now: on Arbitrum One the linked address has to name this one
@@ -272,7 +278,7 @@ function VotePanel({
     ethereum: address,
   });
   const forDelegate: Address | null =
-    claimStatus === "pending"
+    claimStatus !== "success"
       ? null
       : (linkedDelegate ?? typedDelegate ?? address ?? null);
 
@@ -293,7 +299,7 @@ function VotePanel({
       !!address &&
       !!deployment &&
       !stopReason &&
-      claimStatus !== "pending" &&
+      claimStatus === "success" &&
       !linkedDelegate,
     staleTime: 60_000,
     retry: false,
@@ -590,7 +596,8 @@ function VotePanel({
           ? "done"
           : stopReason
             ? "stopped"
-            : (vote?.status ?? (readError ? "error" : "loading"))
+            : (vote?.status ??
+              (readError || claimStatus === "error" ? "error" : "loading"))
       }
       className="rounded-lg border p-4 space-y-4"
     >
@@ -629,6 +636,16 @@ function VotePanel({
             Your {supportLabel} vote is recorded.
           </p>
           <TxLink hash={voteTx} chainId={chainId} />
+        </div>
+      ) : claimStatus === "error" ? (
+        <div data-testid="l1-vote-claim-error" className="space-y-2">
+          <p className="text-sm text-destructive">
+            Couldn&apos;t read this address&apos;s pairing on Ethereum:{" "}
+            {claimError.message}
+          </p>
+          <Button variant="outline" onClick={() => void refetchClaim()}>
+            Try again
+          </Button>
         </div>
       ) : !vote && readError ? (
         <div data-testid="l1-vote-error" className="space-y-2">
