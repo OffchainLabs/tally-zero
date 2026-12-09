@@ -72,10 +72,12 @@ function loadDraft(): Pair | null {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT);
     const parsed = raw ? (JSON.parse(raw) as Partial<Pair>) : null;
-    return parsed &&
-      typeof parsed.arbitrum === "string" &&
-      typeof parsed.ethereum === "string"
-      ? { arbitrum: parsed.arbitrum, ethereum: parsed.ethereum }
+    // Each side is empty (still to fill in) or an address; anything else is a stale or edited
+    // entry, and the page falls back to the wallet's own pair.
+    const side = (value: unknown) =>
+      typeof value === "string" && (value === "" || isAddress(value));
+    return parsed && side(parsed.arbitrum) && side(parsed.ethereum)
+      ? { arbitrum: parsed.arbitrum!, ethereum: parsed.ethereum! }
       : null;
   } catch {
     return null;
@@ -247,8 +249,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   useEffect(() => {
     if (!linkPair) return;
     saveDraft(linkPair);
-    router.replace(pathname, { scroll: false });
-  }, [linkPair, pathname, router]);
+    const rest = new URLSearchParams(params.toString());
+    rest.delete("arbitrum");
+    rest.delete("ethereum");
+    const query = rest.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, {
+      scroll: false,
+    });
+  }, [linkPair, params, pathname, router]);
 
   const settled =
     !ownEthereumSide.isPending &&
@@ -306,6 +314,19 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ethereum,
   });
 
+  // Once the pair on screen is paired, the change (whichever step finished it) is over: the page
+  // goes back to read-only, and the draft that carried the pair across wallets is done with. The
+  // pair stays on screen; the next wallet opens on its own claims.
+  const pairedNow = pairing?.status === "paired";
+  const [wasPaired, setWasPaired] = useState(pairedNow);
+  if (pairedNow !== wasPaired) {
+    setWasPaired(pairedNow);
+    if (pairedNow) setChanging(false);
+  }
+  useEffect(() => {
+    if (pairedNow) clearDraft();
+  }, [pairedNow]);
+
   // Display only: when the Arbitrum One side becomes visible on Ethereum, and whether it was
   // removed. Everything the page acts on comes from the chains.
   const { data: indexed, refetch: refetchIndexed } = useQuery({
@@ -316,7 +337,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
 
-  const { data: owners } = useQuery({
+  const { data: owners, isLoading: ownersLoading } = useQuery({
     queryKey: ["l1-voting", "safe-owners", arbitrum],
     queryFn: async () => {
       const value = await l2!.readContract({
@@ -723,6 +744,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                   onExecuted={onSettled}
                 />
               )
+            ) : ownersLoading ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="l1-reg-safe-owners-loading"
+              >
+                Checking the Safe&apos;s owners…
+              </p>
             ) : owners && owners.length > 0 ? (
               <SwitchWallet
                 testId="l1-reg-switch-arbitrum"
