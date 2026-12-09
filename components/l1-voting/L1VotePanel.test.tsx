@@ -432,6 +432,26 @@ describe("which delegate", () => {
     );
   });
 
+  it("doesn't guess the delegate when this address's Ethereum claim can't be read", async () => {
+    mocks.readContract.mockRejectedValueOnce(new Error("rate limited"));
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-claim-error")).textContent
+    ).toMatch(/rate limited/);
+    // Not the voter itself: that would offer to re-pair an address that names a Safe.
+    expect(mocks.readLaterVote).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+
+    mocks.readContract.mockResolvedValue(DELEGATE);
+    fireEvent.click(screen.getByText("Try again"));
+    await waitFor(() =>
+      expect(mocks.readLaterVote).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ delegate: DELEGATE, l1Voter: VOTER })
+      )
+    );
+  });
+
   it("votes for a delegate the voter types", async () => {
     renderPanel();
     fireEvent.click(await screen.findByTestId("l1-vote-choose-delegate"));
