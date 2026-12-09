@@ -7,6 +7,7 @@ import { Web3ModalProvider } from "@components/Web3ModalProvider";
 import { marketingConfig } from "@config/marketing";
 import { cn } from "@lib/utils";
 
+import { RevocablePageHistoryGuard } from "@/components/navigation/RevocablePageHistoryGuard";
 import { Toaster } from "@/components/ui/Sonner";
 import { jsonLdScript, siteOpenGraph, websiteJsonLd } from "@/lib/seo";
 import { ButtonNav } from "@components/navigation/ButtonNav";
@@ -84,6 +85,7 @@ export default function RootLayout({ children }: RootLayoutProps) {
           GeistSans.className
         )}
       >
+        <RevocablePageHistoryGuard />
         {/* schema.org WebSite record; see lib/seo.ts */}
         <script
           type="application/ld+json"

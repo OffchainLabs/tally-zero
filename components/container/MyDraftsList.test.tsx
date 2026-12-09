@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   useProposalEligibility: vi.fn(),
   publishDraft: vi.fn(),
   deleteDraft: vi.fn(),
+  revokeDraftShare: vi.fn(),
   isPublishing: false,
   signIn: vi.fn(),
   open: vi.fn(),
@@ -32,6 +33,8 @@ vi.mock("@/hooks/use-drafts", () => ({
     deleteDraft: mocks.deleteDraft,
     isPublishing: mocks.isPublishing,
     isDeleting: false,
+    revokeDraftShare: mocks.revokeDraftShare,
+    isRevokingShare: false,
   }),
 }));
 vi.mock("@/hooks/use-proposal-eligibility", () => ({
@@ -94,6 +97,7 @@ describe("MyDraftsList", () => {
     mocks.useProposalEligibility.mockReturnValue({ eligibility: "meets" });
     mocks.publishDraft.mockResolvedValue(summary({ status: "published" }));
     mocks.deleteDraft.mockResolvedValue(undefined);
+    mocks.revokeDraftShare.mockResolvedValue(undefined);
     mocks.signIn.mockResolvedValue(undefined);
   });
 
@@ -335,6 +339,7 @@ describe("MyDraftsList", () => {
       expect(view.queryByTestId("publish-draft")).toBeNull();
       expect(view.queryByTestId("delete-draft")).toBeNull();
       expect(view.getByTestId("copy-share-link")).toBeDefined();
+      expect(view.getByText("Revoke public link")).toBeDefined();
       expect(
         view.container.querySelector('a[href="/drafts/shared/abc123"]')
       ).not.toBeNull();
@@ -350,12 +355,50 @@ describe("MyDraftsList", () => {
     );
   });
 
+  it.each(["published", "submitted"] as const)(
+    "revokes a %s link only after confirmation",
+    async (status) => {
+      list([summary({ status, shareSlug: "abc123" })]);
+      const view = render(<MyDraftsList />);
+      fireEvent.click(view.getByText("Revoke public link"));
+      fireEvent.click(view.getByText("Cancel"));
+      expect(mocks.revokeDraftShare).not.toHaveBeenCalled();
+
+      fireEvent.click(view.getByText("Revoke public link"));
+      fireEvent.click(view.getByTestId("confirm-revoke"));
+      await waitFor(() =>
+        expect(mocks.revokeDraftShare).toHaveBeenCalledWith({
+          id: "d1",
+          slug: "abc123",
+        })
+      );
+      await waitFor(() =>
+        expect(mocks.toast.success).toHaveBeenCalledWith("Public link revoked.")
+      );
+
+      list([
+        summary({
+          status: status === "published" ? "draft" : status,
+          shareSlug: null,
+        }),
+      ]);
+      view.rerender(<MyDraftsList />);
+      expect(view.queryByTestId("copy-share-link")).toBeNull();
+      expect(view.queryByText("Revoke public link")).toBeNull();
+      expect(view.getByTestId("open-draft").textContent).toContain(
+        status === "published" ? "Continue editing" : "Open as copy"
+      );
+    }
+  );
+
   it("publishes only after confirmation", async () => {
     list([summary()]);
     const view = render(<MyDraftsList />);
     fireEvent.click(view.getByTestId("publish-draft"));
     expect(mocks.publishDraft).not.toHaveBeenCalled();
-    expect(view.container.textContent).toContain("This cannot be undone");
+    expect(view.container.textContent).toContain(
+      "Publishing creates a public link"
+    );
     fireEvent.click(view.getByTestId("confirm-publish"));
     await waitFor(() => expect(mocks.publishDraft).toHaveBeenCalledWith("d1"));
     await waitFor(() => expect(mocks.toast.success).toHaveBeenCalled());

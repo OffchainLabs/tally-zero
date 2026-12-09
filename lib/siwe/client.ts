@@ -127,6 +127,15 @@ export const siweApi = {
     return parse<{ url: string }>(res);
   },
 
+  async removeAvatar(picture: string): Promise<void> {
+    const res = await fetch("/api/profile/avatar", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ picture }),
+    });
+    await parse<null>(res);
+  },
+
   // 401 is the second intentional exception to "non-2xx throws": a server with
   // no session is the state sign-out was asking for, not a failure. Genuine
   // failures (the proxy's 503 unconfigured / 502 upstream, or a timeout) still
@@ -191,7 +200,11 @@ export const siweApi = {
     await send<null>(`/api/me/drafts/${seg(id)}`, "DELETE");
   },
 
-  // Irreversible: freezes the draft to its author and mints the share slug.
+  async revokeDraftShare(id: string, slug: string): Promise<void> {
+    await send<null>(`/api/me/drafts/${seg(id)}/share`, "DELETE", { slug });
+  },
+
+  // Publishing freezes edits and mints a public link.
   publishDraft(id: string): Promise<Draft> {
     return send<Draft>(`/api/me/drafts/${seg(id)}/publish`, "POST");
   },

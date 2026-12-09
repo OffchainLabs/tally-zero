@@ -58,6 +58,16 @@ yarn lint       # ESLint with auto-fix
 yarn test       # Lint + typecheck + Vitest
 ```
 
+## Avatar storage
+
+Run `pnpm avatars:reconcile` with the frontend's Blob token and live indexer URL
+to count unreferenced managed uploads. After checking the preview, use
+`pnpm avatars:reconcile --apply` to remove them. The job collects dated upload
+keys only after the indexer has stopped accepting new references to them. It
+keeps live images, recent uploads and legacy keys. Verify any uploads reported
+as `unverified` after the indexer recovers. Run reconciliation regularly so an
+abandoned upload is collected even if its owner never uploads again.
+
 ## License
 
 See upstream [TallyZero](https://github.com/withtally/tally-zero) repository.

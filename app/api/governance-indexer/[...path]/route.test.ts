@@ -70,6 +70,7 @@ describe("governance indexer proxy", () => {
 
   it("forwards a POST body + cookie and relays the session set-cookie (no-store)", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
+    const challenge = `__Host-siwe_challenge_${"a".repeat(32)}=binding`;
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       jsonResponse(
         { address: "0xabc" },
@@ -87,7 +88,7 @@ describe("governance indexer proxy", () => {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            cookie: "siwe_session=prev",
+            cookie: `unrelated=secret; siwe_session=prev; ${challenge}`,
           },
           body: JSON.stringify({ message: "m", signature: "0x1" }),
         }
@@ -101,7 +102,7 @@ describe("governance indexer proxy", () => {
     expect(init.body).toBeDefined();
     expect(init.headers).toMatchObject({
       "content-type": "application/json",
-      cookie: "siwe_session=prev",
+      cookie: `siwe_session=prev; ${challenge}`,
     });
     // Credentialed responses are never shared-cached, and the session cookie
     // is relayed back to the browser.
@@ -127,6 +128,27 @@ describe("governance indexer proxy", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
+  it.each([
+    "api/auth/session",
+    "api/me/drafts",
+    "api/drafts/shared/synthetic-slug",
+  ])("keeps anonymous reads of %s out of shared caches", async (path) => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+    const response = await GET(
+      new Request(`https://example.test/${path}`, {
+        headers: { "x-real-ip": "203.0.113.7" },
+      }),
+      context(path.split("/"))
+    );
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(
+      new Headers(fetchMock.mock.calls[0][1]?.headers).has("x-forwarded-for")
+    ).toBe(false);
+  });
+
   it("does not forward browser-supplied wallet identity headers", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
     const fetchMock = vi
@@ -136,7 +158,7 @@ describe("governance indexer proxy", () => {
     await GET(
       new Request("https://example.test/api/governance-indexer/api/me/drafts", {
         headers: {
-          cookie: "siwe_session=tok",
+          cookie: "unrelated=secret; siwe_session=tok",
           "x-wallet-address": "0xspoofed",
           "x-effective-address": "0xspoofed",
         },

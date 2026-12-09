@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { mkdtemp, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import sharp from "sharp";
 
 type AvatarManifestEntry = {
   file: string | null;
@@ -27,7 +30,7 @@ const manifestPath = path.join(
 );
 const avatarMapPath = path.join(rootDir, "data", "avatar-map.json");
 const DEFAULT_PREFIX = "governance-data/avatars";
-const CACHE_CONTROL_MAX_AGE = "31536000";
+const CACHE_CONTROL_MAX_AGE = "60";
 const DEFAULT_CONCURRENCY = 16;
 
 function parseArgs(argv: string[]): Options {
@@ -82,14 +85,34 @@ async function uploadAvatar({
   pathname: string;
   dryRun: boolean;
 }): Promise<string> {
+  // Imports publish JPEGs. Apply orientation and write fresh pixels without
+  // copying the source file's EXIF, XMP or other identifying metadata.
+  const jpeg = await sharp(filePath, { limitInputPixels: 16_777_216 })
+    .autoOrient()
+    .jpeg()
+    .toBuffer();
   if (dryRun) {
     return `https://example.invalid/${pathname}`;
   }
 
+  const stagingDir = await mkdtemp(path.join(tmpdir(), "governance-avatar-"));
+  const staged = path.join(stagingDir, "avatar.jpg");
+  try {
+    await writeFile(staged, jpeg, { mode: 0o600 });
+    return await uploadJpeg(staged, pathname);
+  } finally {
+    await unlink(staged).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    await rmdir(stagingDir);
+  }
+}
+
+async function uploadJpeg(staged: string, pathname: string): Promise<string> {
   const args = [
     "blob",
     "put",
-    path.relative(rootDir, filePath),
+    staged,
     "--scope",
     "offchain-labs",
     "--pathname",
@@ -194,18 +217,21 @@ async function main() {
     });
     const uploadedCount = index + 1;
     if (uploadedCount % 250 === 0 || uploadedCount === uploads.length) {
-      console.log(`Uploaded ${uploadedCount}/${uploads.length} avatars`);
+      const action = options.dryRun ? "Validated" : "Uploaded";
+      console.log(`${action} ${uploadedCount}/${uploads.length} avatars`);
     }
   });
 
   const sortedAvatarMap = Object.fromEntries(
     Object.entries(avatarMap).sort(([a], [b]) => a.localeCompare(b))
   );
-  fs.writeFileSync(
-    avatarMapPath,
-    `${JSON.stringify(sortedAvatarMap, null, 2)}\n`,
-    "utf8"
-  );
+  if (!options.dryRun) {
+    fs.writeFileSync(
+      avatarMapPath,
+      `${JSON.stringify(sortedAvatarMap, null, 2)}\n`,
+      "utf8"
+    );
+  }
 
   console.log(
     JSON.stringify(

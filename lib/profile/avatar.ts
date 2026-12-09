@@ -1,9 +1,21 @@
 import { indexerFetch } from "@/lib/indexer/server";
-import { deleteAvatar, putAvatar } from "@/lib/storage";
+import { sessionSubject } from "@/lib/siwe/subject";
+import type { MeResponse } from "@/lib/siwe/types";
+import { deleteAvatar, deleteStaleAvatars, putAvatar } from "@/lib/storage";
+
+/** Far longer than the indexer request timeout, so no commit is in flight. */
+export const AVATAR_STAGING_GRACE_MS = 15 * 60_000;
 
 export type AvatarCommit =
   | { kind: "committed"; url: string }
   | { kind: "rejected"; status: number }
+  | { kind: "unreachable"; error: unknown };
+
+export type AvatarRemoval =
+  | { kind: "removed" }
+  | { kind: "changed" }
+  | { kind: "cleanup-failed" }
+  | { kind: "upstream"; response: Response }
   | { kind: "unreachable"; error: unknown };
 
 type CommitArgs = {
@@ -14,6 +26,23 @@ type CommitArgs = {
   /** The profile's current `picture`, read before we overwrite it. */
   previousPicture: string | null;
 };
+
+/**
+ * Compare-and-set the profile picture. The indexer applies it only while the
+ * profile still points at `expectedPicture`. Throws on a transport failure.
+ */
+function replaceAvatar(
+  cookie: string,
+  picture: string | null,
+  expectedPicture: string | null
+): Promise<Response> {
+  return indexerFetch("/api/me/avatar", {
+    method: "PATCH",
+    cookie,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ picture, expectedPicture }),
+  });
+}
 
 /**
  * Stage the image, point the profile at it, then collect whichever copy the
@@ -29,31 +58,95 @@ export async function commitAvatar({
 }: CommitArgs): Promise<AvatarCommit> {
   const { url } = await putAvatar(address, bytes, contentType);
 
-  let update: Response;
+  let outcome: AvatarCommit;
   try {
-    update = await indexerFetch("/api/me/profile", {
-      method: "PATCH",
-      cookie,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ picture: url }),
-    });
+    const update = await replaceAvatar(cookie, url, previousPicture);
+    outcome = update.ok
+      ? { kind: "committed", url }
+      : { kind: "rejected", status: update.status };
   } catch (error) {
-    await collect(address, { garbage: url, live: previousPicture });
+    outcome = { kind: "unreachable", error };
+  }
+
+  const uncertain = outcome.kind === "unreachable" ||
+    (outcome.kind === "rejected" && outcome.status >= 500);
+  if (outcome.kind === "committed" ||
+    (uncertain && await avatarIsCurrent(cookie, address, url))) {
+    await collect(address, { garbage: previousPicture, live: url });
+    await sweep(address, url);
+    return { kind: "committed", url };
+  }
+  // A definitive rejection leaves the staged object unused. The reconciliation
+  // command can collect uncertain objects after the grace period.
+  if (!uncertain) await collect(address, { garbage: url, live: previousPicture });
+  return outcome;
+}
+
+async function avatarIsCurrent(cookie: string, address: string, url: string) {
+  try {
+    const response = await indexerFetch("/api/me", { cookie });
+    if (!response.ok) return false;
+    const me = (await response.json()) as MeResponse;
+    return sessionSubject(me)?.toLowerCase() === address.toLowerCase() &&
+      me.profile.picture === url;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Clear the profile picture, then delete the stored image. The profile is
+ * updated first, as in `commitAvatar`, so a rejected or failed update leaves
+ * the live avatar intact. A cleared profile with `picture` still stored is a
+ * retry after a failed delete, so the image is deleted then.
+ */
+export async function removeAvatar(
+  cookie: string,
+  picture: string
+): Promise<AvatarRemoval> {
+  let me: MeResponse;
+  try {
+    const response = await indexerFetch("/api/me", { cookie });
+    if (!response.ok) return { kind: "upstream", response };
+    me = (await response.json()) as MeResponse;
+  } catch (error) {
     return { kind: "unreachable", error };
   }
 
-  // On success the previous image is garbage; on rejection the one just staged
-  // is. Re-uploading the identical file yields the same content-addressed URL,
-  // and `collect` leaves that alone rather than deleting the live image.
-  const committed = update.ok;
-  await collect(address, {
-    garbage: committed ? previousPicture : url,
-    live: committed ? url : previousPicture,
-  });
+  if (me.profile.picture !== null) {
+    if (me.profile.picture !== picture) return { kind: "changed" };
+    let cleared: Response;
+    try {
+      cleared = await replaceAvatar(cookie, null, picture);
+    } catch (error) {
+      return { kind: "unreachable", error };
+    }
+    if (!cleared.ok) return { kind: "upstream", response: cleared };
+  }
 
-  return committed
-    ? { kind: "committed", url }
-    : { kind: "rejected", status: update.status };
+  try {
+    await deleteAvatar(me.address, picture);
+  } catch {
+    return { kind: "cleanup-failed" };
+  }
+  await sweep(me.address, null);
+  return { kind: "removed" };
+}
+
+/**
+ * A timed-out or 5xx commit keeps its staged upload, since the write may have
+ * landed. Once a later write is accepted, delete uploads older than any
+ * commit that could still be in flight, except the live one.
+ */
+async function sweep(address: string, live: string | null): Promise<void> {
+  try {
+    await deleteStaleAvatars(address, {
+      keep: live,
+      uploadedBefore: new Date(Date.now() - AVATAR_STAGING_GRACE_MS),
+    });
+  } catch {
+    console.error("Failed to delete stale avatar uploads.");
+  }
 }
 
 async function collect(
@@ -63,7 +156,7 @@ async function collect(
   if (!garbage || garbage === live) return;
   try {
     await deleteAvatar(address, garbage);
-  } catch (error) {
-    console.error("Failed to delete a superseded avatar.", error);
+  } catch {
+    console.error("Failed to delete a superseded avatar.");
   }
 }

@@ -66,10 +66,9 @@ export function clearCache(): number {
  * Clear all TallyZero settings (factory reset)
  */
 export function clearAllSettings(): void {
-  // Clear all TallyZero keys
-  ALL_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
-  // Clear cache entries
-  clearCache();
+  collectStorageKeys((key) => key.startsWith(`${STORAGE_PREFIX}-`)).forEach(
+    (key) => localStorage.removeItem(key)
+  );
 }
 
 /**
@@ -77,7 +76,15 @@ export function clearAllSettings(): void {
  */
 export function exportSettings(): Record<string, unknown> {
   const settings: Record<string, unknown> = {};
+  const privateKeys = new Set<string>([
+    STORAGE_KEYS.L1_RPC,
+    STORAGE_KEYS.L2_RPC,
+    STORAGE_KEYS.PROPOSAL_DRAFT,
+    STORAGE_KEYS.DRAFT_SUBMISSION,
+    STORAGE_KEYS.TENDERLY_ACCESS_TOKEN,
+  ]);
   ALL_STORAGE_KEYS.forEach((key) => {
+    if (privateKeys.has(key)) return;
     const value = localStorage.getItem(key);
     if (value !== null) {
       try {

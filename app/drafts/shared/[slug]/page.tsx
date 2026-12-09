@@ -14,6 +14,7 @@ export const metadata: Metadata = {
   // The slug is the capability: a share link should reach the people the
   // author sent it to, not a search index.
   robots: { index: false, follow: false },
+  referrer: "no-referrer",
 };
 
 export default async function SharedDraftPage({

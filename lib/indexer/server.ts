@@ -41,6 +41,15 @@ export async function indexerFetch(
   if (!base) throw new IndexerUnconfiguredError();
 
   const { cookie, timeoutMs = DEFAULT_TIMEOUT_MS, headers, ...rest } = init;
+  const sessionCookies = cookie
+    ?.split(";")
+    .map((entry) => entry.replace(/^[\t ]+|[\t ]+$/g, ""))
+    .filter((entry) =>
+      /^(?:(?:__Host-)?siwe_session|__Host-siwe_challenge_[a-f0-9]{32})=/.test(
+        entry
+      )
+    )
+    .join("; ");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -49,7 +58,7 @@ export async function indexerFetch(
       signal: controller.signal,
       headers: {
         accept: "application/json",
-        ...(cookie ? { cookie } : {}),
+        ...(sessionCookies ? { cookie: sessionCookies } : {}),
         ...headers,
       },
     });

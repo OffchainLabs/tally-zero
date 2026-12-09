@@ -49,38 +49,39 @@ export function toRegistrationForm(
 }
 
 /**
- * Build the PATCH payload. Cleared strings are sent as `null` so the indexer
- * falls back to its seed value rather than persisting an empty override.
+ * Send only changes made in this form, so another tab's updates survive.
+ * An explicitly cleared field hides its imported value too.
  */
 export function toProfilePatch(
-  form: DelegateRegistrationForm
+  form: DelegateRegistrationForm,
+  initial: DelegateRegistrationForm
 ): Partial<ProfileFields> {
-  const str = (value: string) => {
-    const trimmed = value.trim();
-    return trimmed === "" ? null : trimmed;
-  };
-
-  return {
-    name: str(form.name),
-    twitter: str(form.twitter),
-    discourseUsername: str(form.discourseUsername),
-    bio: str(form.bio),
-    statement: str(form.statement),
-    issues: form.focusAreas.length > 0 ? form.focusAreas : null,
-    isSeekingDelegation: form.isSeekingDelegation,
-  };
+  const patch: Partial<ProfileFields> = {};
+  for (const field of ["name", "twitter", "discourseUsername", "bio", "statement"] as const) {
+    const value = form[field].trim();
+    if (value !== initial[field].trim()) patch[field] = value || null;
+  }
+  if (patch.discourseUsername !== undefined) patch.discourseProfileLink = null;
+  if (form.focusAreas.length !== initial.focusAreas.length ||
+      form.focusAreas.some((area, i) => area !== initial.focusAreas[i])) {
+    patch.issues = form.focusAreas.length > 0 ? form.focusAreas : null;
+  }
+  if (form.isSeekingDelegation !== initial.isSeekingDelegation) {
+    patch.isSeekingDelegation = form.isSeekingDelegation;
+  }
+  return patch;
 }
 
 /**
- * Client-side validation. Only the display name is required: an avatar cannot
- * be, because uploading one requires delegated voting power the registrant may
- * not have yet.
+ * Require a display name on initial registration. Existing delegates can
+ * remove theirs.
  */
 export function validateRegistrationForm(
-  form: DelegateRegistrationForm
+  form: DelegateRegistrationForm,
+  canRemoveName = false
 ): RegistrationErrors {
   const errors: RegistrationErrors = {};
-  if (form.name.trim() === "") {
+  if (!canRemoveName && form.name.trim() === "") {
     errors.name = "Display name is required.";
   }
   return errors;

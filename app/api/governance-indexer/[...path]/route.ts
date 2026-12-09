@@ -34,7 +34,14 @@ async function proxy(
   const hasBody = method !== "GET" && method !== "HEAD";
   const cookie = request.headers.get("cookie");
   const contentType = request.headers.get("content-type");
-  const ip = callerIp(request);
+  const authRoute = path[0] === "api" && path[1] === "auth";
+  const accountRoute = path[0] === "api" && path[1] === "me";
+  const sharedDraftRoute =
+    path[0] === "api" && path[1] === "drafts" && path[2] === "shared";
+  const ip =
+    authRoute && (path[2] === "nonce" || path[2] === "verify")
+      ? callerIp(request)
+      : null;
 
   try {
     const upstream = await indexerFetch(`/${encodedPath}${inboundUrl.search}`, {
@@ -64,7 +71,12 @@ async function proxy(
     );
     headers.set(
       "cache-control",
-      method === "GET" && !cookie && !upstreamNoStore
+      method === "GET" &&
+        !cookie &&
+        !authRoute &&
+        !accountRoute &&
+        !sharedDraftRoute &&
+        !upstreamNoStore
         ? "public, s-maxage=30, stale-while-revalidate=300"
         : "no-store"
     );
