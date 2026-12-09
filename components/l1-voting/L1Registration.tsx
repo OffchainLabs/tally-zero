@@ -251,7 +251,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     !ownArbitrumSide.isPending &&
     !registrations.isPending;
   const defaultPair = useMemo((): Pair | null => {
-    if (!settled) return null;
+    // A failed read is unknown, not "no claim": defaulting to {wallet, wallet} would show a paired
+    // delegate a fresh "same" pair.
+    if (!settled || ownEthereumSide.isError || ownArbitrumSide.isError)
+      return null;
     const onEthereum = nonZero(ownEthereumSide.data);
     const onArbitrum = nonZero(ownArbitrumSide.data);
     if (onEthereum) return { arbitrum: onEthereum, ethereum: address };
@@ -263,6 +266,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     return { arbitrum: address, ethereum: address };
   }, [
     settled,
+    ownEthereumSide.isError,
+    ownArbitrumSide.isError,
     ownEthereumSide.data,
     ownArbitrumSide.data,
     actingAs,
@@ -285,7 +290,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
 
   const arbitrum = asAddress(pair?.arbitrum);
   const ethereum = asAddress(pair?.ethereum);
-  const { data: pairing, refetch: refetchPairing } = useL1Pairing({
+  const {
+    data: pairing,
+    error: pairingError,
+    refetch: refetchPairing,
+  } = useL1Pairing({
     l1,
     l2,
     deployment,
@@ -408,7 +417,33 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     );
   };
 
-  if (!pair) return <L1RegistrationSkeleton />;
+  if (!pair) {
+    const claimsError = ownEthereumSide.error ?? ownArbitrumSide.error;
+    if (!claimsError) return <L1RegistrationSkeleton />;
+    return (
+      <Card variant="glass">
+        <CardContent className="space-y-3 pt-6">
+          <p
+            className="text-sm text-destructive"
+            data-testid="l1-reg-claims-error"
+          >
+            Couldn&apos;t read this wallet&apos;s pairing from the chains:{" "}
+            {claimsError.message}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              void ownEthereumSide.refetch();
+              void ownArbitrumSide.refetch();
+            }}
+          >
+            Try again
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   const status = pairing?.status;
   const editable = !(status === "paired" && !changing);
@@ -500,6 +535,21 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
 
           {pairing && arbitrum && ethereum && (
             <PairingSides pairing={pairing} indexed={indexed} />
+          )}
+          {!pairing && pairingError && (
+            <div className="space-y-2" data-testid="l1-reg-pairing-error">
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read this pairing from the chains:{" "}
+                {pairingError.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetchPairing()}
+              >
+                Try again
+              </Button>
+            </div>
           )}
           {!arbitrum && (
             <p className="text-sm text-muted-foreground">
