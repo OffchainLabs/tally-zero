@@ -68,6 +68,33 @@ describe("governance indexer proxy", () => {
     );
   });
 
+  it("relays the account export as a private JSON attachment", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
+    const file = jsonResponse({ version: 1 });
+    file.headers.set(
+      "content-disposition",
+      'attachment; filename="tally-zero-account-data.json"'
+    );
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(file);
+
+    const response = await POST(
+      new Request("https://example.test/api/governance-indexer/api/me/export", {
+        method: "POST",
+        headers: {
+          cookie: "__Host-siwe_session=token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ address: "0xabc" }),
+      }),
+      context(["api", "me", "export"])
+    );
+
+    expect(response.headers.get("content-disposition")).toMatch(/^attachment;/);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await response.json()).toEqual({ version: 1 });
+  });
+
   it("forwards a POST body + cookie and relays the session set-cookie (no-store)", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
     const challenge = `__Host-siwe_challenge_${"a".repeat(32)}=binding`;

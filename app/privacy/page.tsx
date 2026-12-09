@@ -1,6 +1,7 @@
 import { Metadata } from "next";
 
 import { AnalyticsPreferences } from "@/components/PostHogProvider";
+import { AccountDataExport } from "@/components/siwe/AccountDataExport";
 import { pageMetadata } from "@/lib/seo";
 import { cn } from "@/lib/utils";
 
@@ -51,6 +52,7 @@ export default function PrivacyPolicyPage() {
       </p>
 
       <AnalyticsPreferences />
+      <AccountDataExport />
 
       <h3 className="mb-5 text-xl font-medium">Table of Contents</h3>
       <ol className="mb-6 opacity-80">

@@ -19,6 +19,42 @@ function mockFetchOnce(
 describe("siweApi error parsing", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("returns the account export as a file and binds it to the selected wallet", async () => {
+    const network = mockFetchOnce(
+      { version: 1, address: "0xabc" },
+      { status: 200 }
+    );
+    const { signal } = new AbortController();
+
+    const file = await siweApi.exportAccountData("0xabc", signal);
+
+    expect(network).toHaveBeenCalledWith(
+      "/api/governance-indexer/api/me/export",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address: "0xabc" }),
+        signal,
+        cache: "no-store",
+      }
+    );
+    expect(JSON.parse(await file.text())).toEqual({
+      version: 1,
+      address: "0xabc",
+    });
+  });
+
+  it("rejects an HTML fallback instead of downloading it as account data", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("<html></html>", {
+        headers: { "content-type": "text/html" },
+      })
+    );
+    await expect(
+      siweApi.exportAccountData("0xabc", new AbortController().signal)
+    ).rejects.toMatchObject({ code: "invalid_export" });
+  });
+
   it("surfaces the indexer's nested { error: { code, message } }", async () => {
     mockFetchOnce(
       {

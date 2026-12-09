@@ -111,6 +111,27 @@ export const siweApi = {
     return parse<MeResponse>(res);
   },
 
+  async exportAccountData(address: string, signal: AbortSignal): Promise<Blob> {
+    const response = await fetch(`${BASE}/api/me/export`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ address }),
+      signal,
+      cache: "no-store",
+    });
+    if (!response.ok) return parse<never>(response);
+    if (
+      response.headers.get("content-type")?.split(";")[0] !== "application/json"
+    ) {
+      throw new SiweApiError(
+        502,
+        "invalid_export",
+        "The account export was not available."
+      );
+    }
+    return response.blob();
+  },
+
   patchProfile(patch: Partial<ProfileFields>): Promise<ProfilePatchResult> {
     return send<ProfilePatchResult>("/api/me/profile", "PATCH", patch);
   },

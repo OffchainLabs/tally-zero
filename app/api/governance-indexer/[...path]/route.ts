@@ -74,6 +74,11 @@ async function proxy(
     for (const value of upstream.headers.getSetCookie()) {
       headers.append("set-cookie", value);
     }
+    if (upstream.ok && method === "POST" && encodedPath === "api/me/export") {
+      const disposition = upstream.headers.get("content-disposition");
+      if (disposition) headers.set("content-disposition", disposition);
+      headers.set("x-content-type-options", "nosniff");
+    }
     // Only shared-cache anonymous GETs; anything with credentials is per-user.
     // An upstream `no-store` (a vote plan, read live from the chain) wins.
     const upstreamNoStore = /no-store/.test(
