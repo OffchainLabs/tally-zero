@@ -406,6 +406,55 @@ describe("pairing states", () => {
     );
   });
 
+  it("spells out and confirms a step 1 that replaces what the Arbitrum address names", async () => {
+    // ALICE is paired with VOTER. A link pairs her with OTHER instead.
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+    renderPage();
+    expect(await status()).toBe("half");
+    const notice = await screen.findByTestId("l1-reg-arbitrum-replaces");
+    expect(notice.textContent).toContain(VOTER);
+    expect(notice.textContent).toContain(OTHER);
+    const submit = screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    // From a link, the button names the full address.
+    expect(submit.textContent).toContain(OTHER);
+
+    fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
+  });
+
+  it("holds a Safe's step 1 behind the same confirm when it replaces the Safe's claim", async () => {
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: OTHER });
+    renderPage();
+    await screen.findByTestId("l1-reg-arbitrum-replaces");
+    expect(screen.queryByTestId("l1-reg-safe-prepare")).toBeNull();
+    fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
+    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+  });
+
+  it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    mocks.params = new URLSearchParams({
+      arbitrum: ALICE,
+      ethereum: zeroAddress,
+    });
+    renderPage();
+    expect(
+      (await screen.findByTestId("l1-reg-arbitrum-replaces")).textContent
+    ).toMatch(/removes it/);
+    expect(
+      (screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(
+      screen.getByTestId("l1-reg-arbitrum-replace-confirm").textContent
+    ).toBe("Remove it");
+  });
+
   it("says step 2 alone won't count, and still allows it", async () => {
     connect(VOTER);
     renderPage();

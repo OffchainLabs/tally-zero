@@ -237,6 +237,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   );
   const [changing, setChanging] = useState(false);
   const [confirmChange, setConfirmChange] = useState(false);
+  // Step 1 replacing the Arbitrum address's current claim waits for a confirm, per pair.
+  const [replaceConfirmedFor, setReplaceConfirmedFor] = useState<string | null>(
+    null
+  );
 
   // A link's pair moves into the session, and the link's query goes, so a later wallet switch
   // restores the pair as edited rather than as linked.
@@ -450,6 +454,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const showSteps =
     !!pairing && !!arbitrum && !!ethereum && status !== "same" && editable;
   const isOwner = !!owners && owners.some((o) => isAddressEqual(o, address));
+  // Step 1 overwrites (or, naming the zero address, removes) whatever the Arbitrum address names
+  // today. That pairing stops counting on new proposals and takes about a week to restore, so it
+  // is spelled out in full and confirmed first, like changing a paired pairing.
+  const arbitrumNamesNow = pairing?.arbitrumNames ?? null;
+  const replacesArbitrumSide =
+    !!arbitrumNamesNow &&
+    !!ethereum &&
+    !isAddressEqual(arbitrumNamesNow, ethereum);
+  const pairKey = `${arbitrum}-${ethereum}`;
+  const step1Ready = !replacesArbitrumSide || replaceConfirmedFor === pairKey;
   const suggestions =
     ethereum && isAddressEqual(ethereum, address) && status !== "paired"
       ? namedBy.filter((a) => !arbitrum || !isAddressEqual(a, arbitrum))
@@ -632,6 +646,37 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
+            {replacesArbitrumSide && (
+              <div className="space-y-2">
+                <Notice testId="l1-reg-arbitrum-replaces">
+                  On Arbitrum One, <AddressName address={arbitrum!} /> names{" "}
+                  <span className="break-all font-mono">
+                    {arbitrumNamesNow}
+                  </span>{" "}
+                  today.{" "}
+                  {ethereum === zeroAddress ? (
+                    "This step removes it."
+                  ) : (
+                    <>
+                      This step replaces it with{" "}
+                      <span className="break-all font-mono">{ethereum}</span>.
+                    </>
+                  )}{" "}
+                  Votes from {shortenAddress(arbitrumNamesNow!)} stop counting
+                  on new proposals, and switching back takes about a week.
+                </Notice>
+                {!step1Ready && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="l1-reg-arbitrum-replace-confirm"
+                    onClick={() => setReplaceConfirmedFor(pairKey)}
+                  >
+                    {ethereum === zeroAddress ? "Remove it" : "Replace it"}
+                  </Button>
+                )}
+              </div>
+            )}
             {pairing.arbitrumSigns ? (
               isAddressEqual(address, arbitrum!) ? (
                 <TxButton
@@ -640,10 +685,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                   idle={
                     ethereum === zeroAddress
                       ? "Remove your Ethereum address"
-                      : `Name ${shortenAddress(ethereum!)} as your Ethereum address`
+                      : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
                   }
                   note="Arbitrum One transaction"
-                  disabled={!!busy}
+                  disabled={!!busy || !step1Ready}
                   onClick={() => void nameEthereum()}
                 />
               ) : (
@@ -659,23 +704,25 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 />
               )
             ) : isOwner ? (
-              <SafeApprovals
-                key={`${arbitrum}-${ethereum}`}
-                safe={arbitrum!}
-                ethereum={ethereum!}
-                l2MappingAddress={deployment.l2DelegateMapping}
-                l2={l2!}
-                l2ChainId={l2Id}
-                address={address}
-                ensureL2={async () => {
-                  pinCurrent();
-                  await ensureL2.ensure();
-                }}
-                run={run}
-                states={states}
-                busy={busy}
-                onExecuted={onSettled}
-              />
+              !step1Ready ? null : (
+                <SafeApprovals
+                  key={`${arbitrum}-${ethereum}`}
+                  safe={arbitrum!}
+                  ethereum={ethereum!}
+                  l2MappingAddress={deployment.l2DelegateMapping}
+                  l2={l2!}
+                  l2ChainId={l2Id}
+                  address={address}
+                  ensureL2={async () => {
+                    pinCurrent();
+                    await ensureL2.ensure();
+                  }}
+                  run={run}
+                  states={states}
+                  busy={busy}
+                  onExecuted={onSettled}
+                />
+              )
             ) : owners && owners.length > 0 ? (
               <SwitchWallet
                 testId="l1-reg-switch-arbitrum"
