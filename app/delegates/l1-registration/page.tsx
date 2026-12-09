@@ -1,9 +1,17 @@
-import { L1Registration } from "@/components/l1-voting/L1Registration";
+import { Suspense } from "react";
 
-export const metadata = {
-  title: "L1 Voting Registration | Arbitrum Governance",
+import {
+  L1Registration,
+  L1RegistrationSkeleton,
+} from "@/components/l1-voting/L1Registration";
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Pair Your Ethereum Address | Arbitrum Governance",
   description:
-    "Register the Ethereum address that votes for your delegate on the L1 voting governor.",
+    "Pair the Arbitrum One address that holds your votes with the Ethereum address you vote from on L1 proposals.",
+  // Shows the connected wallet's setup; nothing to index.
+  robots: { index: false, follow: true },
 };
 
 export default function L1RegistrationPage() {
@@ -11,15 +19,23 @@ export default function L1RegistrationPage() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
         <h1 className="text-3xl font-bold tracking-tight">
-          L1 Voting Registration
+          Pair Your Ethereum Address
         </h1>
         <p className="text-muted-foreground">
-          Proposals on the L1 voting governor are voted on Ethereum with your
-          Arbitrum voting power. Name the Ethereum address that votes for you on
-          Arbitrum One, and accept your delegate from that address on Ethereum.
+          Some proposals are voted on Ethereum, using your Arbitrum One voting
+          power. If your votes sit on a different Arbitrum One address than the
+          one you vote from on Ethereum (a Safe, for example), pair the two
+          here.
+        </p>
+        <p className="rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+          Voting from the same address on both chains? You don&apos;t need to
+          pair anything. The vote panel handles it when you vote.
         </p>
       </div>
-      <L1Registration />
+      {/* Reads ?arbitrum= and ?ethereum= from links like the vote panel's. */}
+      <Suspense fallback={<L1RegistrationSkeleton />}>
+        <L1Registration />
+      </Suspense>
     </div>
   );
 }
