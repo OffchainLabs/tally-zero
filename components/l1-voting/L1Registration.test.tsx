@@ -73,6 +73,8 @@ const mocks = vi.hoisted(() => ({
   /** DelegateMapping.claimed reads so far; failClaimed(n) makes the nth one (from 0) reject. */
   claimedReads: 0,
   failClaimed: null as ((n: number) => boolean) | null,
+  /** While set, Safe.getOwners waits for it. */
+  ownersGate: null as Promise<void> | null,
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -151,8 +153,10 @@ vi.mock("wagmi", () => ({
             : chain.l2;
         return map.get(args![0]!.toLowerCase()) ?? zeroAddress;
       }
-      if (functionName === "getOwners")
+      if (functionName === "getOwners") {
+        if (mocks.ownersGate) await mocks.ownersGate;
         return chain.owners.get(address.toLowerCase()) ?? [];
+      }
       if (functionName === "l2TokenAddress") return TOKEN;
       if (functionName === "getVotes")
         return BigInt(5) * BigInt(10) ** BigInt(24);
@@ -202,6 +206,7 @@ beforeEach(() => {
   mocks.actingAs = null;
   mocks.claimedReads = 0;
   mocks.failClaimed = null;
+  mocks.ownersGate = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
   chain.l2.clear();
@@ -393,6 +398,30 @@ describe("pairing states", () => {
     expect(screen.getByTestId("l1-reg-delegate").tagName).toBe("INPUT");
   });
 
+  it("goes back to read-only and drops the draft once a change finished by step 1 is paired", async () => {
+    // ALICE is paired with VOTER; OTHER already names ALICE on Ethereum.
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    chain.l1.set(OTHER.toLowerCase(), ALICE);
+    renderPage();
+    expect(await status()).toBe("paired");
+    fireEvent.click(screen.getByTestId("l1-reg-change"));
+    fireEvent.click(screen.getByTestId("l1-reg-change-confirm"));
+    type("l1-reg-l1-voter", OTHER);
+    expect(await status()).toBe("broken");
+    expect(
+      sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)
+    ).not.toBeNull();
+    fireEvent.click(
+      await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
+    );
+    fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    await waitFor(async () => expect(await status()).toBe("paired"));
+    expect(screen.getByTestId("l1-reg-delegate").tagName).not.toBe("INPUT");
+    expect(screen.getByTestId("l1-reg-change")).toBeTruthy();
+    expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+  });
+
   it("warns that naming a new Arbitrum address replaces the current pairing", async () => {
     connect(VOTER);
     chain.l1.set(VOTER.toLowerCase(), OTHER);
@@ -481,6 +510,33 @@ describe("pairing states", () => {
     });
   });
 
+  it("ignores a session draft that isn't a pair of addresses", async () => {
+    sessionStorage.setItem(
+      STORAGE_KEYS.L1_PAIRING_DRAFT,
+      JSON.stringify({ arbitrum: "0x12", ethereum: VOTER })
+    );
+    renderPage();
+    expect(await status()).toBe("same");
+    expect(
+      (screen.getByTestId("l1-reg-delegate") as HTMLInputElement).value
+    ).toBe(ALICE);
+    expect(screen.queryByTestId("l1-reg-start-over")).toBeNull();
+  });
+
+  it("drops only its own query params from the link", async () => {
+    mocks.params = new URLSearchParams({
+      arbitrum: SAFE,
+      ethereum: VOTER,
+      ref: "vote-panel",
+    });
+    renderPage();
+    await status();
+    expect(mocks.replace).toHaveBeenCalledWith(
+      "/delegates/l1-registration?ref=vote-panel",
+      { scroll: false }
+    );
+  });
+
   it("restores the pair being set up after a wallet switch", async () => {
     sessionStorage.setItem(
       STORAGE_KEYS.L1_PAIRING_DRAFT,
@@ -517,6 +573,19 @@ describe("Safe approvals", () => {
     document
       .querySelector(`[data-testid="safe-owner"][data-owner="${owner}"]`)
       ?.getAttribute("data-status");
+
+  it("says it is checking a Safe's owners while they load, not that it can't drive it", async () => {
+    let release = () => {};
+    mocks.ownersGate = new Promise<void>((r) => (release = r));
+    mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: VOTER });
+    renderPage();
+    expect(
+      await screen.findByTestId("l1-reg-safe-owners-loading")
+    ).toBeTruthy();
+    expect(screen.queryByText(/can.t drive/)).toBeNull();
+    await act(async () => release());
+    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+  });
 
   it("tells a non-owner to connect an owner", async () => {
     connect(VOTER);
