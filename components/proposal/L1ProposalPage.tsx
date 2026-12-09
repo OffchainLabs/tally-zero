@@ -102,8 +102,8 @@ function L1ProposalPageBody({
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
   const verification = useVerifiedProposal(proposalId, deployment);
 
-  // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), so a
-  // delegate can vote with their own RPCs while the indexer is down.
+  // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
+  // vote panel never uses the indexer, so a delegate can vote while it is down.
   const view = l1ProposalView({
     proposalId,
     entry,
@@ -175,9 +175,9 @@ function L1ProposalPageBody({
               className="text-sm text-amber-700 dark:text-amber-400"
             >
               The indexer is unreachable, so this proposal is shown from
-              Ethereum alone; tallies, voters and stages are unavailable. You
-              can still vote with your own RPCs (Advanced, under the vote
-              panel).
+              Ethereum alone; tallies, voters and stages are unavailable. Voting
+              still works: the vote panel reads Ethereum and Arbitrum One
+              directly.
             </p>
           ) : null}
           {view.mismatch ? (
