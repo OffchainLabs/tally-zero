@@ -617,6 +617,27 @@ describe("when voting can't go ahead", () => {
     );
   });
 
+  it("stops polling once a ready vote has archive proofs to build, but keeps polling a blocker", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPanel();
+      await screen.findByTestId("l1-vote-submit");
+      const afterFirst = mocks.readLaterVote.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(mocks.readLaterVote.mock.calls.length).toBe(afterFirst);
+
+      cleanup();
+      mocks.readLaterVote.mockClear();
+      chain.blocker = { code: "NOT_LOCKED" };
+      renderPanel();
+      await screen.findByTestId("l1-vote-blocked");
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(mocks.readLaterVote.mock.calls.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads again as soon as the Arbitrum RPC changes", async () => {
     chain.blocker = {
       code: "L2_UNREADABLE",

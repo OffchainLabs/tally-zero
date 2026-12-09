@@ -336,7 +336,14 @@ function VotePanel({
     ],
     queryFn: () => read(forDelegate!, address!),
     enabled: ready && !running,
-    refetchInterval: running ? false : 15_000,
+    // A ready vote with proofs still to build read them from an archive node; polling would repeat
+    // those reads every time. The run reads everything again before it sends, so stop here.
+    refetchInterval: (query) =>
+      running ||
+      (query.state.data?.status === "ready" &&
+        query.state.data.proofCalls.length > 0)
+        ? false
+        : 15_000,
     retry: 1,
   });
 
