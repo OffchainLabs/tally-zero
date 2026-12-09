@@ -1,4 +1,4 @@
-import type { PinnedDeployment } from "@offchainlabs/l1-voting-proving";
+import type { PinnedDeployment } from "@/lib/l1-voting/deployment";
 import { getAddress } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,8 +18,8 @@ vi.mock("@/env", () => ({ env: {} }));
 vi.mock("@/lib/l1-voting/api", () => ({
   l1VotingApi: { deployment: mocks.deployment },
 }));
-vi.mock("@offchainlabs/l1-voting-proving", async (importActual) => ({
-  ...(await importActual<typeof import("@offchainlabs/l1-voting-proving")>()),
+vi.mock("@/lib/l1-voting/deployment", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/l1-voting/deployment")>()),
   knownDeployment: mocks.knownDeployment,
   pinDeployment: mocks.pinDeployment,
 }));

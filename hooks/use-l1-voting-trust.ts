@@ -5,7 +5,7 @@ import {
   type DecodedCall,
   type VerifiedProposal,
   verifyProposal,
-} from "@offchainlabs/l1-voting-proving";
+} from "@/lib/l1-voting/proposal";
 import { useQuery } from "@tanstack/react-query";
 import { usePublicClient } from "wagmi";
 
