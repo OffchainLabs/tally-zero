@@ -1,0 +1,95 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { getAddress } from "viem";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { PinnedDeployment } from "@/lib/l1-voting/trust";
+
+import { useVerifiedProposal } from "./use-l1-voting-trust";
+
+const mocks = vi.hoisted(() => ({
+  verifyProposal: vi.fn(),
+  settings: { l1ChunkSize: 1_000, isHydrated: true },
+  l1: {},
+}));
+vi.mock("wagmi", () => ({ usePublicClient: () => mocks.l1 }));
+vi.mock("@/hooks/use-rpc-settings", () => ({
+  useRpcSettings: () => mocks.settings,
+}));
+vi.mock("@/lib/l1-voting/proposal", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/l1-voting/proposal")>()),
+  verifyProposal: mocks.verifyProposal,
+}));
+
+const deployment = {
+  governor: getAddress(`0x${"1".padStart(40, "0")}`),
+  governorDeployBlock: BigInt(0),
+} as PinnedDeployment;
+
+function mount(hint: number | null | undefined) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return renderHook(
+    ({ h }: { h: number | null | undefined }) =>
+      useVerifiedProposal("42", deployment, h),
+    {
+      initialProps: { h: hint },
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.settings = { l1ChunkSize: 1_000, isHydrated: true };
+  mocks.verifyProposal.mockResolvedValue({
+    targets: [],
+    values: [],
+    calldatas: [],
+  });
+});
+afterEach(cleanup);
+
+it("passes the indexer's creation block and the L1 block range to the check", async () => {
+  mocks.settings.l1ChunkSize = 2_000;
+  const { result } = mount(70_000);
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(mocks.verifyProposal).toHaveBeenCalledWith(
+    mocks.l1,
+    deployment,
+    BigInt(42),
+    { chunk: BigInt(2_000), createdBlockHint: BigInt(70_000) }
+  );
+});
+
+it("waits for the indexer entry, then checks without a hint when it has none", async () => {
+  const { result, rerender } = mount(undefined);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(mocks.verifyProposal).not.toHaveBeenCalled();
+
+  rerender({ h: null });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+  expect(mocks.verifyProposal.mock.calls[0][3]).toEqual({
+    chunk: BigInt(1_000),
+    createdBlockHint: null,
+  });
+});
+
+it("waits for the stored RPC settings before reading", async () => {
+  mocks.settings.isHydrated = false;
+  mount(70_000);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(mocks.verifyProposal).not.toHaveBeenCalled();
+});
+
+it("drops a hint that isn't a block number", async () => {
+  const { result } = mount(-1);
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(mocks.verifyProposal.mock.calls[0][3].createdBlockHint).toBeNull();
+});

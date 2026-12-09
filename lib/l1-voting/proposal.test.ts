@@ -10,7 +10,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   decodeActions,
   hashProposal,
-  LOG_CHUNK,
   scanBack,
   verifyProposal,
 } from "./proposal";
@@ -61,21 +60,37 @@ const id = hashProposal(
   content.description
 );
 
-/** An L1 client that serves one ProposalCreated log, as an RPC would (honest or not). */
+const CREATED = n(70_000);
+const SCAN = { chunk: n(50_000) };
+
+/**
+ * An L1 client that serves one ProposalCreated log at CREATED, as an RPC would (honest or not),
+ * and records every eth_getLogs range it is asked for.
+ */
 function l1Serving(args: Record<string, unknown>) {
-  return {
+  const ranges: [bigint, bigint][] = [];
+  const client = {
     getBlockNumber: async () => n(120_000),
-    getContractEvents: async ({ fromBlock }: { fromBlock: bigint }) =>
-      fromBlock <= n(70_000) && n(70_000) <= fromBlock + n(49_999)
+    getContractEvents: async ({
+      fromBlock,
+      toBlock,
+    }: {
+      fromBlock: bigint;
+      toBlock: bigint;
+    }) => {
+      ranges.push([fromBlock, toBlock]);
+      return fromBlock <= CREATED && CREATED <= toBlock
         ? [
             {
               args,
-              blockNumber: n(70_000),
+              blockNumber: CREATED,
               transactionHash: `0x${"11".repeat(32)}`,
             },
           ]
-        : [],
+        : [];
+    },
   } as unknown as PublicClient;
+  return Object.assign(client, { ranges });
 }
 const event = (overrides: Record<string, unknown> = {}) => ({
   proposalId: id,
@@ -89,9 +104,9 @@ const event = (overrides: Record<string, unknown> = {}) => ({
 
 describe("verifyProposal", () => {
   it("returns the content when it hashes to the proposal id", async () => {
-    const p = await verifyProposal(l1Serving(event()), deployment, id);
+    const p = await verifyProposal(l1Serving(event()), deployment, id, SCAN);
     expect(p.description).toBe(content.description);
-    expect(p.createdBlock).toBe(n(70_000));
+    expect(p.createdBlock).toBe(CREATED);
   });
 
   it("refuses a log whose description was swapped", async () => {
@@ -99,21 +114,72 @@ describe("verifyProposal", () => {
       verifyProposal(
         l1Serving(event({ description: "# Harmless housekeeping" })),
         deployment,
-        id
+        id,
+        SCAN
       )
     ).rejects.toThrow(/not genuine/);
   });
 
   it("refuses a log whose actions were swapped", async () => {
     await expect(
-      verifyProposal(l1Serving(event({ values: [n(0)] })), deployment, id)
+      verifyProposal(l1Serving(event({ values: [n(0)] })), deployment, id, SCAN)
+    ).rejects.toThrow(/not genuine/);
+  });
+
+  it("refuses a swapped log found at the hinted block too", async () => {
+    await expect(
+      verifyProposal(
+        l1Serving(event({ description: "# Harmless housekeeping" })),
+        deployment,
+        id,
+        { ...SCAN, createdBlockHint: CREATED }
+      )
     ).rejects.toThrow(/not genuine/);
   });
 
   it("throws when no event exists", async () => {
     await expect(
-      verifyProposal(l1Serving(event()), deployment, id + n(1))
+      verifyProposal(l1Serving(event()), deployment, id + n(1), SCAN)
     ).rejects.toThrow(/no ProposalCreated/);
+  });
+
+  it("reads only the hinted block when the event is there", async () => {
+    const l1 = l1Serving(event());
+    const p = await verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+    expect(l1.ranges).toEqual([[CREATED, CREATED]]);
+  });
+
+  it("scans in the given range size when the hint misses", async () => {
+    const l1 = l1Serving(event());
+    const p = await verifyProposal(l1, deployment, id, {
+      chunk: n(10_000),
+      createdBlockHint: CREATED + n(5),
+    });
+    expect(p.createdBlock).toBe(CREATED);
+    expect(l1.ranges[0]).toEqual([CREATED + n(5), CREATED + n(5)]);
+    const scanned = l1.ranges.slice(1);
+    expect(scanned[0]).toEqual([n(110_001), n(120_000)]);
+    expect(scanned.every(([from, to]) => to - from + n(1) <= n(10_000))).toBe(
+      true
+    );
+    expect(scanned.at(-1)).toEqual([n(60_001), n(70_000)]);
+  });
+
+  it("ignores a hint past the head or before the governor existed", async () => {
+    for (const hint of [n(500_000), n(5)]) {
+      const l1 = l1Serving(event());
+      await verifyProposal(
+        l1,
+        { ...deployment, governorDeployBlock: n(10) },
+        id,
+        { chunk: n(50_000), createdBlockHint: hint }
+      );
+      expect(l1.ranges[0]).toEqual([n(70_001), n(120_000)]);
+    }
   });
 });
 
@@ -140,17 +206,19 @@ describe("decodeActions", () => {
 });
 
 describe("scanBack", () => {
+  const CHUNK = n(50_000);
+
   it("returns the newest match from the newest window that has one, and stops there", async () => {
     const query = vi.fn(async (from: bigint, to: bigint) =>
       from <= n(30_000) && n(30_000) <= to ? [n(29_000), n(30_000)] : []
     );
-    expect(await scanBack({ head: n(120_000), floor: n(0) }, query)).toBe(
-      n(30_000)
-    );
+    expect(
+      await scanBack({ head: n(120_000), floor: n(0) }, CHUNK, query)
+    ).toBe(n(30_000));
     expect(
       query.mock.calls
         .map(([from, to]) => to - from + n(1))
-        .every((size) => size <= LOG_CHUNK)
+        .every((size) => size <= CHUNK)
     ).toBe(true);
     expect(query).toHaveBeenCalledTimes(2); // [70_001, 120_000], then [20_001, 70_000]
   });
@@ -159,7 +227,8 @@ describe("scanBack", () => {
     const seen: bigint[] = [];
     const found = await scanBack(
       { head: n(99_999), floor: n(10) },
-      async (from, to) => {
+      CHUNK,
+      async (from: bigint, to: bigint) => {
         seen.push(from, to);
         return [];
       }
@@ -168,9 +237,35 @@ describe("scanBack", () => {
     expect(seen).toEqual([n(50_000), n(99_999), n(10), n(49_999)]);
   });
 
+  it("uses the window size it is given", async () => {
+    const seen: [bigint, bigint][] = [];
+    await scanBack(
+      { head: n(2_499), floor: n(0) },
+      n(1_000),
+      async (from: bigint, to: bigint) => {
+        seen.push([from, to]);
+        return [];
+      }
+    );
+    expect(seen).toEqual([
+      [n(1_500), n(2_499)],
+      [n(500), n(1_499)],
+      [n(0), n(499)],
+    ]);
+  });
+
+  it("treats a window below one block as one block", async () => {
+    const query = vi.fn(async () => []);
+    await scanBack({ head: n(1), floor: n(0) }, n(0), query);
+    expect(query.mock.calls).toEqual([
+      [n(1), n(1)],
+      [n(0), n(0)],
+    ]);
+  });
+
   it("treats a negative floor as genesis", async () => {
     const query = vi.fn(async () => []);
-    await scanBack({ head: n(10), floor: n(-5) }, query);
+    await scanBack({ head: n(10), floor: n(-5) }, CHUNK, query);
     expect(query).toHaveBeenCalledWith(n(0), n(10));
   });
 });

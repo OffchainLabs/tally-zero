@@ -33,23 +33,22 @@ export interface VerifiedProposal {
   createdTx: Hex;
 }
 
-/** Log queries span at most this many blocks: hosted RPCs cap eth_getLogs ranges. */
-export const LOG_CHUNK = BigInt(50_000);
-
 /**
- * The newest match, scanning back from `head` to `floor` in LOG_CHUNK windows. `query` returns the
- * matches in one window, oldest first; the scan stops at the first window with any.
+ * The newest match, scanning back from `head` to `floor` in windows of `chunk` blocks (the RPC's
+ * eth_getLogs range cap, from the L1 block range setting). `query` returns the matches in one
+ * window, oldest first; the scan stops at the first window with any.
  */
 export async function scanBack<T>(
   range: { head: bigint; floor: bigint },
+  chunk: bigint,
   query: (fromBlock: bigint, toBlock: bigint) => Promise<readonly T[]>
 ): Promise<T | undefined> {
   const zero = BigInt(0);
   const one = BigInt(1);
+  const span = chunk < one ? one : chunk;
   const floor = range.floor < zero ? zero : range.floor;
   for (let to = range.head; to >= floor; ) {
-    const from =
-      to - (LOG_CHUNK - one) > floor ? to - (LOG_CHUNK - one) : floor;
+    const from = to - (span - one) > floor ? to - (span - one) : floor;
     const found = (await query(from, to)).at(-1);
     if (found !== undefined) return found;
     if (from === floor) return undefined;
@@ -81,31 +80,43 @@ export function hashProposal(
 }
 
 /**
- * The proposal's content from its ProposalCreated event, scanning back from the head in chunks
- * to the governor's deploy block. Throws if no event matches, or if the event's content does not
- * hash to the proposal id (an RPC returning forged logs). Only the targets, values, calldatas and
- * description are proven that way; the proposer, startBlock and endBlock are the log's, unchecked.
+ * The proposal's content from its ProposalCreated event. Looks in `createdBlockHint` first (the
+ * indexer's record of the block), then scans back from the head to the governor's deploy block in
+ * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. Throws if no event
+ * matches, or if the event's content does not hash to the proposal id (an RPC returning forged
+ * logs). Only the targets, values, calldatas and description are proven that way; the proposer,
+ * startBlock and endBlock are the log's, unchecked.
  */
 export async function verifyProposal(
   l1: PublicClient,
   deployment: Pick<PinnedDeployment, "governor" | "governorDeployBlock">,
-  proposalId: bigint
+  proposalId: bigint,
+  scan: { chunk: bigint; createdBlockHint?: bigint | null }
 ): Promise<VerifiedProposal> {
   const head = await l1.getBlockNumber();
-  const log = await scanBack(
-    { head, floor: deployment.governorDeployBlock },
-    async (fromBlock, toBlock) =>
-      (
-        await l1.getContractEvents({
-          address: deployment.governor,
-          abi: L1ArbitrumGovernorAbi,
-          eventName: "ProposalCreated",
-          fromBlock,
-          toBlock,
-          strict: true,
-        })
-      ).filter((l) => l.args.proposalId === proposalId)
-  );
+  const created = async (fromBlock: bigint, toBlock: bigint) =>
+    (
+      await l1.getContractEvents({
+        address: deployment.governor,
+        abi: L1ArbitrumGovernorAbi,
+        eventName: "ProposalCreated",
+        fromBlock,
+        toBlock,
+        strict: true,
+      })
+    ).filter((l) => l.args.proposalId === proposalId);
+  const hint = scan.createdBlockHint;
+  const hinted =
+    hint != null && hint >= deployment.governorDeployBlock && hint <= head
+      ? (await created(hint, hint)).at(-1)
+      : undefined;
+  const log =
+    hinted ??
+    (await scanBack(
+      { head, floor: deployment.governorDeployBlock },
+      scan.chunk,
+      created
+    ));
   if (!log)
     throw new Error(
       `no ProposalCreated event for proposal ${proposalId} on ${deployment.governor}`

@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   useL1Proposal: vi.fn(),
   useProposalById: vi.fn(),
   useQuery: vi.fn(),
+  useVerifiedProposal: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -63,7 +64,10 @@ vi.mock("@/components/l1-voting/L1VotePanel", () => ({
 // The trust hooks read Ethereum through wagmi; here the chain agrees with the indexer.
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: () => mocks.deployment,
-  useVerifiedProposal: () => mocks.verification,
+  useVerifiedProposal: (...args: unknown[]) => {
+    mocks.useVerifiedProposal(...args);
+    return mocks.verification;
+  },
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -146,6 +150,29 @@ describe("ProposalPage for an L1 voting proposal", () => {
       governorAddress: L1_GOVERNOR,
       chainId: 1337,
     });
+  });
+
+  it("starts the Ethereum check at the indexer's creation block, once the entry has loaded", () => {
+    const entry = l1Proposal().entry!;
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: { ...entry, createdAtBlock: 77 } })
+    );
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useVerifiedProposal).toHaveBeenLastCalledWith(
+      "42",
+      { governor: L1_GOVERNOR },
+      77
+    );
+
+    mocks.useL1Proposal.mockReturnValue(l1Proposal({ entry: null }));
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeNull();
+
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: null, isLoading: true })
+    );
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
   });
 
   it("shows the governor, state, title and description", () => {
