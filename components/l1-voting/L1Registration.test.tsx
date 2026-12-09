@@ -9,7 +9,16 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { type Address, getAddress, type Hex, zeroAddress } from "viem";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { privateKeyToAccount } from "viem/accounts";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { mergedSignatures, type SafeTxState } from "@/lib/l1-voting/safe";
@@ -24,8 +33,12 @@ import { L1Registration } from "./L1Registration";
 
 const addr = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
 const SAFE = getAddress("0x5afe00000000000000000000000000000000beef");
-const ALICE = getAddress("0x00000000000000000000000000000000000a11ce");
-const BOB = getAddress("0x00000000000000000000000000000000000000b0");
+// The Safe's owners have real keys: the page counts a Safe service confirmation only if its
+// signature recovers to the owner listed for it.
+const aliceKey = privateKeyToAccount(`0x${"a1".repeat(32)}`);
+const bobKey = privateKeyToAccount(`0x${"b0".repeat(32)}`);
+const ALICE = aliceKey.address;
+const BOB = bobKey.address;
 const VOTER = addr(0xe1);
 const OTHER = addr(0xe2);
 const L1_MAPPING = addr(0xd0e11);
@@ -33,8 +46,8 @@ const L2_MAPPING = addr(0xd0e12);
 const MIRROR = addr(0x3);
 const TOKEN = addr(0x70);
 const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
-const ALICE_SIG = `0x${"aa".repeat(64)}1b` as Hex;
-const BOB_SIG = `0x${"bb".repeat(64)}1c` as Hex;
+let ALICE_SIG: Hex;
+let BOB_SIG: Hex;
 const SERVICE = "https://safe.test";
 
 const safeState: SafeTxState = {
@@ -73,6 +86,8 @@ const mocks = vi.hoisted(() => ({
   /** DelegateMapping.claimed reads so far; failClaimed(n) makes the nth one (from 0) reject. */
   claimedReads: 0,
   failClaimed: null as ((n: number) => boolean) | null,
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
   ownersGate: null as Promise<void> | null,
 }));
@@ -81,7 +96,9 @@ vi.mock("@/env", () => ({ env: mocks.env }));
 vi.mock("@/hooks/use-siwe", () => ({
   useSiwe: () => ({ actingAs: mocks.actingAs }),
 }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({
+  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mocks.replace }),
   usePathname: () => "/delegates/l1-registration",
@@ -198,6 +215,11 @@ async function status() {
 function type(testId: string, value: string) {
   fireEvent.change(screen.getByTestId(testId), { target: { value } });
 }
+
+beforeAll(async () => {
+  ALICE_SIG = await aliceKey.sign({ hash: SAFE_TX_HASH });
+  BOB_SIG = await bobKey.sign({ hash: SAFE_TX_HASH });
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -663,6 +685,110 @@ describe("Safe approvals", () => {
     // Shared and signed by this owner: nothing left for it to sign.
     expect(screen.queryByTestId("safe-service-propose")).toBeNull();
     expect(screen.queryByTestId("safe-service-confirm")).toBeNull();
+  });
+
+  it("doesn't count a Safe service confirmation that its owner didn't sign", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    // Listed as Bob's, signed by Alice.
+    mocks.fetch.mockImplementation(async () =>
+      json(200, {
+        confirmations: [
+          { owner: BOB, signature: ALICE_SIG, signatureType: "EOA" },
+        ],
+      })
+    );
+    await renderPrepared();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("safe-service-status").getAttribute("data-proposed")
+      ).toBe("true")
+    );
+    expect(ownerStatus(BOB)).toBe("pending");
+    expect(screen.getByTestId("safe-approvals").textContent).toBe(
+      "0 of 2 owners approved"
+    );
+    expect(
+      (screen.getByTestId("safe-execute") as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
+  it("refuses to execute when the Safe's nonce moved after the approvals", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () =>
+      json(200, {
+        confirmations: [
+          { owner: BOB, signature: BOB_SIG, signatureType: "EOA" },
+        ],
+      })
+    );
+    await renderPrepared();
+    const execute = await waitFor(() => {
+      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    // Another transaction executed: same call, next nonce, new hash, no approvals.
+    mocks.readSafeTx.mockResolvedValue({
+      ...safeState,
+      nonce: BigInt(4),
+      safeTxHash: `0x${"6b".repeat(32)}`,
+    });
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        expect.stringMatching(/nonce changed/),
+        expect.anything()
+      )
+    );
+    expect(
+      mocks.writeContractAsync.mock.calls.some(
+        ([args]) => args.functionName === "execTransaction"
+      )
+    ).toBe(false);
+  });
+
+  it("lets a failed Safe read be tried again", async () => {
+    mocks.readSafeTx.mockRejectedValueOnce(new Error("RPC down"));
+    renderPage();
+    await status();
+    type("l1-reg-delegate", SAFE);
+    type("l1-reg-l1-voter", VOTER);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-safe-prepare"));
+    });
+    const retry = await waitFor(() => {
+      const button = screen.getByTestId(
+        "l1-reg-safe-prepare"
+      ) as HTMLButtonElement;
+      expect(button.textContent).toBe("Try again");
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("safe-tx-hash").textContent).toBe(SAFE_TX_HASH)
+    );
+  });
+
+  it("offers no Share while the Safe service hasn't answered, and falls back to on-chain approval if it fails", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    let answer: (r: Response) => void = () => {};
+    mocks.fetch.mockImplementation(
+      () => new Promise<Response>((r) => (answer = r))
+    );
+    await renderPrepared();
+    expect(await screen.findByTestId("safe-service-loading")).toBeTruthy();
+    expect(screen.queryByTestId("safe-service-propose")).toBeNull();
+    expect(screen.queryByTestId("safe-approve")).toBeNull();
+
+    await act(async () => answer(json(500, { detail: "down" })));
+    expect(await screen.findByTestId("safe-service-error")).toBeTruthy();
+    expect(screen.queryByTestId("safe-service-propose")).toBeNull();
+    expect(screen.getByTestId("safe-approve")).toBeTruthy();
   });
 
   it("lets another owner confirm, then executes with the merged signatures", async () => {
