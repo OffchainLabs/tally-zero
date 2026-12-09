@@ -32,6 +32,11 @@ export const env = createEnv({
     // Safe's hosted service on Arbitrum One; the local chains get one only
     // when this is set.
     NEXT_PUBLIC_SAFE_TX_SERVICE_URL: z.string().url().optional(),
+    // "true" shows an info button on each L1 vote step that lists the contract calls it makes.
+    // Off when unset.
+    NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO: z
+      .enum(["true", "false"])
+      .optional(),
   },
   runtimeEnv: {
     NEXT_PUBLIC_REOWN_PROJECT_ID: process.env.NEXT_PUBLIC_REOWN_PROJECT_ID,
@@ -47,6 +52,8 @@ export const env = createEnv({
     NEXT_PUBLIC_STAGES_SOURCE: process.env.NEXT_PUBLIC_STAGES_SOURCE,
     NEXT_PUBLIC_SAFE_TX_SERVICE_URL:
       process.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL,
+    NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO:
+      process.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO,
   },
   skipValidation: !!process.env.VITEST,
 });
