@@ -68,9 +68,14 @@ const mocks = vi.hoisted(() => ({
   signTypedDataAsync: vi.fn(),
   registrations: vi.fn(),
   registration: vi.fn(),
+  /** The Safe the SIWE session acts as, if any. */
+  actingAs: null as string | null,
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
+vi.mock("@/hooks/use-siwe", () => ({
+  useSiwe: () => ({ actingAs: mocks.actingAs }),
+}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mocks.replace }),
@@ -189,6 +194,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.deploymentUnavailable = false;
   mocks.params = new URLSearchParams();
+  mocks.actingAs = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
   chain.l2.clear();
@@ -244,6 +250,19 @@ describe("pairing states", () => {
     );
     expect(screen.queryByTestId("l1-reg-step-arbitrum")).toBeNull();
     expect(screen.queryByTestId("l1-reg-step-ethereum")).toBeNull();
+  });
+
+  it("opens on the Safe a signed-in owner is acting as, not on the owner alone", async () => {
+    mocks.actingAs = SAFE.toLowerCase();
+    renderPage();
+    expect(await status()).toBe("half");
+    expect(
+      (screen.getByTestId("l1-reg-delegate") as HTMLInputElement).value
+    ).toBe(SAFE);
+    expect(
+      (screen.getByTestId("l1-reg-l1-voter") as HTMLInputElement).value
+    ).toBe(ALICE);
+    expect(screen.getByTestId("l1-reg-step-arbitrum")).toBeTruthy();
   });
 
   it("offers the Safe that named this Ethereum wallet, then finishes the pairing on Ethereum", async () => {

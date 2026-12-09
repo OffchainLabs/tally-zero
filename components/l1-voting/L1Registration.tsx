@@ -47,6 +47,7 @@ import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
+import { useSiwe } from "@/hooks/use-siwe";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { type DelegateRegistration, l1VotingApi } from "@/lib/l1-voting/api";
 import type { Pairing, PairingStatus } from "@/lib/l1-voting/pairing";
@@ -172,6 +173,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ensureL1 = useEnsureChain(l1Id);
   const ensureL2 = useEnsureChain(l2Id);
   const { writeContractAsync } = useWriteContract();
+  // Signed in acting as a Safe: that Safe is the Arbitrum One address this owner is here for.
+  const { actingAs } = useSiwe();
 
   // The connected wallet's own claims and the indexer's suggestions, for the default pair.
   const ownEthereumSide = useQuery({
@@ -253,12 +256,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     const onArbitrum = nonZero(ownArbitrumSide.data);
     if (onEthereum) return { arbitrum: onEthereum, ethereum: address };
     if (onArbitrum) return { arbitrum: address, ethereum: onArbitrum };
+    const safe = asAddress(actingAs);
+    if (safe && !isAddressEqual(safe, address))
+      return { arbitrum: safe, ethereum: address };
     if (namedBy.length > 0) return { arbitrum: "", ethereum: address };
     return { arbitrum: address, ethereum: address };
   }, [
     settled,
     ownEthereumSide.data,
     ownArbitrumSide.data,
+    actingAs,
     namedBy.length,
     address,
   ]);
