@@ -15,6 +15,7 @@ import {
 import { useSignTypedData, useWriteContract } from "wagmi";
 
 import { Button } from "@/components/ui/Button";
+import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { shortenAddress } from "@/lib/format-utils";
 import {
@@ -35,7 +36,9 @@ import {
 
 import { type RunTx, TxButton, type TxState } from "./tx";
 
-const SAFE_APP_PREFIX: Readonly<Record<number, string>> = { 42161: "arb1" };
+const SAFE_APP_PREFIX: Readonly<Record<number, string>> = {
+  [ARBITRUM_CHAIN_ID]: "arb1",
+};
 
 type OwnerStatus = "approved" | "signed" | "pending";
 
