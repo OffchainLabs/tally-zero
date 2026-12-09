@@ -2,7 +2,7 @@
 
 import { useAppKit } from "@reown/appkit/react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Loader2 } from "lucide-react";
+import { Check, Info, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -33,6 +33,11 @@ import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button } from "@/components/ui/Button";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/Popover";
+import {
   isLocalChainsEnabled,
   l1VotingChainId,
   LOCAL_L2_RPC_URL,
@@ -40,6 +45,7 @@ import {
 import { useSettingsSheet } from "@/context/SettingsSheetContext";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
+import { env } from "@/env";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useRpcSettings } from "@/hooks/use-rpc-settings";
@@ -54,6 +60,7 @@ import {
   l1ClaimTransaction,
   type LaterVote,
   type LaterVoteBlocker,
+  type ProofCall,
   proofTransaction,
   readLaterVote,
   type VoteStepKind,
@@ -1043,6 +1050,83 @@ function stepCopy(
   }
 }
 
+const PROOF_METHOD: Record<ProofCall["kind"], string> = {
+  votes: "proveVotes",
+  delegateMappingRoot: "proveDelegateMappingStorageRoot",
+  l1Address: "proveL1Address",
+};
+
+/**
+ * The contract calls behind a step, in the order the transaction makes them. Mirrors
+ * proofTransaction and the run in L1VotePanel; the test decodes the sends to keep them in step.
+ */
+export function stepCalls(
+  kind: VoteStepKind,
+  vote: ReadyVote | null
+): { calls: string[]; note?: string } {
+  switch (kind) {
+    case "sign":
+      return {
+        calls: ["ClaimL1Address (EIP-712, for L2StateMirror)"],
+        note: "A signature, not a transaction. The next step submits it with L2StateMirror.claimL1AddressBySig.",
+      };
+    case "proofs": {
+      const calls = [
+        ...(vote?.proofCalls.map((c) => PROOF_METHOD[c.kind]) ?? []),
+        ...(vote?.needsSignature ? ["claimL1AddressBySig"] : []),
+      ].map((method) => `L2StateMirror.${method}`);
+      if (calls.length === 0) return { calls: ["L2StateMirror"] };
+      return calls.length > 1
+        ? {
+            calls,
+            note: "Sent as one Multicall3.aggregate3 transaction. If any call fails, none of them apply.",
+          }
+        : { calls };
+    }
+    case "claim":
+      return { calls: ["DelegateMapping.claim"], note: "On Ethereum." };
+    case "vote":
+      return { calls: ["L1ArbitrumGovernor.castVote"] };
+  }
+}
+
+function StepCalls({
+  n,
+  kind,
+  vote,
+}: {
+  n: number;
+  kind: VoteStepKind;
+  vote: ReadyVote | null;
+}) {
+  const { calls, note } = stepCalls(kind, vote);
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Contract calls for step ${n}`}
+          data-testid={`l1-vote-step-calls-${kind}`}
+          className="mt-0.5 rounded-full text-muted-foreground hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+        >
+          <Info className="h-4 w-4" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        className="w-auto max-w-sm space-y-2 bg-popover/90 text-xs backdrop-blur-xl"
+        data-testid={`l1-vote-step-calls-${kind}-content`}
+      >
+        <ul className="space-y-1 font-mono">
+          {calls.map((call) => (
+            <li key={call}>{call}</li>
+          ))}
+        </ul>
+        {note && <p className="text-muted-foreground">{note}</p>}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function Ready({
   vote,
   rows,
@@ -1070,6 +1154,8 @@ function Ready({
       : vote
         ? voteSteps(vote).map((kind) => ({ kind, status: "todo" }))
         : [];
+  const showCalls =
+    env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO === "true";
   const signatures = shown.filter((r) => r.kind === "sign").length;
   const transactions = shown.length - signatures;
   const power = vote
@@ -1155,6 +1241,9 @@ function Ready({
                   </span>
                   {row.tx && <TxLink hash={row.tx} chainId={ctx.chainId} />}
                 </span>
+                {showCalls && (
+                  <StepCalls n={i + 1} kind={row.kind} vote={vote} />
+                )}
               </li>
             );
           })}

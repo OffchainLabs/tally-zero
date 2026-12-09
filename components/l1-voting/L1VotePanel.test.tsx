@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => ({
   l2Code: vi.fn(),
   openSettings: vi.fn(),
   l2Rpc: "https://arb.example",
+  env: {} as Record<string, string | undefined>,
   toast: Object.assign(vi.fn(), {
     error: vi.fn(),
     info: vi.fn(),
@@ -82,6 +83,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("sonner", () => ({ toast: mocks.toast }));
+vi.mock("@/env", () => ({ env: mocks.env }));
 vi.mock("@reown/appkit/react", () => ({
   useAppKit: () => ({ open: vi.fn() }),
 }));
@@ -269,6 +271,7 @@ const sends = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   mocks.registrations.mockResolvedValue([]);
   mocks.l2Claimed.mockResolvedValue(
     "0x0000000000000000000000000000000000000000"
@@ -384,6 +387,77 @@ describe("ready to vote", () => {
       args: [BigInt(PROPOSAL_ID), 0],
       account: VOTER,
     });
+  });
+
+  it("shows no contract-call info unless its feature flag is on", async () => {
+    for (const value of [undefined, "false"]) {
+      mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = value;
+      renderPanel();
+      await screen.findByTestId("l1-vote-power");
+      expect(
+        screen.getByTestId("l1-vote-steps").querySelectorAll("li")
+      ).toHaveLength(4);
+      expect(screen.queryByTestId("l1-vote-step-calls-proofs")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("names the contract calls behind each step, the same ones the run sends", async () => {
+    mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
+    renderPanel();
+    const calls = async (kind: string) => {
+      fireEvent.click(await screen.findByTestId(`l1-vote-step-calls-${kind}`));
+      const content = await screen.findByTestId(
+        `l1-vote-step-calls-${kind}-content`
+      );
+      return {
+        calls: [...content.querySelectorAll("li")].map((li) => li.textContent),
+        text: content.textContent,
+      };
+    };
+    const sign = await calls("sign");
+    expect(sign.calls).toEqual(["ClaimL1Address (EIP-712, for L2StateMirror)"]);
+    expect(sign.text).toMatch(/not a transaction/);
+    const proofs = await calls("proofs");
+    expect(proofs.text).toMatch(/Multicall3\.aggregate3/);
+    expect((await calls("claim")).calls).toEqual(["DelegateMapping.claim"]);
+    expect((await calls("vote")).calls).toEqual([
+      "L1ArbitrumGovernor.castVote",
+    ]);
+
+    await voteWhenReady();
+    await screen.findByTestId("l1-vote-done");
+    const { args } = decodeFunctionData({
+      abi: multicall3Abi,
+      data: sends()[0].data,
+    });
+    expect(proofs.calls).toEqual(
+      args[0].map(
+        (c) =>
+          `L2StateMirror.${
+            decodeFunctionData({ abi: L2StateMirrorAbi, data: c.callData })
+              .functionName
+          }`
+      )
+    );
+  });
+
+  it("lists a single proof call without a multicall", async () => {
+    mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
+    Object.assign(voterState(VOTER), {
+      votesProven: true,
+      signs: false,
+      claimedOnL1: VOTER,
+    });
+    renderPanel();
+    fireEvent.click(await screen.findByTestId("l1-vote-step-calls-proofs"));
+    const content = await screen.findByTestId(
+      "l1-vote-step-calls-proofs-content"
+    );
+    expect(
+      [...content.querySelectorAll("li")].map((li) => li.textContent)
+    ).toEqual(["L2StateMirror.proveL1Address"]);
+    expect(content.textContent).not.toMatch(/Multicall3/);
   });
 
   it("only asks for the vote once everything else is on chain", async () => {
