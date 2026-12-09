@@ -1,18 +1,24 @@
 "use client";
 
-import { claimTypedData } from "@offchainlabs/l1-voting-proving";
 import { useAppKit } from "@reown/appkit/react";
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle2, Circle, Loader2 } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { Address, Hex } from "viem";
 import {
+  type Address,
+  createPublicClient,
   encodeFunctionData,
   formatUnits,
   getAddress,
+  type Hex,
+  http,
+  isAddress,
   isAddressEqual,
+  type PublicClient,
   WaitForTransactionReceiptTimeoutError,
+  zeroAddress,
 } from "viem";
 import {
   useAccount,
@@ -22,20 +28,38 @@ import {
   useWriteContract,
 } from "wagmi";
 
+import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button } from "@/components/ui/Button";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
-import { l1VotingChainId } from "@/config/chains";
+import {
+  isLocalChainsEnabled,
+  l1VotingChainId,
+  LOCAL_L2_RPC_URL,
+} from "@/config/chains";
+import { useSettingsSheet } from "@/context/SettingsSheetContext";
+import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
-import { useVotePlanSource } from "@/hooks/use-vote-plan-source";
+import { useL1Pairing } from "@/hooks/use-l1-pairing";
+import { useRpcSettings } from "@/hooks/use-rpc-settings";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
-import { l1VotingApi, type VotePlan } from "@/lib/l1-voting/api";
+import { shortenAddress } from "@/lib/format-utils";
+import { estimateL1BlockDate } from "@/lib/l1-proposal";
+import { l1VotingApi } from "@/lib/l1-voting/api";
 import {
-  type PlanProgress,
-  runVotePlan,
-  VotePlanBlockedError,
-} from "@/lib/l1-voting/run-plan";
-import { type PinnedDeployment, UnsafePlanError } from "@/lib/l1-voting/trust";
+  claimTypedData,
+  type EncodedTx,
+  ENDED_UNLOCKED,
+  l1ClaimTransaction,
+  type LaterVote,
+  type LaterVoteBlocker,
+  proofTransaction,
+  readLaterVote,
+  type VoteStepKind,
+  voteSteps,
+} from "@/lib/l1-voting/later-vote";
+import { registrationHref } from "@/lib/l1-voting/pairing";
+import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
 const SUPPORT = [
   { value: 1, label: "For" },
@@ -43,9 +67,12 @@ const SUPPORT = [
   { value: 2, label: "Abstain" },
 ] as const;
 
-type StepRow = { key: string; label: string; status: "running" | "done" };
+type ReadyVote = Extract<LaterVote, { status: "ready" }>;
+type RowStatus = "todo" | "wallet" | "confirming" | "done";
+type RunRow = { kind: VoteStepKind; status: RowStatus; tx?: Hex };
+const STEP_ORDER: VoteStepKind[] = ["sign", "proofs", "claim", "vote"];
 
-/** Thrown by the run's wallet and plan calls once the panel that started the run has unmounted. */
+/** Thrown by the run's wallet calls once the panel that started the run has unmounted. */
 class RunCancelledError extends Error {
   constructor() {
     super("The vote panel closed; the run stopped.");
@@ -53,38 +80,35 @@ class RunCancelledError extends Error {
   }
 }
 
-/**
- * Transactions sent and not yet mined, keyed by chain, account, target and calldata. It lives
- * outside the panel so that a re-plan after a slow receipt, or a panel mounted again, waits on the
- * transaction already sent instead of asking the wallet to send it again.
- */
-const unmined = new Map<string, Hex>();
-
-/** Attempts at a plan that is older than the block of the last mined step, and the pause between. */
-const STALE_PLAN_ATTEMPTS = 3;
-const STALE_PLAN_DELAY_MS = 2_000;
-
-/** How long a step may wait for the L1 block it names before the run gives up. */
-const BLOCK_WAIT_TIMEOUT_MS = 5 * 60_000;
-
-class BlockWaitTimeoutError extends Error {
-  constructor(block: bigint) {
-    super(
-      `Ethereum has not reached block ${block} after five minutes, so nothing was sent. Try again later.`
-    );
-    this.name = "BlockWaitTimeoutError";
+/** The chain says this vote can't go ahead (already voted, closed, ...). */
+class VoteBlockedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VoteBlockedError";
   }
 }
 
 /**
- * Vote on an L1 voting proposal. A vote plan lists what is still missing before the connected
- * address can vote for a delegate (its L1 claim, a checkpoint, a signature, a bundle of proofs);
- * the panel sends each in turn and then the vote, re-reading the plan after every step.
+ * Transactions sent and not yet mined, keyed by chain, account, target and calldata. It lives
+ * outside the panel so that a re-read after a slow receipt, or a panel mounted again, waits on the
+ * transaction already sent instead of asking the wallet to send it again.
+ */
+const unmined = new Map<string, Hex>();
+
+/** Reads older than the block of the last mined step are retried this often, this far apart. */
+const STALE_READ_ATTEMPTS = 3;
+const STALE_READ_DELAY_MS = 2_000;
+/** Each round mines one step; a vote needs at most two before the vote itself. */
+const MAX_ROUNDS = 4;
+
+/**
+ * Vote on an L1 voting proposal, after its first vote. The first voter's script locks the
+ * snapshot; this panel then proves the connected address's delegate against it (voting power, and
+ * the delegate's link to this address), claims the delegate on Ethereum if needed, and votes.
  *
- * The plan comes from the indexer, or (the "own RPCs" option) is built in the browser by the same
- * library from the user's Ethereum RPC and an Arbitrum archive RPC. Either way every step is
- * checked against the pinned deployment before the wallet sees it, and the vote goes to the
- * pinned governor.
+ * Everything is read from the user's own RPCs: Ethereum through the wallet's chain config, and
+ * Arbitrum One (an archive node) through the RPC settings. Every transaction is encoded in
+ * lib/l1-voting/later-vote.ts against the pinned deployment; nothing comes from the indexer.
  */
 type L1VotePanelProps = {
   proposalId: string;
@@ -120,6 +144,61 @@ export function L1VotePanel(props: L1VotePanelProps) {
   );
 }
 
+/** Arbitrum One from the RPC settings (an archive node), or the local testnode's. */
+function useArbitrumClient(): PublicClient | undefined {
+  const { l2Rpc, isHydrated } = useRpcSettings();
+  const url = isLocalChainsEnabled() ? LOCAL_L2_RPC_URL : l2Rpc;
+  return useMemo(
+    () =>
+      isHydrated
+        ? createPublicClient({
+            transport: http(url, { timeout: 30_000, retryCount: 1 }),
+          })
+        : undefined,
+    [url, isHydrated]
+  );
+}
+
+function Addr({ value }: { value: Address }) {
+  return (
+    <span className="font-mono" title={value}>
+      {shortenAddress(value)}
+    </span>
+  );
+}
+
+/** A step's number, a spinner while it runs, or a check once done: a progress marker, not a control. */
+function StepMarker({
+  n,
+  state,
+}: {
+  n: number;
+  state: "todo" | "active" | "done";
+}) {
+  const base =
+    "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold";
+  if (state === "done")
+    return (
+      <span className={`${base} bg-green-600 text-white`} aria-label="Done">
+        <Check className="h-3.5 w-3.5" strokeWidth={3} />
+      </span>
+    );
+  if (state === "active")
+    return (
+      <span
+        className={`${base} bg-primary text-primary-foreground`}
+        aria-label="In progress"
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      </span>
+    );
+  return (
+    <span className={`${base} bg-muted text-muted-foreground`} aria-hidden>
+      {n}
+    </span>
+  );
+}
+
 function VotePanel({
   proposalId,
   governorAddress,
@@ -128,20 +207,21 @@ function VotePanel({
 }: L1VotePanelProps) {
   const { address, isConnected } = useAccount();
   const { open } = useAppKit();
+  const { openSettings } = useSettingsSheet();
   const chainId = l1VotingChainId();
-  const publicClient = usePublicClient({ chainId });
+  const l1 = usePublicClient({ chainId });
+  const l2 = useArbitrumClient();
   const { ensure } = useEnsureChain(chainId);
   const { sendTransactionAsync } = useSendTransaction();
   const { signTypedDataAsync } = useSignTypedData();
   const { writeContractAsync } = useWriteContract();
 
   const [support, setSupport] = useState<number>(1);
-  const [delegate, setDelegate] = useState<Address | null>(null);
-  const [steps, setSteps] = useState<StepRow[]>([]);
+  const [delegateInput, setDelegateInput] = useState("");
+  const [choosingDelegate, setChoosingDelegate] = useState(false);
+  const [rows, setRows] = useState<RunRow[]>([]);
   const [running, setRunning] = useState(false);
   const [voteTx, setVoteTx] = useState<Hex | null>(null);
-  const [lastPlan, setLastPlan] = useState<VotePlan | null>(null);
-  const plans = useVotePlanSource({ proposalId, deployment, l1: publicClient });
   // A run outlives a render; once the panel unmounts it must not prompt the wallet again.
   const mounted = useRef(true);
   useEffect(() => {
@@ -150,245 +230,47 @@ function VotePanel({
       mounted.current = false;
     };
   }, []);
-  const {
-    source,
-    setSource,
-    ownRpcs,
-    storedArchiveRpc,
-    setArchiveRpc,
-    delegateInput,
-    setDelegateInput,
-  } = plans;
 
   const governorMismatch =
     !!deployment &&
     !isAddressEqual(governorAddress as Address, deployment.governor);
 
-  // Delegates this address may vote for: itself, and any delegate whose Arbitrum One claim names
-  // it (or, with own RPCs, one the voter types).
-  const { data: registered } = useQuery({
-    queryKey: ["l1-voting", "registrations"],
-    queryFn: () => l1VotingApi.registrations(),
-    enabled: isConnected,
+  // The delegate this address votes for: the one it claimed on Ethereum, else itself, unless the
+  // voter names another.
+  const { data: claimedOnL1, status: claimStatus } = useQuery({
+    queryKey: ["l1-voting", "l1-claim", chainId, address],
+    queryFn: () =>
+      l1!.readContract({
+        address: deployment!.l1DelegateMapping,
+        abi: DelegateMappingAbi,
+        functionName: "claimed",
+        args: [address!],
+      }),
+    enabled: !!l1 && !!deployment && !!address,
   });
-  const choices = useMemo(() => {
-    if (!address) return [];
-    // The indexer serves lowercase addresses; offer them checksummed, like the wallet's own.
-    const named = (registered ?? [])
-      .filter((r) => isAddressEqual(r.l1Address, address))
-      .map((r) => getAddress(r.l2Delegate));
-    return [address, ...named.filter((d) => !isAddressEqual(d, address))];
-  }, [address, registered]);
-  const forDelegate = plans.typedDelegate ?? delegate ?? choices[0] ?? null;
-
-  const ready = !!forDelegate && !!address && !governorMismatch && plans.ready;
-  const {
-    data: plan,
-    error: planError,
-    refetch,
-  } = useQuery({
-    queryKey: [
-      "l1-voting",
-      "vote-plan",
-      ...plans.key,
-      proposalId,
-      forDelegate,
-      address,
-    ],
-    queryFn: () => plans.fetchPlan(forDelegate!, address!),
-    enabled: ready && !running,
-    refetchInterval: running ? false : 15_000,
-    retry: (count, error) => !(error instanceof UnsafePlanError) && count < 1,
-  });
-  const shown = lastPlan ?? plan;
-  const unsafe = planError instanceof UnsafePlanError ? planError : null;
-  const proofUnavailable = !!shown?.blockers.some(
-    (b) => b.code === "PROOF_UNAVAILABLE"
-  );
-  const indexerTrouble =
-    !ownRpcs && ((planError && !unsafe) || proofUnavailable);
-
-  async function vote() {
-    if (!address || !forDelegate || !publicClient || !deployment) return;
-    setRunning(true);
-    setSteps([]);
-    setVoteTx(null);
-    const live = () => {
-      if (!mounted.current) throw new RunCancelledError();
-    };
-    // The plan the runner is acting on; a signature is built from it, not taken from it.
-    let current: VotePlan | null = null;
-    // The block of the last receipt: a plan read from an older head may still list that step.
-    let minedAt = BigInt(0);
-    // Send once per chain, account, target and calldata, and wait for the receipt. After a wait
-    // that timed out the transaction may still be pending, so the hash is kept and waited on again.
-    const sendOnce = async (
-      to: Address,
-      data: Hex,
-      send: () => Promise<Hex>
-    ) => {
-      const key = [chainId, address, to, data].join(":").toLowerCase();
-      let hash = unmined.get(key);
-      if (!hash) {
-        live();
-        hash = await send();
-        unmined.set(key, hash);
-      }
-      live();
-      try {
-        const receipt = await publicClient.waitForTransactionReceipt({ hash });
-        unmined.delete(key);
-        if (receipt.blockNumber > minedAt) minedAt = receipt.blockNumber;
-        live();
-        return { hash, receipt };
-      } catch (error) {
-        if (!(error instanceof WaitForTransactionReceiptTimeoutError))
-          unmined.delete(key);
-        throw error;
-      }
-    };
-    try {
-      await ensure();
-      const onProgress = (event: PlanProgress) => {
-        if (event.type === "plan") setLastPlan(event.plan);
-        if (event.type === "replan")
-          toast.info("The chain moved on; re-checking what is left to send.", {
-            id: "l1-vote-replan",
-          });
-        if (event.type === "step")
-          setSteps((rows) => [
-            ...rows.filter((r) => r.key !== `${event.step.kind}`),
-            {
-              key: event.step.kind,
-              label: event.step.label,
-              status: event.status,
-            },
-          ]);
-        if (event.type === "vote")
-          setSteps((rows) => [
-            ...rows.filter((r) => r.key !== "vote"),
-            { key: "vote", label: "Cast your vote", status: event.status },
-          ]);
-      };
-      const tx = await runVotePlan({
-        fetchPlan: async (signature) => {
-          for (let attempt = 1; ; attempt++) {
-            live();
-            const plan = await plans.fetchPlan(forDelegate, address, signature);
-            if (
-              BigInt(plan.head) >= minedAt ||
-              attempt >= STALE_PLAN_ATTEMPTS
-            ) {
-              current = plan;
-              return plan;
-            }
-            await new Promise((r) => setTimeout(r, STALE_PLAN_DELAY_MS));
-          }
-        },
-        sendStep: async (step) => {
-          const { hash, receipt } = await sendOnce(step.to!, step.data!, () =>
-            sendTransactionAsync({
-              account: address,
-              to: step.to!,
-              data: step.data!,
-              chainId,
-            })
-          );
-          if (receipt.status !== "success")
-            throw new Error(`${step.label} failed on chain`);
-          return hash;
-        },
-        // The claim is rebuilt from the pinned mirror, the plan's assertion and this voter; the
-        // plan's own typed data is never signed.
-        signTypedData: async () => {
-          live();
-          if (!current?.assertionHash)
-            throw new Error("The vote plan names no assertion to sign for.");
-          return signTypedDataAsync({
-            ...claimTypedData(
-              deployment.l1ChainId,
-              deployment.stateMirror,
-              current.assertionHash,
-              address
-            ),
-            account: address,
-          });
-        },
-        waitForBlock: async (block) => {
-          const deadline = Date.now() + BLOCK_WAIT_TIMEOUT_MS;
-          while ((await publicClient.getBlockNumber()) < block) {
-            live();
-            if (Date.now() > deadline) throw new BlockWaitTimeoutError(block);
-            await new Promise((r) => setTimeout(r, 2_000));
-          }
-        },
-        // The pinned governor, never an address from the plan.
-        castVote: async () => {
-          const args = [BigInt(proposalId), support] as const;
-          const { hash, receipt } = await sendOnce(
-            deployment.governor,
-            encodeFunctionData({
-              abi: L1ArbitrumGovernorAbi,
-              functionName: "castVote",
-              args,
-            }),
-            () =>
-              writeContractAsync({
-                account: address,
-                address: deployment.governor,
-                abi: L1ArbitrumGovernorAbi,
-                functionName: "castVote",
-                args,
-                chainId,
-              })
-          );
-          if (receipt.status !== "success")
-            throw new Error("Vote failed on chain");
-          return hash;
-        },
-        onProgress,
-        isUserRejection: (error) =>
-          isUserRejectedError(error) ||
-          error instanceof UnsafePlanError ||
-          error instanceof RunCancelledError ||
-          error instanceof BlockWaitTimeoutError,
-      });
-      setVoteTx(tx);
-      toast.success("Vote cast on Ethereum");
-    } catch (error) {
-      if (error instanceof RunCancelledError) return;
-      if (
-        error instanceof VotePlanBlockedError ||
-        error instanceof UnsafePlanError ||
-        error instanceof BlockWaitTimeoutError
-      ) {
-        toast.error(error.message, { id: "l1-vote" });
-      } else if (!isUserRejectedError(error)) {
-        toast.error(getErrorMessage(error, "vote"), { id: "l1-vote" });
-      }
-    } finally {
-      setRunning(false);
-      setLastPlan(null);
-      void refetch();
-    }
-  }
-
-  if (!isConnected)
-    return (
-      <div
-        data-testid="l1-vote-panel"
-        className="rounded-lg border p-4 space-y-3"
-      >
-        <p className="text-sm text-muted-foreground">
-          Connect the Ethereum address that votes for your delegate.
-        </p>
-        <Button onClick={() => open()}>Connect wallet</Button>
-      </div>
-    );
-
-  const power = shown?.provenVotingPower
-    ? Number(formatUnits(BigInt(shown.provenVotingPower), 18)).toLocaleString()
+  const typedDelegate = isAddress(delegateInput)
+    ? getAddress(delegateInput)
     : null;
+  // An address that already names a delegate on Ethereum votes for that delegate, and changing it
+  // happens on the registration page, not here. Until the L1 claim is read the delegate is
+  // unknown; if the read fails, it is the voter itself.
+  const linkedDelegate =
+    claimedOnL1 && claimedOnL1 !== zeroAddress ? getAddress(claimedOnL1) : null;
+  // Both sides of that pairing, read now: on Arbitrum One the linked address has to name this one
+  // too (or be this one, signing at vote time). If not, votes from here stop counting on new
+  // proposals.
+  const { data: pairing } = useL1Pairing({
+    l1,
+    l2,
+    deployment,
+    arbitrum: linkedDelegate,
+    ethereum: address,
+  });
+  const forDelegate: Address | null =
+    claimStatus === "pending"
+      ? null
+      : (linkedDelegate ?? typedDelegate ?? address ?? null);
+
   const stopReason =
     deployment === null
       ? "L1 voting is not deployed on this network."
@@ -396,43 +278,756 @@ function VotePanel({
         ? "This page's governor is not the L1 voting governor this site knows, so voting is disabled."
         : (blockedReason ?? null);
 
+  // Arbitrum One addresses that named this address as their Ethereum address, from the indexer.
+  // Only ever offered as a choice: picking one re-reads everything from the chain, so a wrong
+  // suggestion ends in a blocker, never a transaction.
+  const { data: registrations } = useQuery({
+    queryKey: ["l1-voting", "registrations"],
+    queryFn: () => l1VotingApi.registrations(),
+    enabled:
+      !!address &&
+      !!deployment &&
+      !stopReason &&
+      claimStatus !== "pending" &&
+      !linkedDelegate,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const suggested = useMemo(() => {
+    if (!address || !registrations) return [];
+    const seen = new Set<string>();
+    const out: Address[] = [];
+    for (const r of registrations) {
+      if (!isAddress(r.l2Delegate) || !isAddress(r.l1Address)) continue;
+      if (!isAddressEqual(r.l1Address, address)) continue;
+      const delegate = getAddress(r.l2Delegate);
+      if (isAddressEqual(delegate, address) || seen.has(delegate)) continue;
+      seen.add(delegate);
+      out.push(delegate);
+    }
+    return out;
+  }, [registrations, address]);
+
+  const read = (delegate: Address, voter: Address) =>
+    readLaterVote(
+      { l1: l1!, l2: l2!, deployment: deployment! },
+      { proposalId: BigInt(proposalId), delegate, l1Voter: voter }
+    );
+  const ready =
+    !!l1 && !!l2 && !!deployment && !!address && !!forDelegate && !stopReason;
+  const {
+    data: vote,
+    error: readError,
+    refetch,
+  } = useQuery({
+    queryKey: [
+      "l1-voting",
+      "later-vote",
+      chainId,
+      proposalId,
+      forDelegate,
+      address,
+    ],
+    queryFn: () => read(forDelegate!, address!),
+    enabled: ready && !running,
+    refetchInterval: running ? false : 15_000,
+    retry: 1,
+  });
+
+  // The snapshot's Arbitrum block, dated, for the voting power line.
+  const l2Block = vote?.status === "ready" ? vote.l2Block : null;
+  const { data: l2BlockTime } = useQuery({
+    queryKey: ["l1-voting", "l2-block-time", l2Block?.toString()],
+    queryFn: async () =>
+      new Date(
+        Number((await l2!.getBlock({ blockNumber: l2Block! })).timestamp) * 1000
+      ),
+    enabled: !!l2 && l2Block !== null,
+    staleTime: Infinity,
+  });
+
+  async function runVote() {
+    if (!address || !forDelegate || !l1 || !l2 || !deployment) return;
+    const delegate = forDelegate;
+    setRunning(true);
+    setVoteTx(null);
+    const live = () => {
+      if (!mounted.current) throw new RunCancelledError();
+    };
+    const setRow = (kind: VoteStepKind, status: RowStatus, tx?: Hex) =>
+      setRows((current) => {
+        const next = current.some((r) => r.kind === kind)
+          ? current.map((r) =>
+              r.kind === kind ? { ...r, status, tx: tx ?? r.tx } : r
+            )
+          : [...current, { kind, status, tx }];
+        return next.sort(
+          (a, b) => STEP_ORDER.indexOf(a.kind) - STEP_ORDER.indexOf(b.kind)
+        );
+      });
+    // The block of the last receipt: a read from an older head may still list that step.
+    let minedAt = BigInt(0);
+    const fresh = async () => {
+      for (let attempt = 1; ; attempt++) {
+        live();
+        const next = await read(delegate, address);
+        if (next.head >= minedAt || attempt >= STALE_READ_ATTEMPTS) return next;
+        await new Promise((r) => setTimeout(r, STALE_READ_DELAY_MS));
+      }
+    };
+    // Send once per chain, account, target and calldata, and wait for the receipt. After a wait
+    // that timed out the transaction may still be pending, so the hash is kept and waited on again.
+    const sendOnce = async (
+      tx: EncodedTx,
+      send: () => Promise<Hex>,
+      onSent: (hash: Hex) => void
+    ) => {
+      const key = [chainId, address, tx.to, tx.data].join(":").toLowerCase();
+      let hash = unmined.get(key);
+      if (!hash) {
+        live();
+        hash = await send();
+        unmined.set(key, hash);
+      }
+      onSent(hash);
+      live();
+      try {
+        const receipt = await l1.waitForTransactionReceipt({ hash });
+        unmined.delete(key);
+        if (receipt.blockNumber > minedAt) minedAt = receipt.blockNumber;
+        live();
+        if (receipt.status !== "success")
+          throw new Error("The transaction failed on Ethereum.");
+        return hash;
+      } catch (error) {
+        if (!(error instanceof WaitForTransactionReceiptTimeoutError))
+          unmined.delete(key);
+        throw error;
+      }
+    };
+    // The delegate's signed claim, for the assertion it was signed over.
+    const signed: { current: { assertionHash: Hex; value: Hex } | null } = {
+      current: null,
+    };
+    const proofsFor = (v: LaterVote) =>
+      v.status === "ready"
+        ? proofTransaction(
+            deployment,
+            v,
+            delegate,
+            address,
+            signed.current?.assertionHash === v.assertionHash
+              ? signed.current.value
+              : undefined
+          )
+        : null;
+    // One permissionless or voter step. If it fails but a re-read shows it is no longer needed
+    // (another account proved the same values first), the run goes on.
+    const step = async (
+      kind: VoteStepKind,
+      tx: EncodedTx,
+      stillNeeded: (v: LaterVote) => boolean
+    ) => {
+      setRow(kind, "wallet");
+      try {
+        const hash = await sendOnce(
+          tx,
+          () =>
+            sendTransactionAsync({
+              account: address,
+              to: tx.to,
+              data: tx.data,
+              chainId,
+            }),
+          (h) => setRow(kind, "confirming", h)
+        );
+        setRow(kind, "done", hash);
+      } catch (error) {
+        if (isUserRejectedError(error) || error instanceof RunCancelledError)
+          throw error;
+        if (stillNeeded(await fresh())) throw error;
+        setRow(kind, "done");
+      }
+    };
+
+    try {
+      await ensure();
+      let v = await fresh();
+      if (v.status === "ready")
+        setRows(voteSteps(v).map((kind) => ({ kind, status: "todo" })));
+      for (let round = 0; ; round++) {
+        if (v.status === "blocked")
+          throw new VoteBlockedError(
+            blockerCopy(v.blocker, {
+              chainId,
+              head: v.head,
+              delegate,
+              voter: address,
+            }).body
+          );
+        if (round >= MAX_ROUNDS)
+          throw new Error(
+            "Ethereum still lists a step as missing after it was mined. Try again in a minute."
+          );
+        if (
+          v.needsSignature &&
+          signed.current?.assertionHash !== v.assertionHash
+        ) {
+          setRow("sign", "wallet");
+          live();
+          // Built here from the pinned mirror, the locked assertion and this voter.
+          const value = await signTypedDataAsync({
+            ...claimTypedData(
+              deployment.l1ChainId,
+              deployment.stateMirror,
+              v.assertionHash,
+              address
+            ),
+            account: address,
+          });
+          signed.current = { assertionHash: v.assertionHash, value };
+          setRow("sign", "done");
+          live();
+        }
+        const proofs = proofsFor(v);
+        if (proofs) {
+          await step("proofs", proofs, (again) => proofsFor(again) !== null);
+          v = await fresh();
+          continue;
+        }
+        if (v.l1Claim) {
+          await step(
+            "claim",
+            l1ClaimTransaction(deployment, delegate),
+            (again) => again.status === "ready" && again.l1Claim !== null
+          );
+          v = await fresh();
+          continue;
+        }
+        break;
+      }
+
+      // The pinned governor, this page's proposal, the voter's choice.
+      const args = [BigInt(proposalId), support] as const;
+      setRow("vote", "wallet");
+      const hash = await sendOnce(
+        {
+          to: deployment.governor,
+          data: encodeFunctionData({
+            abi: L1ArbitrumGovernorAbi,
+            functionName: "castVote",
+            args,
+          }),
+        },
+        () =>
+          writeContractAsync({
+            account: address,
+            address: deployment.governor,
+            abi: L1ArbitrumGovernorAbi,
+            functionName: "castVote",
+            args,
+            chainId,
+          }),
+        (h) => setRow("vote", "confirming", h)
+      );
+      setRow("vote", "done", hash);
+      setVoteTx(hash);
+      toast.success("Vote recorded on Ethereum");
+    } catch (error) {
+      if (error instanceof RunCancelledError) return;
+      // What is left is re-read from the chain; the next run starts from that.
+      setRows([]);
+      if (error instanceof VoteBlockedError)
+        toast.error(error.message, { id: "l1-vote" });
+      else if (!isUserRejectedError(error))
+        toast.error(getErrorMessage(error, "vote"), { id: "l1-vote" });
+    } finally {
+      setRunning(false);
+      void refetch();
+    }
+  }
+
+  if (!isConnected || !address)
+    return (
+      <div
+        data-testid="l1-vote-panel"
+        className="rounded-lg border p-4 space-y-3"
+      >
+        <h3 className="font-semibold">Vote on Ethereum</h3>
+        <p className="text-sm text-muted-foreground">
+          Connect the Ethereum address that votes for your delegate.
+        </p>
+        <Button onClick={() => open()}>Connect wallet</Button>
+      </div>
+    );
+
+  const supportLabel = SUPPORT.find((s) => s.value === support)?.label ?? "For";
+  const ctx = {
+    chainId,
+    head: vote?.head ?? BigInt(0),
+    delegate: forDelegate ?? address,
+    voter: address,
+  };
+
   return (
     <div
       data-testid="l1-vote-panel"
-      data-plan-source={source}
+      data-state={
+        voteTx
+          ? "done"
+          : stopReason
+            ? "stopped"
+            : (vote?.status ?? (readError ? "error" : "loading"))
+      }
       className="rounded-lg border p-4 space-y-4"
     >
-      <div className="space-y-1">
-        <h3 className="font-semibold">Vote on Ethereum</h3>
-        <p className="text-xs text-muted-foreground">
-          Votes count each delegate&apos;s Arbitrum voting power as of the
-          confirmed state the snapshot is locked to, about a week before the
-          lock on mainnet.
-        </p>
-      </div>
+      <h3 className="font-semibold">Vote on Ethereum</h3>
+
+      {forDelegate && !stopReason && (
+        <VotingAs
+          voter={address}
+          delegate={forDelegate}
+          linked={!!linkedDelegate}
+          brokenLink={
+            pairing?.status === "broken"
+              ? { names: pairing.arbitrumNames }
+              : null
+          }
+          choosing={choosingDelegate}
+          disabled={running}
+          input={delegateInput}
+          suggested={suggested}
+          onChoose={() => setChoosingDelegate(true)}
+          onInput={setDelegateInput}
+          onPick={(delegate) => {
+            setDelegateInput(delegate);
+            setChoosingDelegate(false);
+          }}
+        />
+      )}
 
       {stopReason ? (
         <p data-testid="l1-vote-stopped" className="text-sm text-destructive">
           {stopReason}
         </p>
-      ) : null}
+      ) : voteTx ? (
+        <div data-testid="l1-vote-done" className="space-y-1">
+          <p className="text-sm font-medium text-green-700 dark:text-green-400">
+            Your {supportLabel} vote is recorded.
+          </p>
+          <TxLink hash={voteTx} chainId={chainId} />
+        </div>
+      ) : !vote && readError ? (
+        <div data-testid="l1-vote-error" className="space-y-2">
+          <p className="text-sm text-destructive">
+            Couldn&apos;t read this vote from Ethereum: {readError.message}
+          </p>
+          <Button variant="outline" onClick={() => void refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : !vote ? (
+        <p
+          data-testid="l1-vote-loading"
+          className="flex items-center gap-2 text-sm text-muted-foreground"
+        >
+          <Loader2 className="h-4 w-4 animate-spin" /> Checking your voting
+          power…
+        </p>
+      ) : vote.status === "blocked" && !running ? (
+        <Blocked
+          blocker={vote.blocker}
+          ctx={ctx}
+          onOpenRpcSettings={() => openSettings("rpc")}
+        />
+      ) : (
+        <Ready
+          vote={vote.status === "ready" ? vote : null}
+          rows={rows}
+          running={running}
+          support={support}
+          supportLabel={supportLabel}
+          onSupport={setSupport}
+          onVote={runVote}
+          l2BlockTime={l2BlockTime ?? null}
+          ctx={ctx}
+        />
+      )}
+    </div>
+  );
+}
 
-      {choices.length > 1 && !plans.typedDelegate && (
-        <label className="block text-sm space-y-1">
-          <span>Voting for</span>
-          <select
-            data-testid="l1-vote-delegate"
-            className="w-full rounded border bg-background p-2 font-mono text-xs"
-            value={forDelegate ?? ""}
-            onChange={(e) => setDelegate(e.target.value as Address)}
+function VotingAs({
+  voter,
+  delegate,
+  linked,
+  brokenLink,
+  choosing,
+  disabled,
+  input,
+  suggested,
+  onChoose,
+  onInput,
+  onPick,
+}: {
+  voter: Address;
+  delegate: Address;
+  /** This address already names the delegate on Ethereum: no picking here. */
+  linked: boolean;
+  /** Linked on Ethereum, but on Arbitrum One the delegate doesn't name this address. */
+  brokenLink: { names: Address | null } | null;
+  choosing: boolean;
+  disabled: boolean;
+  input: string;
+  suggested: Address[];
+  onChoose: () => void;
+  onInput: (value: string) => void;
+  onPick: (delegate: Address) => void;
+}) {
+  const self = isAddressEqual(voter, delegate);
+  const others = suggested.filter((d) => !isAddressEqual(d, delegate));
+  const invalid = choosing && input !== "" && !isAddress(input);
+  const header = (
+    <p>
+      Voting with the Arbitrum One votes delegated to <Addr value={delegate} />
+      {self ? (
+        " (this address)"
+      ) : (
+        <>
+          , from <Addr value={voter} />
+        </>
+      )}
+    </p>
+  );
+  if (linked && brokenLink)
+    return (
+      <div
+        className="space-y-2 text-sm"
+        data-testid="l1-vote-as"
+        data-linked="broken"
+      >
+        {header}
+        <div
+          data-testid="l1-vote-link-broken"
+          className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2"
+        >
+          <p className="font-medium">Your address pairing is broken</p>
+          <p className="text-xs text-muted-foreground">
+            On Ethereum this address is paired with <Addr value={delegate} />,
+            but on Arbitrum One <Addr value={delegate} />{" "}
+            {brokenLink.names ? (
+              <>
+                names <Addr value={brokenLink.names} /> as its Ethereum address
+              </>
+            ) : (
+              "hasn't named this address as its Ethereum address"
+            )}
+            . Votes from this address won&apos;t count on new proposals until
+            both sides name each other again.
+          </p>
+          <Button asChild size="sm" variant="outline">
+            <Link
+              href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+              data-testid="l1-vote-fix-link"
+            >
+              Fix pairing
+            </Link>
+          </Button>
+        </div>
+      </div>
+    );
+  if (linked)
+    return (
+      <div
+        className="space-y-1 text-sm"
+        data-testid="l1-vote-as"
+        data-linked="true"
+      >
+        {header}
+        <p className="text-xs text-muted-foreground">
+          {self
+            ? "Paired on Ethereum with the same address on Arbitrum One."
+            : "Paired on Ethereum with this Arbitrum One address."}{" "}
+          <Link
+            href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+            data-testid="l1-vote-change-delegate"
+            className="underline"
           >
-            {choices.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+            Change pairing
+          </Link>
+        </p>
+      </div>
+    );
+  return (
+    <div className="space-y-2 text-sm" data-testid="l1-vote-as">
+      {header}
+      {others.length > 0 && (
+        <ul className="space-y-1" data-testid="l1-vote-suggested">
+          {others.map((d) => (
+            <li
+              key={d}
+              className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+            >
+              <span className="flex-1">
+                On Arbitrum One, <Addr value={d} /> named this address as its
+                Ethereum address.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="l1-vote-use-suggested"
+                data-delegate={d}
+                disabled={disabled}
+                onClick={() => onPick(d)}
+              >
+                Vote with its votes
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {choosing ? (
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">
+            Your Arbitrum One address that holds the votes (for example a Safe)
+          </span>
+          <input
+            data-testid="l1-vote-delegate-input"
+            className="w-full rounded border bg-background p-2 font-mono"
+            placeholder="0x…"
+            value={input}
+            disabled={disabled}
+            aria-invalid={invalid}
+            onChange={(e) => onInput(e.target.value.trim())}
+          />
+          {invalid && (
+            <span
+              data-testid="l1-vote-delegate-invalid"
+              className="block text-xs text-destructive"
+            >
+              Enter a full address: 0x followed by 40 hex characters.
+            </span>
+          )}
         </label>
+      ) : (
+        <button
+          type="button"
+          data-testid="l1-vote-choose-delegate"
+          className="text-xs text-muted-foreground underline"
+          onClick={onChoose}
+          disabled={disabled}
+        >
+          Are your votes on a different Arbitrum One address, like a Safe?
+        </button>
+      )}
+      {(!self || choosing) && (
+        <button
+          type="button"
+          data-testid="l1-vote-use-own"
+          className="block text-xs text-muted-foreground underline"
+          onClick={() => onPick(voter)}
+          disabled={disabled}
+        >
+          Use the votes delegated to this same address instead
+        </button>
+      )}
+    </div>
+  );
+}
+
+type CopyCtx = {
+  chainId: number;
+  head: bigint;
+  delegate: Address;
+  voter: Address;
+};
+
+const short = (a: Address) => shortenAddress(a);
+
+/** What to tell the voter when the chain says the vote can't go ahead. All of it is this app's text. */
+export function blockerCopy(
+  blocker: LaterVoteBlocker,
+  ctx: CopyCtx
+): { title: string; body: string; registration?: boolean; rpc?: boolean } {
+  switch (blocker.code) {
+    case "NOT_STARTED": {
+      const at = estimateL1BlockDate(
+        Number(blocker.snapshotBlock),
+        Number(ctx.head),
+        ctx.chainId
+      );
+      return {
+        title: "Voting hasn't started",
+        body: `Voting opens at Ethereum block ${blocker.snapshotBlock.toLocaleString()} (about ${at.toLocaleString()}).`,
+      };
+    }
+    case "NOT_LOCKED":
+      return {
+        title: "Waiting for the first vote",
+        body: "Voting on this site opens after the first vote. The first vote is cast by script and locks the snapshot that sets everyone's voting power. Check back later.",
+      };
+    case "CLOSED":
+      return {
+        title: "Voting has closed",
+        body:
+          blocker.state === ENDED_UNLOCKED
+            ? "Voting ended without a first vote, so the snapshot was never locked and no votes count."
+            : `This proposal is ${blocker.state.toLowerCase()}.`,
+      };
+    case "ALREADY_VOTED":
+      return {
+        title: "You've voted",
+        body: "This address has already voted on this proposal.",
+      };
+    case "OTHER_L1_ADDRESS":
+      return {
+        title: "Paired with another Ethereum address",
+        body: `For this proposal, ${short(ctx.delegate)} votes from ${short(blocker.registered)}. Connect that wallet to vote.`,
+      };
+    case "NO_VOTING_POWER":
+      return {
+        title: "No voting power for this proposal",
+        body: `${short(ctx.delegate)} had no delegated ARB at the snapshot (Arbitrum One block ${blocker.l2Block.toLocaleString()}).`,
+      };
+    case "NEEDS_L2_CLAIM": {
+      const why = blocker.delegateIsContract
+        ? `${short(ctx.delegate)} is a contract, so it can't sign for this address. On Arbitrum One it has to name ${short(ctx.voter)} as its Ethereum address.`
+        : blocker.claimed
+          ? `On Arbitrum One, ${short(ctx.delegate)} names ${short(blocker.claimed)} as its Ethereum address, not ${short(ctx.voter)}.`
+          : `On Arbitrum One, ${short(ctx.delegate)} hasn't named ${short(ctx.voter)} as its Ethereum address.`;
+      return {
+        title: "Finish pairing your addresses first",
+        body: `${why} Only pairings made before the snapshot count for this proposal.`,
+        registration: true,
+      };
+    }
+    case "L2_UNREADABLE":
+      return {
+        title: "Couldn't read Arbitrum One",
+        body: `Your vote is proven against Arbitrum One state at block ${blocker.l2Block.toLocaleString()}, which needs an archive node. Your Arbitrum RPC couldn't serve it (${blocker.detail}).`,
+        rpc: true,
+      };
+  }
+}
+
+function Blocked({
+  blocker,
+  ctx,
+  onOpenRpcSettings,
+}: {
+  blocker: LaterVoteBlocker;
+  ctx: CopyCtx;
+  onOpenRpcSettings: () => void;
+}) {
+  const copy = blockerCopy(blocker, ctx);
+  return (
+    <div
+      data-testid="l1-vote-blocked"
+      data-code={blocker.code}
+      className="space-y-2"
+    >
+      <p className="text-sm font-medium">{copy.title}</p>
+      <p className="text-sm text-muted-foreground">{copy.body}</p>
+      {copy.registration && (
+        <Button asChild variant="outline">
+          <Link
+            href={registrationHref({
+              arbitrum: ctx.delegate,
+              ethereum: ctx.voter,
+            })}
+          >
+            Finish pairing
+          </Link>
+        </Button>
+      )}
+      {copy.rpc && (
+        <Button variant="outline" onClick={onOpenRpcSettings}>
+          Open RPC settings
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function stepCopy(
+  kind: VoteStepKind,
+  vote: ReadyVote | null,
+  ctx: CopyCtx,
+  supportLabel: string
+): { text: string; cost: string } {
+  switch (kind) {
+    case "sign":
+      return {
+        // Only asked of an EOA delegate voting from its own address.
+        text: "Sign a message pairing this address with the same address on Arbitrum One",
+        cost: "Free",
+      };
+    case "proofs":
+      return {
+        text: "Submit your voting power proof to Ethereum",
+        cost: "1 transaction",
+      };
+    case "claim": {
+      const replaces = vote?.l1Claim?.replaces;
+      return {
+        text: replaces
+          ? `Re-pair this address on Ethereum from ${short(replaces)} to ${short(ctx.delegate)}`
+          : isAddressEqual(ctx.delegate, ctx.voter)
+            ? "Pair this address with the same address on Arbitrum One"
+            : `Pair this address with your Arbitrum One address ${short(ctx.delegate)}`,
+        cost: "1 transaction, one time",
+      };
+    }
+    case "vote":
+      return { text: `Cast your ${supportLabel} vote`, cost: "1 transaction" };
+  }
+}
+
+function Ready({
+  vote,
+  rows,
+  running,
+  support,
+  supportLabel,
+  onSupport,
+  onVote,
+  l2BlockTime,
+  ctx,
+}: {
+  vote: ReadyVote | null;
+  rows: RunRow[];
+  running: boolean;
+  support: number;
+  supportLabel: string;
+  onSupport: (value: number) => void;
+  onVote: () => void;
+  l2BlockTime: Date | null;
+  ctx: CopyCtx;
+}) {
+  const shown: RunRow[] =
+    rows.length > 0
+      ? rows
+      : vote
+        ? voteSteps(vote).map((kind) => ({ kind, status: "todo" }))
+        : [];
+  const signatures = shown.filter((r) => r.kind === "sign").length;
+  const transactions = shown.length - signatures;
+  const power = vote
+    ? Number(formatUnits(vote.votingPower, 18)).toLocaleString()
+    : null;
+
+  return (
+    <div className="space-y-4">
+      {vote && power && (
+        <p className="text-sm" data-testid="l1-vote-power">
+          Voting power: <strong>{power} ARB</strong>
+          <span className="text-muted-foreground">
+            {" "}
+            delegated on Arbitrum One at block {vote.l2Block.toLocaleString()}
+            {l2BlockTime ? ` (${l2BlockTime.toLocaleDateString()})` : ""}
+          </span>
+        </p>
       )}
 
       <div className="flex gap-2" role="radiogroup" aria-label="Support">
@@ -440,9 +1035,11 @@ function VotePanel({
           <Button
             key={s.value}
             type="button"
+            role="radio"
+            aria-checked={support === s.value}
             data-testid={`l1-vote-support-${s.label.toLowerCase()}`}
             variant={support === s.value ? "default" : "outline"}
-            onClick={() => setSupport(s.value)}
+            onClick={() => onSupport(s.value)}
             disabled={running}
           >
             {s.label}
@@ -450,174 +1047,90 @@ function VotePanel({
         ))}
       </div>
 
-      {power && (
-        <p className="text-sm" data-testid="l1-vote-power">
-          Voting power at the snapshot: <strong>{power} ARB</strong>
+      <div className="space-y-3 rounded-md border bg-muted/30 p-3">
+        <p className="text-sm text-muted-foreground">
+          {running
+            ? "Follow the prompts in your wallet:"
+            : "When you vote, your wallet will ask you to:"}
         </p>
-      )}
-
-      {unsafe ? (
-        <div
-          data-testid="l1-vote-unsafe"
-          className="text-sm text-destructive space-y-1"
-        >
-          <p className="font-semibold">
-            The vote plan asked for a transaction this site doesn&apos;t
-            recognise, so nothing was sent.
-          </p>
-          <ul className="list-disc pl-4 text-xs">
-            {unsafe.violations.map((v) => (
-              <li key={v}>{v}</li>
-            ))}
-          </ul>
-        </div>
-      ) : planError && !running ? (
-        <p data-testid="l1-vote-error" className="text-sm text-destructive">
-          Could not load what is left to send ({planError.message}). Retrying…
-        </p>
-      ) : null}
-
-      {shown?.blockers.length ? (
-        <ul
-          data-testid="l1-vote-blockers"
-          className="text-sm text-destructive space-y-1"
-        >
-          {shown.blockers.map((b) => (
-            <li key={b.code} data-code={b.code}>
-              {b.message}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {ownRpcs && proofUnavailable ? (
-        <p
-          data-testid="l1-vote-archive-hint"
-          className="text-xs text-muted-foreground"
-        >
-          A vote is proven against Arbitrum state from about a week ago. If this
-          keeps failing, your Arbitrum RPC is probably not an archive node.
-        </p>
-      ) : null}
-
-      {(indexerTrouble || unsafe) && !ownRpcs ? (
-        <Button
-          type="button"
-          variant="outline"
-          data-testid="l1-vote-use-own-rpcs"
-          onClick={() => setSource("own")}
-        >
-          Build my vote with my own RPCs instead
-        </Button>
-      ) : null}
-
-      {!running && shown && !shown.blockers.length && !unsafe && (
-        <ol className="text-sm space-y-1" data-testid="l1-vote-plan">
-          {shown.steps.map((s) => (
-            <li key={s.kind} data-kind={s.kind}>
-              {s.label}
-              {s.calls && s.calls.length > 1
-                ? ` (${s.calls.length} calls)`
-                : ""}
-            </li>
-          ))}
-          <li data-kind="vote">Cast your vote</li>
+        <ol className="text-sm" data-testid="l1-vote-steps">
+          {shown.map((row, i) => {
+            const copy = stepCopy(row.kind, vote, ctx, supportLabel);
+            const active =
+              row.status === "wallet" || row.status === "confirming";
+            return (
+              <li
+                key={row.kind}
+                data-kind={row.kind}
+                data-status={row.status}
+                className="relative flex items-start gap-3 pb-4 last:pb-0"
+              >
+                {i < shown.length - 1 && (
+                  <span
+                    aria-hidden
+                    className="absolute left-3 top-7 bottom-1 w-px -translate-x-1/2 bg-border"
+                  />
+                )}
+                <StepMarker
+                  n={i + 1}
+                  state={
+                    row.status === "done" ? "done" : active ? "active" : "todo"
+                  }
+                />
+                <span className="flex-1 space-y-0.5 pt-0.5">
+                  <span
+                    className={
+                      row.status === "done"
+                        ? "block text-muted-foreground"
+                        : "block"
+                    }
+                  >
+                    {copy.text}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    {row.status === "wallet"
+                      ? "Confirm in your wallet…"
+                      : row.status === "confirming"
+                        ? "Confirming on Ethereum…"
+                        : copy.cost}
+                  </span>
+                  {row.tx && <TxLink hash={row.tx} chainId={ctx.chainId} />}
+                </span>
+              </li>
+            );
+          })}
         </ol>
-      )}
+      </div>
 
-      {steps.length > 0 && (
-        <ol className="text-sm space-y-1" data-testid="l1-vote-progress">
-          {steps.map((s) => (
-            <li
-              key={s.key}
-              data-kind={s.key}
-              data-status={s.status}
-              className="flex items-center gap-2"
-            >
-              {s.status === "done" ? (
-                <CheckCircle2 className="h-4 w-4 text-green-600" />
-              ) : running ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Circle className="h-4 w-4" />
-              )}
-              {s.label}
-            </li>
-          ))}
-        </ol>
-      )}
-
-      {voteTx ? (
-        <p
-          data-testid="l1-vote-done"
-          className="text-sm text-green-700 break-all"
-        >
-          Vote cast: {voteTx}
-        </p>
-      ) : (
+      <div className="flex flex-wrap items-center gap-3">
         <Button
           data-testid="l1-vote-submit"
-          onClick={vote}
-          disabled={
-            running ||
-            !!stopReason ||
-            !!unsafe ||
-            !shown ||
-            shown.blockers.length > 0
-          }
+          onClick={onVote}
+          disabled={running || !vote}
         >
-          {running ? "Voting…" : "Vote"}
+          {running ? "Voting…" : `Vote ${supportLabel}`}
         </Button>
-      )}
-
-      <details
-        className="text-xs space-y-2"
-        open={ownRpcs}
-        data-testid="l1-vote-advanced"
-      >
-        <summary className="cursor-pointer text-muted-foreground">
-          Advanced: vote without the indexer
-        </summary>
-        <label className="flex items-center gap-2 pt-2">
-          <input
-            type="checkbox"
-            data-testid="l1-vote-own-rpcs"
-            checked={ownRpcs}
-            disabled={running}
-            onChange={(e) => setSource(e.target.checked ? "own" : "indexer")}
-          />
-          <span>Build my vote myself, with my own RPCs</span>
-        </label>
-        {ownRpcs && (
-          <div className="space-y-2">
-            <p className="text-muted-foreground">
-              The plan is built in this browser from your Ethereum RPC (in
-              settings) and an Arbitrum archive RPC, with the same code the
-              indexer runs. The indexer is not used.
-            </p>
-            <label className="block space-y-1">
-              <span>Arbitrum archive RPC</span>
-              <input
-                data-testid="l1-vote-archive-rpc"
-                type="url"
-                className="w-full rounded border bg-background p-2 font-mono"
-                placeholder="https://… (needs state from about a week ago)"
-                value={storedArchiveRpc}
-                onChange={(e) => setArchiveRpc(e.target.value.trim())}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span>Delegate (Arbitrum One), if not yourself</span>
-              <input
-                data-testid="l1-vote-delegate-input"
-                className="w-full rounded border bg-background p-2 font-mono"
-                placeholder={address}
-                value={delegateInput}
-                onChange={(e) => setDelegateInput(e.target.value.trim())}
-              />
-            </label>
-          </div>
+        {!running && (
+          <span
+            data-testid="l1-vote-count"
+            className="text-xs text-muted-foreground"
+          >
+            {signatures ? "1 signature and " : ""}
+            {transactions} transaction{transactions === 1 ? "" : "s"}
+          </span>
         )}
+      </div>
+
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer">Why several steps?</summary>
+        <p className="pt-2">
+          Votes on Ethereum count Arbitrum One voting power as of the
+          proposal&apos;s snapshot. Your delegate&apos;s power, and which
+          Ethereum address votes for it, are proven to the governor with Merkle
+          proofs of Arbitrum state that the contract checks itself. Proofs are
+          recorded once per delegate per proposal. Linking this address to its
+          delegate on Ethereum is needed once per address.
+        </p>
       </details>
     </div>
   );

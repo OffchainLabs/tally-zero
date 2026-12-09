@@ -1,7 +1,7 @@
-// The indexer's L1 voting surface, read through the same-origin proxy. Vote plans and
-// registration status are read live from the chain by the indexer, so they are never cached.
+// The indexer's L1 voting surface, read through the same-origin proxy. Registration status is
+// read live from the chain by the indexer, so it is never cached. Votes don't use the indexer:
+// see lib/l1-voting/later-vote.ts.
 
-import type { VotePlan } from "@offchainlabs/l1-voting-proving";
 import type { Address, Hex } from "viem";
 
 const BASE = "/api/governance-indexer/api/l1-voting";
@@ -17,13 +17,6 @@ export interface L1VotingDeployment {
   rollup: Address;
   multicall3: Address;
 }
-
-// Plans come from the same library the indexer builds them with.
-export type {
-  VotePlan,
-  PlanStep as VotePlanStep,
-  StepKind as VotePlanStepKind,
-} from "@offchainlabs/l1-voting-proving";
 
 export interface ClaimRecord {
   source: string;
@@ -66,14 +59,4 @@ export const l1VotingApi = {
   registration: (delegate: Address) =>
     get<DelegateRegistration>(`/registrations/${delegate}`),
   registrations: () => get<RegisteredDelegate[]>("/registrations"),
-  votePlan: (
-    proposalId: string,
-    delegate: Address,
-    l1Voter: Address,
-    signature?: Hex
-  ) => {
-    const query = new URLSearchParams({ delegate, l1Voter });
-    if (signature) query.set("signature", signature);
-    return get<VotePlan>(`/vote-plan/${proposalId}?${query.toString()}`);
-  },
 };
