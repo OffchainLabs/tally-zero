@@ -800,6 +800,34 @@ describe("run lifetime and repeated sends", () => {
     expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
   });
 
+  it("never sends a mined step again, even when the RPC stays behind past its retries", async () => {
+    // After the L1 claim mines, the next four reads still predate it: more than one fresh()
+    // gives up on, so the run sees the claim listed as missing once more.
+    let before: LaterVote | null = null;
+    let lagging = 4;
+    mocks.readLaterVote.mockImplementation(
+      async (
+        _deps: unknown,
+        input: { delegate: Address; l1Voter: Address }
+      ) => {
+        const vote = readVote(input.delegate, input.l1Voter);
+        if (sends().length === 0) before = vote;
+        else if (lagging > 0 && before) {
+          lagging--;
+          return { ...before, head: chain.head - BigInt(1) };
+        }
+        return vote;
+      }
+    );
+    renderPanel();
+    await voteWhenReady();
+    await screen.findByTestId("l1-vote-done", {}, { timeout: 15_000 });
+    const data = sends().map((s) => s.data);
+    expect(new Set(data).size).toBe(data.length);
+    expect(sends().map((s) => s.to)).toEqual([deployment.l1DelegateMapping]);
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+  }, 20_000);
+
   it("goes on when a step fails because another account already did it", async () => {
     Object.assign(voterState(VOTER), { votesProven: false });
     // The proof transaction reverts: someone proved the same votes first.
