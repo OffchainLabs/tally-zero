@@ -68,6 +68,21 @@ keeps live images, recent uploads and legacy keys. Verify any uploads reported
 as `unverified` after the indexer recovers. Run reconciliation regularly so an
 abandoned upload is collected even if its owner never uploads again.
 
+Use the pending cleanup queue for confirmed profile removals or replacements,
+including legacy keys. After all serving frontend deployments use the current
+avatar writer, run these from the respective repositories using approved
+indexer database and Blob credentials. Keep the files outside the checkouts in
+a private directory with `umask 077`.
+
+1. In the indexer package, run `pnpm exec tsx scripts/avatar-cleanup.ts list > pending.json`.
+   For the next page, pass the last ID as a second argument after `list`.
+2. In Tally Zero, preview with `pnpm avatars:reconcile --pending pending.json`.
+   After checking the preview, add `--receipt receipt.json` to apply.
+3. In the indexer package, run
+   `pnpm exec tsx scripts/avatar-cleanup.ts acknowledge receipt.json`.
+   The receipt contains only successfully deleted records. Retry any
+   unverified items. Dispose of both private files after use.
+
 ## License
 
 See upstream [TallyZero](https://github.com/withtally/tally-zero) repository.

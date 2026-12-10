@@ -59,8 +59,10 @@ export async function commitAvatar({
   const { url } = await putAvatar(address, bytes, contentType);
 
   let outcome: AvatarCommit;
+  let receiptId: string | undefined;
   try {
     const update = await replaceAvatar(cookie, url, previousPicture);
+    receiptId = update.headers.get("x-avatar-cleanup-id") ?? undefined;
     outcome = update.ok
       ? { kind: "committed", url }
       : { kind: "rejected", status: update.status };
@@ -81,7 +83,7 @@ export async function commitAvatar({
         if (response.ok) {
           const me = (await response.json()) as MeResponse;
           if (sessionSubject(me)?.toLowerCase() === address.toLowerCase()) {
-            await deletePendingAvatar(cookie, me, previousPicture);
+            await deletePendingAvatar(cookie, me, previousPicture, receiptId);
           }
         }
       } catch {
@@ -121,6 +123,7 @@ export async function removeAvatar(
   picture: string
 ): Promise<AvatarRemoval> {
   let me: MeResponse;
+  let receiptId: string | undefined;
   try {
     const response = await indexerFetch("/api/me", { cookie });
     if (!response.ok) return { kind: "upstream", response };
@@ -137,6 +140,7 @@ export async function removeAvatar(
       return { kind: "unreachable", error };
     }
     if (!cleared.ok) return { kind: "upstream", response: cleared };
+    receiptId = cleared.headers.get("x-avatar-cleanup-id") ?? undefined;
     try {
       const fresh = await indexerFetch("/api/me", { cookie });
       if (!fresh.ok) return { kind: "upstream", response: fresh };
@@ -158,7 +162,7 @@ export async function removeAvatar(
   }
 
   try {
-    await deletePendingAvatar(cookie, me, picture);
+    await deletePendingAvatar(cookie, me, picture, receiptId);
   } catch {
     return { kind: "cleanup-failed" };
   }
@@ -169,19 +173,21 @@ export async function removeAvatar(
 async function deletePendingAvatar(
   cookie: string,
   me: MeResponse,
-  picture: string
+  picture: string,
+  receiptId?: string
 ) {
   if (me.profile.picture === picture) return;
   const item = me.pendingAvatarCleanup?.find(
     (entry) => entry.picture === picture
   );
-  if (!item) return;
+  const id = item?.id ?? receiptId;
+  if (!id) return;
   await deleteAvatar(me.address, picture);
   const response = await indexerFetch("/api/me/avatar/cleanup", {
     cookie,
     method: "DELETE",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id: item.id }),
+    body: JSON.stringify({ id }),
   });
   if (!response.ok)
     throw new Error("Avatar cleanup could not be acknowledged.");

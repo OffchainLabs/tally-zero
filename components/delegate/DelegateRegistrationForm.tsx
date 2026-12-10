@@ -62,7 +62,6 @@ export function DelegateRegistrationForm() {
   // source of truth for it — never a form field.
   const picture = session?.profile.picture ?? null;
   const retryPicture = session?.pendingAvatarCleanup?.[0]?.picture;
-  const removalTarget = retryPicture ?? picture;
   const canRemoveName = Boolean(
     session?.profile.name || session?.ownedFields.includes("name")
   );
@@ -85,8 +84,8 @@ export function DelegateRegistrationForm() {
     }
   }
 
-  async function onRemoveAvatar() {
-    if (!removalTarget || !subject) return;
+  async function onRemoveAvatar(removalTarget: string) {
+    if (!subject) return;
     setAvatarAction("remove");
     try {
       await siweApi.removeAvatar(removalTarget);
@@ -170,19 +169,26 @@ export function DelegateRegistrationForm() {
                   {avatarAction === "upload" ? "Uploading…" : "Upload"}
                   <Upload className="ml-1 h-4 w-4" />
                 </Button>
-                {removalTarget && (
+                {picture && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     disabled={busy}
-                    onClick={onRemoveAvatar}
+                    onClick={() => void onRemoveAvatar(picture)}
                   >
-                    {avatarAction === "remove"
-                      ? "Removing…"
-                      : retryPicture
-                        ? "Retry avatar removal"
-                        : "Remove avatar"}
+                    Remove avatar
+                  </Button>
+                )}
+                {retryPicture && retryPicture !== picture && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void onRemoveAvatar(retryPicture)}
+                  >
+                    Retry avatar removal
                   </Button>
                 )}
                 <input
