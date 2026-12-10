@@ -158,8 +158,7 @@ describe("ContenderProfileLoader", () => {
         2
       )
     );
-    await act(async () => {});
-    expect(shown()).toEqual(picked);
+    await waitFor(() => expect(shown()).toEqual(picked));
     expect(api.getPublicCandidateProfile).toHaveBeenCalledTimes(1);
     expect(api.listElections).not.toHaveBeenCalled();
   });
@@ -168,6 +167,7 @@ describe("ContenderProfileLoader", () => {
     // Back/Forward can restore a server payload from before the withdrawal.
     indexer({ [ELECTION_5]: liveProfile(ELECTION_5) });
     renderLoader({ ...picked, name: "Withdrawn" });
+    expect(screen.queryByText("Withdrawn", { exact: false })).toBeNull();
 
     await waitFor(() =>
       expect(screen.getByTestId("profile").textContent).toBe("fallback")
@@ -229,11 +229,11 @@ describe("ContenderProfileLoader", () => {
     );
   });
 
-  it("shows a profile without an election as the server picked it", async () => {
+  it("withholds a profile without an election to verify", async () => {
     const legacy = { ...picked, electionId: undefined };
     renderLoader(legacy);
     await act(async () => {});
-    expect(shown()).toEqual(legacy);
+    expect(shown()).toBeNull();
     expect(api.getPublicCandidateProfile).not.toHaveBeenCalled();
   });
 
@@ -268,17 +268,19 @@ describe("ContenderProfileLoader for Alejandro's individual membership", () => {
   };
 
   it("preserves the original submission alongside current membership", async () => {
-    api.getPublicCandidateProfile.mockImplementation(async (_election, _address, version) =>
-      liveOf(version === 1 ? original : current)
+    api.getPublicCandidateProfile.mockImplementation(
+      async (_election, _address, version) =>
+        liveOf(version === 1 ? original : current)
     );
     renderLoader(current, address, original);
 
-    const currentSection = screen.getByRole("region", {
+    const currentSection = await screen.findByRole("region", {
       name: "Current Council membership",
     });
-    const originalSection = screen
-      .getByText("Original candidate profile — Immunefi")
-      .closest("details")!;
+    const summary = await screen.findByText(
+      "Original candidate profile — Immunefi"
+    );
+    const originalSection = summary.closest("details")!;
     expect(originalSection.open).toBe(false);
     fireEvent.click(
       within(originalSection).getByText("Original candidate profile — Immunefi")
@@ -296,13 +298,14 @@ describe("ContenderProfileLoader for Alejandro's individual membership", () => {
   });
 
   it("hides the archived profile when only the replacement is still published", async () => {
-    api.getPublicCandidateProfile.mockImplementation(async (_election, _address, version) =>
-      version === 1 ? null : liveOf(current)
+    api.getPublicCandidateProfile.mockImplementation(
+      async (_election, _address, version) =>
+        version === 1 ? null : liveOf(current)
     );
     renderLoader(current, address, original);
 
-    await waitFor(() => expect(screen.queryByText(/Original candidate profile/)).toBeNull());
-    expect(screen.getByTestId("profile").textContent).toBe("Current member|Individual");
+    await screen.findByText("Current member|Individual");
+    expect(screen.queryByText(/Original candidate profile/)).toBeNull();
   });
 
   it("does not show another address's registration snapshot", async () => {

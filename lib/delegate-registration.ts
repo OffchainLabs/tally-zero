@@ -1,4 +1,4 @@
-import type { ProfileFields } from "@/lib/siwe/types";
+import type { ProfileFields, ProfilePatch } from "@/lib/siwe/types";
 
 /** Focus areas a delegate may pick, per the registration design. */
 export const MAX_FOCUS_AREAS = 3;
@@ -55,20 +55,34 @@ export function toRegistrationForm(
 export function toProfilePatch(
   form: DelegateRegistrationForm,
   initial: DelegateRegistrationForm
-): Partial<ProfileFields> {
-  const patch: Partial<ProfileFields> = {};
-  for (const field of ["name", "twitter", "discourseUsername", "bio", "statement"] as const) {
+): ProfilePatch {
+  const patch: ProfilePatch = {};
+  const clearFields: (keyof ProfileFields)[] = [];
+  for (const field of [
+    "name",
+    "twitter",
+    "discourseUsername",
+    "bio",
+    "statement",
+  ] as const) {
     const value = form[field].trim();
-    if (value !== initial[field].trim()) patch[field] = value || null;
+    if (value === initial[field].trim()) continue;
+    if (value) patch[field] = value;
+    else clearFields.push(field);
   }
-  if (patch.discourseUsername !== undefined) patch.discourseProfileLink = null;
-  if (form.focusAreas.length !== initial.focusAreas.length ||
-      form.focusAreas.some((area, i) => area !== initial.focusAreas[i])) {
-    patch.issues = form.focusAreas.length > 0 ? form.focusAreas : null;
+  if (patch.discourseUsername !== undefined)
+    clearFields.push("discourseProfileLink");
+  if (
+    form.focusAreas.length !== initial.focusAreas.length ||
+    form.focusAreas.some((area, i) => area !== initial.focusAreas[i])
+  ) {
+    if (form.focusAreas.length > 0) patch.issues = form.focusAreas;
+    else clearFields.push("issues");
   }
   if (form.isSeekingDelegation !== initial.isSeekingDelegation) {
     patch.isSeekingDelegation = form.isSeekingDelegation;
   }
+  if (clearFields.length > 0) patch.clearFields = clearFields;
   return patch;
 }
 

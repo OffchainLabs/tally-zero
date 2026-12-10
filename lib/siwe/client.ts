@@ -14,7 +14,7 @@ import type {
   KnownSafe,
   MeResponse,
   MyCandidateProfile,
-  ProfileFields,
+  ProfilePatch,
   ProfilePatchResult,
 } from "./types";
 
@@ -132,7 +132,7 @@ export const siweApi = {
     return response.blob();
   },
 
-  patchProfile(patch: Partial<ProfileFields>): Promise<ProfilePatchResult> {
+  patchProfile(patch: ProfilePatch): Promise<ProfilePatchResult> {
     return send<ProfilePatchResult>("/api/me/profile", "PATCH", patch);
   },
 

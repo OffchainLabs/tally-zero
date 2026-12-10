@@ -91,20 +91,30 @@ describe("validateRegistrationForm", () => {
 });
 
 describe("toProfilePatch", () => {
-  it("sends null for cleared strings so the indexer hides them", () => {
-    const patch = toProfilePatch(VALID, form({
-      bio: "Bio", twitter: "handle", statement: "Statement", focusAreas: ["Treasury"],
-    }));
-    expect(patch.bio).toBeNull();
-    expect(patch.twitter).toBeNull();
-    expect(patch.statement).toBeNull();
-    expect(patch.issues).toBeNull();
+  it("explicitly hides cleared fields", () => {
+    const patch = toProfilePatch(
+      VALID,
+      form({
+        bio: "Bio",
+        twitter: "handle",
+        statement: "Statement",
+        focusAreas: ["Treasury"],
+      })
+    );
+    expect(patch.clearFields).toEqual([
+      "twitter",
+      "bio",
+      "statement",
+      "issues",
+    ]);
   });
 
   it("hides the Discourse profile link when the username is cleared", () => {
-    const patch = toProfilePatch(VALID, form({ discourseUsername: "imported" }));
-    expect(patch.discourseUsername).toBeNull();
-    expect(patch).toHaveProperty("discourseProfileLink", null);
+    const patch = toProfilePatch(
+      VALID,
+      form({ discourseUsername: "imported" })
+    );
+    expect(patch.clearFields).toEqual(["discourseUsername"]);
   });
 
   it("hides the Discourse profile link when the username changes", () => {
@@ -112,7 +122,7 @@ describe("toProfilePatch", () => {
       form({ discourseUsername: "renamed" }),
       form({ discourseUsername: "imported" })
     );
-    expect(patch).toHaveProperty("discourseProfileLink", null);
+    expect(patch.clearFields).toEqual(["discourseProfileLink"]);
   });
 
   it("keeps the Discourse profile link while the username is unchanged", () => {
@@ -139,7 +149,10 @@ describe("toProfilePatch", () => {
   });
 
   it("sends a changed seeking-delegation flag, including when false", () => {
-    expect(toProfilePatch(VALID, form({ isSeekingDelegation: true })).isSeekingDelegation).toBe(false);
+    expect(
+      toProfilePatch(VALID, form({ isSeekingDelegation: true }))
+        .isSeekingDelegation
+    ).toBe(false);
     expect(
       toProfilePatch({ ...VALID, isSeekingDelegation: true }, form())
         .isSeekingDelegation
@@ -148,8 +161,9 @@ describe("toProfilePatch", () => {
 
   it("omits an unedited bio even when another tab may have cleared it", () => {
     const initial = form({ name: "Delegate", bio: "Original bio" });
-    expect(toProfilePatch({ ...initial, twitter: "new-handle" }, initial))
-      .toEqual({ twitter: "new-handle" });
+    expect(
+      toProfilePatch({ ...initial, twitter: "new-handle" }, initial)
+    ).toEqual({ twitter: "new-handle" });
   });
 });
 

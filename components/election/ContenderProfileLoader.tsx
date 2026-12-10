@@ -32,17 +32,31 @@ function useLiveCandidate(
   address: string,
   candidate: TallyElectionCandidate | null | undefined
 ) {
-  const picked = candidate?.address.toLowerCase() === address.toLowerCase()
-    ? candidate
-    : null;
+  const picked =
+    candidate?.address.toLowerCase() === address.toLowerCase()
+      ? candidate
+      : null;
   const version = picked?.version ?? 1;
-  const live = usePublicCandidateProfile(picked?.electionId ?? null, address, version);
-  if (!picked?.electionId) return picked;
-  if (live.isError) return null;
-  if (!live.isSuccess) return picked;
+  const live = usePublicCandidateProfile(
+    picked?.electionId ?? null,
+    address,
+    version
+  );
+  if (
+    !picked?.electionId ||
+    !live.isFetchedAfterMount ||
+    live.isFetching ||
+    !live.isSuccess
+  ) {
+    return null;
+  }
   const current = live.data;
-  if (current?.electionId !== picked.electionId || current.version !== version ||
-    current.address.toLowerCase() !== address.toLowerCase()) return null;
+  if (
+    current?.electionId !== picked.electionId ||
+    current.version !== version ||
+    current.address.toLowerCase() !== address.toLowerCase()
+  )
+    return null;
   return withLiveContent(picked, current);
 }
 
@@ -111,7 +125,8 @@ export function ContenderProfileLoader({
           <div className="mt-4 space-y-4">
             <p className="text-sm text-muted-foreground">
               Immunefi&apos;s original registration for the September 2025
-              Security Council election, with its published wording and skill ratings.
+              Security Council election, with its published wording and skill
+              ratings.
             </p>
             <ContenderProfile
               address={address}

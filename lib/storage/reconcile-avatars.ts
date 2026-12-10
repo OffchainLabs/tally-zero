@@ -3,7 +3,48 @@ import { del, list } from "@vercel/blob";
 import { indexerFetch } from "@/lib/indexer/server";
 import { AVATAR_STAGING_GRACE_MS } from "@/lib/profile/avatar";
 
-import { AVATAR_BLOB_PREFIX, isExpiredAvatarKey } from "./index";
+import {
+  AVATAR_BLOB_PREFIX,
+  isExpiredAvatarKey,
+  isOwnedBlobAvatar,
+} from "./index";
+
+type CleanupRecord = { id: string; address: string; picture: string };
+
+export async function reconcilePendingAvatars(
+  token: string,
+  records: CleanupRecord[],
+  apply: boolean
+) {
+  const ready: string[] = [];
+  let unverified = 0;
+  let stale = 0;
+  for (const { id, address, picture } of records) {
+    try {
+      if (!isOwnedBlobAvatar(address, picture))
+        throw new Error("Unexpected avatar key.");
+      const response = await indexerFetch(`/api/profiles/${address}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Avatar lookup failed.");
+      const current: { picture?: unknown } = await response.json();
+      if (
+        current.picture === picture ||
+        (current.picture !== null && typeof current.picture !== "string")
+      ) {
+        throw new Error("Avatar may still be current.");
+      }
+      stale++;
+      if (apply) {
+        await del(picture, { token });
+        ready.push(id);
+      }
+    } catch {
+      unverified++;
+    }
+  }
+  return { ready, stale, unverified };
+}
 
 export async function reconcileAvatars(token: string, apply: boolean) {
   const cutoff = Date.now() - AVATAR_STAGING_GRACE_MS;
@@ -18,7 +59,8 @@ export async function reconcileAvatars(token: string, apply: boolean) {
       const parts = /^(0x[a-f0-9]{40})\/([^/]+)$/.exec(key);
       if (!parts) return [];
       const [, owner, imageKey] = parts;
-      return isExpiredAvatarKey(imageKey, cutoff) && blob.uploadedAt.getTime() < cutoff
+      return isExpiredAvatarKey(imageKey, cutoff) &&
+        blob.uploadedAt.getTime() < cutoff
         ? [{ url: blob.url, owner }]
         : [];
     });
@@ -27,7 +69,8 @@ export async function reconcileAvatars(token: string, apply: boolean) {
     for (let offset = 0; offset < owners.length; offset += 25) {
       const batch = owners.slice(offset, offset + 25);
       const verified = await readCurrentPictures(batch);
-      for (const [owner, picture] of verified) currentPictures.set(owner, picture);
+      for (const [owner, picture] of verified)
+        currentPictures.set(owner, picture);
     }
 
     const stale = oldUploads.filter(({ owner, url }) => {
@@ -38,7 +81,10 @@ export async function reconcileAvatars(token: string, apply: boolean) {
     });
     result.stale += stale.length;
     if (apply && stale.length > 0) {
-      await del(stale.map(({ url }) => url), { token });
+      await del(
+        stale.map(({ url }) => url),
+        { token }
+      );
       result.deleted += stale.length;
     }
     cursor = page.hasMore ? page.cursor : undefined;
@@ -54,7 +100,10 @@ async function readCurrentPictures(addresses: string[]) {
     const res = await indexerFetch(`/api/tally/delegate-summaries?${query}`, {
       cache: "no-store",
     });
-    if (!res.ok || res.headers.get("x-avatar-reference-policy") !== "expiring-v1") {
+    if (
+      !res.ok ||
+      res.headers.get("x-avatar-reference-policy") !== "expiring-v1"
+    ) {
       return pictures;
     }
     const body: unknown = await res.json();

@@ -256,9 +256,15 @@ describe("profile avatar removal", () => {
     );
   }
 
-  function current(picture: string | null) {
+  function current(picture: string | null, pending = false) {
     mocks.indexerFetch.mockResolvedValueOnce(
-      Response.json({ address: "0xAbC", profile: { picture } })
+      Response.json({
+        address: "0xAbC",
+        profile: { picture },
+        pendingAvatarCleanup: pending
+          ? [{ id: "queued", picture: STAGED }]
+          : [],
+      })
     );
   }
 
@@ -272,17 +278,28 @@ describe("profile avatar removal", () => {
     mocks.indexerFetch.mockResolvedValueOnce(
       new Response(null, { status: 204 })
     );
+    current(null, true);
+    mocks.indexerFetch.mockResolvedValueOnce(
+      new Response(null, { status: 204 })
+    );
 
     const response = await remove();
     expect(response.status).toBe(204);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(mocks.deleteAvatar).toHaveBeenCalledWith("0xAbC", STAGED);
-    expect(mocks.indexerFetch).toHaveBeenLastCalledWith("/api/me/avatar", {
+    expect(mocks.indexerFetch).toHaveBeenCalledWith("/api/me/avatar", {
       method: "PATCH",
       cookie: "siwe_session=token",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ picture: null, expectedPicture: STAGED }),
     });
+    expect(mocks.indexerFetch).toHaveBeenLastCalledWith(
+      "/api/me/avatar/cleanup",
+      expect.objectContaining({
+        method: "DELETE",
+        body: JSON.stringify({ id: "queued" }),
+      })
+    );
   });
 
   it.each([429, 503])(
@@ -318,13 +335,17 @@ describe("profile avatar removal", () => {
     mocks.indexerFetch.mockResolvedValueOnce(
       new Response(null, { status: 204 })
     );
+    current(null, true);
     mocks.deleteAvatar.mockRejectedValueOnce(new Error("storage unavailable"));
     expect((await remove()).status).toBe(502);
 
-    current(null);
+    current("https://example.test/new.png", true);
+    mocks.indexerFetch.mockResolvedValueOnce(
+      new Response(null, { status: 204 })
+    );
     expect((await remove()).status).toBe(204);
     expect(mocks.deleteAvatar).toHaveBeenCalledTimes(2);
     expect(mocks.deleteAvatar).toHaveBeenLastCalledWith("0xAbC", STAGED);
-    expect(mocks.indexerFetch).toHaveBeenCalledTimes(3);
+    expect(mocks.indexerFetch).toHaveBeenCalledTimes(5);
   });
 });

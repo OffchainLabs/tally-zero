@@ -81,7 +81,8 @@ export function useCandidateProfile(electionId: string) {
 
   const save = useMutation({
     mutationFn: (fields: CandidateProfileFields) => {
-      if (!effectiveAddress) throw new Error("Sign in to save a candidate profile.");
+      if (!effectiveAddress)
+        throw new Error("Sign in to save a candidate profile.");
       return siweApi.putCandidateProfile(electionId, fields, effectiveAddress);
     },
     // The session may have switched subjects while the save was in flight.
@@ -170,5 +171,6 @@ export function usePublicCandidateProfile(
       : skipToken,
     staleTime: 0,
     gcTime: 0,
+    refetchOnMount: "always",
   });
 }

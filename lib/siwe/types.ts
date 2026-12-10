@@ -20,6 +20,12 @@ export type ResolvedProfile = ProfileFields & {
   sources: Record<keyof ProfileFields, ProfileSource>;
 };
 
+export type ProfilePatch = Partial<ProfileFields> & {
+  clearFields?: (keyof ProfileFields)[];
+};
+
+export type PendingAvatarCleanup = { id: string; picture: string };
+
 // GET /api/me. `safes` is a bare address list here; the enriched form (owners,
 // threshold) only comes from GET /api/auth/safes — don't conflate the two.
 // `actingAs` and `effectiveAddress` are absent from indexers without act-as;
@@ -30,6 +36,7 @@ export type MeResponse = {
   effectiveAddress?: string;
   profile: ResolvedProfile;
   ownedFields: string[];
+  pendingAvatarCleanup?: PendingAvatarCleanup[];
   safes: string[];
 };
 

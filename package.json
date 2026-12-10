@@ -6,7 +6,6 @@
     "dev": "next dev",
     "build": "next build",
     "vote-history:fetch": "tsx scripts/fetch-vote-history.ts",
-    "avatars:upload": "tsx scripts/upload-governance-avatars.ts",
     "avatars:reconcile": "tsx scripts/reconcile-avatars.ts",
     "abis:sync:l1-voting": "tsx scripts/sync-l1-voting-abis.ts",
     "cache:build:delegates": "npx gov-tracker delegates --output data/delegate-cache.json",

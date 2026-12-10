@@ -27,7 +27,7 @@ import {
   validateRegistrationForm,
   type DelegateRegistrationForm as FormState,
 } from "@/lib/delegate-registration";
-import { siweApi, SiweApiError } from "@/lib/siwe/client";
+import { siweApi } from "@/lib/siwe/client";
 import { sessionSubject } from "@/lib/siwe/subject";
 
 const STATEMENT_PLACEHOLDER =
@@ -43,10 +43,6 @@ export function DelegateRegistrationForm() {
   const [avatarAction, setAvatarAction] = useState<"upload" | "remove" | null>(
     null
   );
-  const [avatarRemovalRetry, setAvatarRemovalRetry] = useState<{
-    address: string;
-    picture: string;
-  } | null>(null);
   const [showErrors, setShowErrors] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const initial = useRef<{ subject: string; form: FormState } | null>(null);
@@ -65,10 +61,8 @@ export function DelegateRegistrationForm() {
   // The upload route commits `picture` itself, so the session is the only
   // source of truth for it — never a form field.
   const picture = session?.profile.picture ?? null;
-  const retryPicture = avatarRemovalRetry?.address === subject
-    ? avatarRemovalRetry?.picture
-    : undefined;
-  const removalTarget = picture ?? retryPicture;
+  const retryPicture = session?.pendingAvatarCleanup?.[0]?.picture;
+  const removalTarget = retryPicture ?? picture;
   const canRemoveName = Boolean(
     session?.profile.name || session?.ownedFields.includes("name")
   );
@@ -96,15 +90,9 @@ export function DelegateRegistrationForm() {
     setAvatarAction("remove");
     try {
       await siweApi.removeAvatar(removalTarget);
-      setAvatarRemovalRetry(null);
       await refreshSession().catch(() => {});
       toast("Avatar removed.");
     } catch (err) {
-      if (err instanceof SiweApiError && err.status === 409) {
-        setAvatarRemovalRetry(null);
-      } else {
-        setAvatarRemovalRetry({ address: subject, picture: removalTarget });
-      }
       await refreshSession().catch(() => {});
       toast(err instanceof Error ? err.message : "Could not remove avatar.");
     } finally {
@@ -192,7 +180,9 @@ export function DelegateRegistrationForm() {
                   >
                     {avatarAction === "remove"
                       ? "Removing…"
-                      : picture ? "Remove avatar" : "Retry avatar removal"}
+                      : retryPicture
+                        ? "Retry avatar removal"
+                        : "Remove avatar"}
                   </Button>
                 )}
                 <input

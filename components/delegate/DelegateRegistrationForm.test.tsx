@@ -14,7 +14,9 @@ vi.mock("@/hooks/use-siwe", () => ({ useSiwe }));
 vi.mock("@/components/siwe/SiweGate", () => ({
   SiweGate: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("@/components/form/MarkdownEditor", () => ({ MarkdownEditor: () => null }));
+vi.mock("@/components/form/MarkdownEditor", () => ({
+  MarkdownEditor: () => null,
+}));
 vi.mock("sonner", () => ({ toast: vi.fn() }));
 
 afterEach(() => {
@@ -26,19 +28,34 @@ it("retries storage deletion after the picture disappears from the profile", asy
   const address = `0x${"1".repeat(40)}`;
   const picture = "https://example.test/avatar.png";
   const refreshSession = vi.fn(async () => {});
-  const removeAvatar = vi.spyOn(siweApi, "removeAvatar")
+  const removeAvatar = vi
+    .spyOn(siweApi, "removeAvatar")
     .mockRejectedValueOnce(new Error("Storage unavailable"))
     .mockResolvedValueOnce(undefined);
-  useSiwe.mockReturnValue({ session: { address, profile: { picture }, ownedFields: [] }, refreshSession });
+  useSiwe.mockReturnValue({
+    session: { address, profile: { picture }, ownedFields: [] },
+    refreshSession,
+  });
   const view = render(<DelegateRegistrationForm />);
 
   fireEvent.click(view.getByRole("button", { name: "Remove avatar" }));
   await waitFor(() => expect(refreshSession).toHaveBeenCalled());
-  useSiwe.mockReturnValue({ session: { address, profile: { picture: null }, ownedFields: [] }, refreshSession });
-  view.rerender(<DelegateRegistrationForm />);
+  useSiwe.mockReturnValue({
+    session: {
+      address,
+      profile: { picture: null },
+      ownedFields: [],
+      pendingAvatarCleanup: [{ id: "pending", picture }],
+    },
+    refreshSession,
+  });
+  view.unmount();
+  const reopened = render(<DelegateRegistrationForm />);
 
-  expect(view.queryByTestId("profile-avatar-preview")).toBeNull();
-  fireEvent.click(await view.findByRole("button", { name: "Retry avatar removal" }));
-  await waitFor(() => expect(view.queryByRole("button", { name: "Retry avatar removal" })).toBeNull());
+  expect(reopened.queryByTestId("profile-avatar-preview")).toBeNull();
+  fireEvent.click(
+    await reopened.findByRole("button", { name: "Retry avatar removal" })
+  );
+  await waitFor(() => expect(refreshSession).toHaveBeenCalledTimes(2));
   expect(removeAvatar.mock.calls).toEqual([[picture], [picture]]);
 });

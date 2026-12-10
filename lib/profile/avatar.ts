@@ -68,17 +68,33 @@ export async function commitAvatar({
     outcome = { kind: "unreachable", error };
   }
 
-  const uncertain = outcome.kind === "unreachable" ||
+  const uncertain =
+    outcome.kind === "unreachable" ||
     (outcome.kind === "rejected" && outcome.status >= 500);
-  if (outcome.kind === "committed" ||
-    (uncertain && await avatarIsCurrent(cookie, address, url))) {
-    await collect(address, { garbage: previousPicture, live: url });
+  if (
+    outcome.kind === "committed" ||
+    (uncertain && (await avatarIsCurrent(cookie, address, url)))
+  ) {
+    if (previousPicture) {
+      try {
+        const response = await indexerFetch("/api/me", { cookie });
+        if (response.ok) {
+          const me = (await response.json()) as MeResponse;
+          if (sessionSubject(me)?.toLowerCase() === address.toLowerCase()) {
+            await deletePendingAvatar(cookie, me, previousPicture);
+          }
+        }
+      } catch {
+        console.error("Failed to process pending avatar cleanup.");
+      }
+    }
     await sweep(address, url);
     return { kind: "committed", url };
   }
   // A definitive rejection leaves the staged object unused. The reconciliation
   // command can collect uncertain objects after the grace period.
-  if (!uncertain) await collect(address, { garbage: url, live: previousPicture });
+  if (!uncertain)
+    await collect(address, { garbage: url, live: previousPicture });
   return outcome;
 }
 
@@ -87,18 +103,18 @@ async function avatarIsCurrent(cookie: string, address: string, url: string) {
     const response = await indexerFetch("/api/me", { cookie });
     if (!response.ok) return false;
     const me = (await response.json()) as MeResponse;
-    return sessionSubject(me)?.toLowerCase() === address.toLowerCase() &&
-      me.profile.picture === url;
+    return (
+      sessionSubject(me)?.toLowerCase() === address.toLowerCase() &&
+      me.profile.picture === url
+    );
   } catch {
     return false;
   }
 }
 
 /**
- * Clear the profile picture, then delete the stored image. The profile is
- * updated first, as in `commitAvatar`, so a rejected or failed update leaves
- * the live avatar intact. A cleared profile with `picture` still stored is a
- * retry after a failed delete, so the image is deleted then.
+ * Clear the profile picture and process the indexer's durable deletion record.
+ * A retry can finish deleting a superseded image while leaving the live one alone.
  */
 export async function removeAvatar(
   cookie: string,
@@ -113,8 +129,7 @@ export async function removeAvatar(
     return { kind: "unreachable", error };
   }
 
-  if (me.profile.picture !== null) {
-    if (me.profile.picture !== picture) return { kind: "changed" };
+  if (me.profile.picture === picture) {
     let cleared: Response;
     try {
       cleared = await replaceAvatar(cookie, null, picture);
@@ -122,15 +137,54 @@ export async function removeAvatar(
       return { kind: "unreachable", error };
     }
     if (!cleared.ok) return { kind: "upstream", response: cleared };
+    try {
+      const fresh = await indexerFetch("/api/me", { cookie });
+      if (!fresh.ok) return { kind: "upstream", response: fresh };
+      const updated = (await fresh.json()) as MeResponse;
+      if (
+        sessionSubject(updated) !== sessionSubject(me) ||
+        updated.profile.picture === picture
+      ) {
+        return { kind: "changed" };
+      }
+      me = updated;
+    } catch (error) {
+      return { kind: "unreachable", error };
+    }
+  } else if (
+    !me.pendingAvatarCleanup?.some((entry) => entry.picture === picture)
+  ) {
+    return { kind: "changed" };
   }
 
   try {
-    await deleteAvatar(me.address, picture);
+    await deletePendingAvatar(cookie, me, picture);
   } catch {
     return { kind: "cleanup-failed" };
   }
-  await sweep(me.address, null);
+  await sweep(me.address, me.profile.picture);
   return { kind: "removed" };
+}
+
+async function deletePendingAvatar(
+  cookie: string,
+  me: MeResponse,
+  picture: string
+) {
+  if (me.profile.picture === picture) return;
+  const item = me.pendingAvatarCleanup?.find(
+    (entry) => entry.picture === picture
+  );
+  if (!item) return;
+  await deleteAvatar(me.address, picture);
+  const response = await indexerFetch("/api/me/avatar/cleanup", {
+    cookie,
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: item.id }),
+  });
+  if (!response.ok)
+    throw new Error("Avatar cleanup could not be acknowledged.");
 }
 
 /**

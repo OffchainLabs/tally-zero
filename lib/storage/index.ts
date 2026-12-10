@@ -109,6 +109,11 @@ function isOwnedBy(
   return imageKey === undefined || IMAGE_KEY.test(imageKey);
 }
 
+export function isOwnedBlobAvatar(address: string, picture: string): boolean {
+  const target = parseAvatarUrl(picture);
+  return target?.driver === "blob" && isOwnedBy(target, address);
+}
+
 /**
  * Delete this address's uploads stored before `uploadedBefore`, except `keep`.
  * Collects images staged by commits whose outcome was unknown (timeout, 5xx).
@@ -134,8 +139,11 @@ export async function deleteStaleAvatars(
       });
       for (const blob of page.blobs) {
         const key = blob.pathname.split("/").at(-1) ?? "";
-        if (blob.url !== keep && blob.uploadedAt < uploadedBefore &&
-            isExpiredAvatarKey(key, uploadedBefore.getTime())) {
+        if (
+          blob.url !== keep &&
+          blob.uploadedAt < uploadedBefore &&
+          isExpiredAvatarKey(key, uploadedBefore.getTime())
+        ) {
           stale.push(blob.url);
         }
       }

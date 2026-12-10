@@ -47,6 +47,7 @@ export function useSiwe() {
         nonce,
         uri: window.location.origin,
         version: "1",
+        expirationTime: new Date(Date.now() + 10 * 60_000),
         statement: "Sign in to manage your Arbitrum governance profile.",
       });
       const signature = await signMessageAsync({ message });

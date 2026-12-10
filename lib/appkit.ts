@@ -10,6 +10,7 @@ import type { CreateConnectorFn } from "wagmi";
 import { baseAccount } from "wagmi/connectors";
 
 import { isL1VotingChainId, localChains } from "@/config/chains";
+import { siteConfig } from "@/config/site";
 
 // Single source of truth for the Reown AppKit modal config, shared by the
 // normal provider (Web3ModalProviderInner) and the test-wallet provider so the
@@ -28,7 +29,7 @@ export const APPKIT_NETWORKS: [AppKitNetwork, ...AppKitNetwork[]] = [
 export const APPKIT_METADATA = {
   name: "Arbitrum Governance",
   description: "Decentralized voting platform for onchain governance",
-  url: "https://alt.gov.arbitrum.foundation",
+  url: siteConfig.url,
   icons: ["/favicon/favicon.ico"],
 };
 
