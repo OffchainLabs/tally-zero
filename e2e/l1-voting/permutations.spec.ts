@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
 
 import { recordedPage, saveVideos, type Wallet } from "./recording";
+import { chooseSide } from "./registration-page";
 import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
@@ -99,9 +100,7 @@ async function expectBlocker(p: Page, code: string) {
 
 /** Vote for a delegate other than the one the connected address claimed on Ethereum. */
 async function chooseDelegate(p: Page, delegate: string) {
-  await panelOf(p)
-    .getByTestId("l1-vote-choose-delegate")
-    .click({ timeout: 120_000 });
+  await panelOf(p).getByTestId("l1-vote-change").click({ timeout: 120_000 });
   await panelOf(p).getByTestId("l1-vote-delegate-input").fill(delegate);
 }
 
@@ -161,7 +160,7 @@ test("registration: an EOA names a separate voting address, which accepts on Eth
     "same",
     { timeout: 120_000 }
   );
-  await owner.getByTestId("l1-reg-l1-voter").fill(w.sepVoter.address);
+  await chooseSide(owner, "l1-reg-l1-voter", w.sepVoter.address);
   await owner.getByTestId("l1-reg-l2-submit").click();
   await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
     "data-names",
@@ -277,8 +276,20 @@ test("voting: with every proof already in place, only the vote is left", async (
   await sc("prove-only", w.proven.key, ids.main);
   const p = await recordedPage(browser, w.proven, page(ids.main));
   const steps = panelOf(p).getByTestId("l1-vote-steps");
-  await expect(steps.locator("li")).toHaveCount(1, { timeout: 120_000 });
-  await expect(steps.locator('[data-kind="vote"]')).toBeVisible();
+  // Every spec step still shows; the ones on chain say so.
+  await expect(steps.locator("li")).toHaveCount(4, { timeout: 120_000 });
+  for (const kind of ["votes", "address", "claim"])
+    await expect(steps.locator(`[data-kind="${kind}"]`)).toHaveAttribute(
+      "data-status",
+      "before"
+    );
+  await expect(steps.locator('[data-kind="vote"]')).toHaveAttribute(
+    "data-status",
+    "todo"
+  );
+  await expect(panelOf(p).getByTestId("l1-vote-count")).toHaveText(
+    "1 transaction"
+  );
   await vote(p, "abstain");
 });
 
@@ -315,10 +326,10 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
     SAFE_OWNER_1,
     "/delegates/l1-registration"
   );
-  await owner.getByTestId("l1-reg-delegate").fill(SAFE);
+  await chooseSide(owner, "l1-reg-delegate", SAFE);
 
   async function safeClaim(l1Voter: string) {
-    await owner.getByTestId("l1-reg-l1-voter").fill(l1Voter);
+    await chooseSide(owner, "l1-reg-l1-voter", l1Voter);
     await owner.getByTestId("l1-reg-safe-prepare").click();
     const hash = (await owner
       .getByTestId("safe-tx-hash")

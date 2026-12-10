@@ -12,6 +12,7 @@
 import { expect, test } from "@playwright/test";
 
 import { recordedPage, saveVideos, type Wallet } from "./recording";
+import { chooseSide } from "./registration-page";
 import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
@@ -61,7 +62,7 @@ test("an EOA names a separate voting address, which accepts on Ethereum", async 
     "same",
     { timeout: 120_000 }
   );
-  await owner.getByTestId("l1-reg-l1-voter").fill(w.sepVoter.address);
+  await chooseSide(owner, "l1-reg-l1-voter", w.sepVoter.address);
   await owner.getByTestId("l1-reg-l2-submit").click();
   await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
     "data-names",
@@ -107,10 +108,10 @@ test("a Safe revokes its voting address, then names a new one", async ({
     SAFE_OWNER_1,
     "/delegates/l1-registration"
   );
-  await owner.getByTestId("l1-reg-delegate").fill(SAFE);
+  await chooseSide(owner, "l1-reg-delegate", SAFE);
 
   async function safeClaim(l1Voter: string) {
-    await owner.getByTestId("l1-reg-l1-voter").fill(l1Voter);
+    await chooseSide(owner, "l1-reg-l1-voter", l1Voter);
     await owner.getByTestId("l1-reg-safe-prepare").click();
     const hash = (await owner
       .getByTestId("safe-tx-hash")

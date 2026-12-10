@@ -11,6 +11,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
+import { chooseSide } from "./registration-page";
 import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
@@ -67,8 +68,8 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
     DEV_WALLETS.profile,
     "/delegates/l1-registration"
   );
-  await first.getByTestId("l1-reg-delegate").fill(SAFE);
-  await first.getByTestId("l1-reg-l1-voter").fill(voter.address);
+  await chooseSide(first, "l1-reg-delegate", SAFE);
+  await chooseSide(first, "l1-reg-l1-voter", voter.address);
   await first.getByTestId("l1-reg-safe-prepare").click();
   const safeTxHash = (await first
     .getByTestId("safe-tx-hash")
@@ -98,8 +99,8 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
     DEV_WALLETS.second,
     "/delegates/l1-registration"
   );
-  await second.getByTestId("l1-reg-delegate").fill(SAFE);
-  await second.getByTestId("l1-reg-l1-voter").fill(voter.address);
+  await chooseSide(second, "l1-reg-delegate", SAFE);
+  await chooseSide(second, "l1-reg-l1-voter", voter.address);
   await second.getByTestId("l1-reg-safe-prepare").click();
   await expect(second.getByTestId("safe-tx-hash")).toHaveText(safeTxHash);
   await expect(owner(second, DEV_WALLETS.profile.address)).toHaveAttribute(
