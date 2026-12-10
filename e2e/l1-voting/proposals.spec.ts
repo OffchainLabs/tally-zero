@@ -64,12 +64,13 @@ test("setup: a small delegate and two fresh proposals", async () => {
   test.setTimeout(30 * 60_000);
   small = await sc("new-delegate");
   await sc("settle");
-  const pending = await sc("propose-l1", "pending list case");
-  ids.pending = pending.proposalId;
-  descriptions.pending = pending.description;
+  // Mine the active proposal first so its setup does not activate the pending one.
   const active = await sc("propose-l1", "active list case", "active");
   ids.active = active.proposalId;
   descriptions.active = active.description;
+  const pending = await sc("propose-l1", "pending list case");
+  ids.pending = pending.proposalId;
+  descriptions.pending = pending.description;
   const listed = await api<any[]>("/api/tally/proposals");
   governor = listed.find(
     (p) => p.governorType === "L1_VOTING" && p.proposalId === ids.active
