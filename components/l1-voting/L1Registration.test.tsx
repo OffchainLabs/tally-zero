@@ -68,6 +68,8 @@ const chain = {
   l1: new Map<string, Address>(),
   code: new Map<string, Hex>(),
   owners: new Map<string, Address[]>(),
+  /** Voting power on Arbitrum One; 5M ARB for any address not set. */
+  votes: new Map<string, bigint>(),
 };
 
 const mocks = vi.hoisted(() => ({
@@ -84,6 +86,7 @@ const mocks = vi.hoisted(() => ({
   registration: vi.fn(),
   /** The Safe the SIWE session acts as, if any. */
   actingAs: null as string | null,
+  sessionSafes: [] as string[],
   /** DelegateMapping.claimed reads so far; failClaimed(n) makes the nth one (from 0) reject. */
   claimedReads: 0,
   failClaimed: null as ((n: number) => boolean) | null,
@@ -97,7 +100,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/env", () => ({ env: mocks.env }));
 vi.mock("@/hooks/use-siwe", () => ({
-  useSiwe: () => ({ actingAs: mocks.actingAs }),
+  useSiwe: () => ({
+    actingAs: mocks.actingAs,
+    session: { safes: mocks.sessionSafes },
+  }),
 }));
 vi.mock("sonner", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
@@ -180,7 +186,10 @@ vi.mock("wagmi", () => ({
       }
       if (functionName === "l2TokenAddress") return TOKEN;
       if (functionName === "getVotes")
-        return BigInt(5) * BigInt(10) ** BigInt(24);
+        return (
+          chain.votes.get(args![0]!.toLowerCase()) ??
+          BigInt(5) * BigInt(10) ** BigInt(24)
+        );
       throw new Error(`unexpected read ${functionName}`);
     },
     waitForTransactionReceipt: async () => ({ status: "success" }),
@@ -251,6 +260,7 @@ beforeEach(() => {
   mocks.deploymentUnavailable = false;
   mocks.params = new URLSearchParams();
   mocks.actingAs = null;
+  mocks.sessionSafes = [];
   mocks.claimedReads = 0;
   mocks.failClaimed = null;
   mocks.ownersGate = null;
@@ -260,6 +270,7 @@ beforeEach(() => {
   chain.l2.clear();
   chain.code.clear();
   chain.owners.clear();
+  chain.votes.clear();
   chain.code.set(SAFE.toLowerCase(), "0x6080");
   chain.owners.set(SAFE.toLowerCase(), [ALICE, BOB]);
   sessionStorage.clear();
@@ -312,13 +323,26 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-step-ethereum")).toBeNull();
   });
 
-  it("opens on the Safe a signed-in owner is acting as, not on the owner alone", async () => {
+  it("preselects the Safe a signed-in owner is acting as, on what the Safe names", async () => {
     mocks.actingAs = SAFE.toLowerCase();
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
     renderPage();
     expect(await status()).toBe("half");
     expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(shown("l1-reg-l1-voter")).toBe(ALICE);
-    expect(screen.getByTestId("l1-reg-step-arbitrum")).toBeTruthy();
+    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(
+      screen
+        .getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+        .getAttribute("aria-checked")
+    ).toBe("true");
+  });
+
+  it("acting as a Safe that names nobody, leaves its Ethereum side to choose", async () => {
+    mocks.actingAs = SAFE.toLowerCase();
+    renderPage();
+    expect(await screen.findByTestId("l1-reg-l1-voter-input")).toBeTruthy();
+    expect(shown("l1-reg-delegate")).toBe(SAFE);
+    expect(screen.queryByTestId("l1-reg-status")).toBeNull();
   });
 
   it("says so when the wallet's own claims can't be read, instead of showing a fresh pair", async () => {
@@ -634,16 +658,97 @@ describe("pairing states", () => {
     ).toEqual({ arbitrum: OTHER, ethereum: OTHER });
   });
 
-  it("restores a saved pair for an owner of its Safe", async () => {
+  it("opens an owner on its own pairing, and brings a saved Safe pair back when it picks the Safe", async () => {
     sessionStorage.setItem(
       STORAGE_KEYS.L1_PAIRING_DRAFT,
       JSON.stringify({ arbitrum: SAFE, ethereum: VOTER })
     );
     connect(BOB);
     renderPage();
-    expect(await status()).toBe("half");
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
+    expect(await status()).toBe("same");
+    expect(shown("l1-reg-delegate")).toBe(BOB);
+    expect(screen.queryByTestId("l1-reg-start-over")).toBeNull();
+    fireEvent.click(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    );
+    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
     expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(await status()).toBe("half");
+  });
+
+  it("a Safe owner picks whose votes to pair: its own or the Safe's", async () => {
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    chain.votes.set(
+      ALICE.toLowerCase(),
+      BigInt(601) * BigInt(10) ** BigInt(24)
+    );
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    renderPage();
+    expect(await status()).toBe("same");
+    const own = await screen.findByTestId(
+      `l1-reg-whose-${ALICE.toLowerCase()}`
+    );
+    const safe = screen.getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`);
+    expect(own.getAttribute("aria-checked")).toBe("true");
+    expect(safe.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect(own.textContent).toMatch(/601M ARB/));
+    expect(own.textContent).toMatch(/Connected wallet/);
+    expect(safe.textContent).toMatch(/Safe · you own it.*5M ARB/);
+
+    fireEvent.click(safe);
+    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
+    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(await status()).toBe("half");
+    // The same button: the card switched without dropping to the loading skeleton.
+    expect(safe.isConnected).toBe(true);
+    expect(safe.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByTestId(`l1-reg-whose-${ALICE.toLowerCase()}`));
+    await waitFor(async () => expect(await status()).toBe("same"));
+    expect(shown("l1-reg-delegate")).toBe(ALICE);
+  });
+
+  it("offers no Safe the wallet doesn't own, and no picker without one", async () => {
+    const notOwned = getAddress("0x5afe00000000000000000000000000000000cafe");
+    chain.code.set(notOwned.toLowerCase(), "0x6080");
+    chain.owners.set(notOwned.toLowerCase(), [BOB]);
+    mocks.sessionSafes = [notOwned.toLowerCase()];
+    renderPage();
+    expect(await status()).toBe("same");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
+  });
+
+  it("warns a wallet with votes of its own that naming a Safe on Ethereum swaps them for the Safe's", async () => {
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    chain.votes.set(
+      ALICE.toLowerCase(),
+      BigInt(601) * BigInt(10) ** BigInt(24)
+    );
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    fireEvent.click(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    );
+    const note = await screen.findByTestId("l1-reg-own-votes");
+    expect(screen.getByTestId("l1-reg-step-ethereum").contains(note)).toBe(
+      true
+    );
+    expect(note.textContent).toMatch(
+      /Connected wallet has 601M ARB of voting power of its own on Arbitrum One\. On Ethereum an address votes with one Arbitrum One address's votes, so once it names 0x5afe.*there, it votes with 0x5afe.*'s votes instead of its own\./i
+    );
+  });
+
+  it("doesn't warn about own votes when the wallet has none", async () => {
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    chain.votes.set(ALICE.toLowerCase(), BigInt(0));
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    fireEvent.click(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    );
+    await screen.findByTestId("l1-reg-l1-submit");
+    expect(screen.queryByTestId("l1-reg-own-votes")).toBeNull();
   });
 
   it("connected as a Safe that names nobody, leaves the Ethereum side empty", async () => {
