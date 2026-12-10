@@ -1,39 +1,78 @@
 "use client";
 
-import Link from "next/link";
-import type { Address } from "viem";
+import { ExternalLink } from "lucide-react";
+import { type Address, isAddressEqual } from "viem";
+import { useAccount } from "wagmi";
 
 import { useAddressDisplayRecord } from "@/lib/delegate-cache";
+import { getAddressExplorerUrl } from "@/lib/explorer-utils";
 import { shortenAddress } from "@/lib/format-utils";
 
-/** A delegate's display name with its short address, or the short address alone. */
+/**
+ * The explorer page for an address on the chain it's about: Etherscan for an Ethereum address,
+ * Arbiscan for an Arbitrum One address. The local chains link there too (they have no explorer
+ * of their own), so those pages show mainnet data, not the local state.
+ */
+export function addressExplorerHref(
+  address: Address,
+  on: "ethereum" | "arbitrum"
+): string {
+  return getAddressExplorerUrl(
+    address,
+    on === "ethereum" ? "ethereum" : "arb1"
+  );
+}
+
+/**
+ * A delegate's display name with its short address, or the short address alone, linked to the
+ * block explorer of the chain it's about. The connected wallet shows as a "Connected wallet"
+ * pill instead (its address is in the link and the tooltip).
+ */
 export function AddressName({
   address,
-  link = false,
+  on,
 }: {
   address: Address;
-  /** Link to the delegate's page. */
-  link?: boolean;
+  /** Which chain's explorer to link to. */
+  on: "ethereum" | "arbitrum";
 }) {
+  const { address: connected } = useAccount();
   const record = useAddressDisplayRecord(address);
   const short = shortenAddress(address);
-  const body = record?.label ? (
-    <>
-      {record.label}{" "}
-      <span className="font-mono text-xs text-muted-foreground">{short}</span>
-    </>
-  ) : (
-    <span className="font-mono">{short}</span>
-  );
-  return link ? (
-    <Link
-      href={`/delegates/${address.toLowerCase()}`}
-      className="text-primary hover:underline"
+  const isConnected = !!connected && isAddressEqual(connected, address);
+  const href = addressExplorerHref(address, on);
+  if (isConnected)
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={address}
+        data-connected-wallet=""
+        className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 align-middle text-xs font-medium text-primary hover:bg-primary/20"
+      >
+        Connected wallet
+        <ExternalLink className="h-3 w-3" aria-hidden />
+      </a>
+    );
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
       title={address}
+      className="underline underline-offset-2"
     >
-      {body}
-    </Link>
-  ) : (
-    <span title={address}>{body}</span>
+      {record?.label ? (
+        <>
+          {record.label}{" "}
+          <span className="font-mono text-xs text-muted-foreground">
+            {short}
+          </span>
+        </>
+      ) : (
+        <span className="font-mono">{short}</span>
+      )}
+    </a>
   );
 }

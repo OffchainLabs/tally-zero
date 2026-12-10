@@ -2,15 +2,7 @@
 
 import { useAppKit } from "@reown/appkit/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  AlertTriangle,
-  ArrowRight,
-  Check,
-  Landmark,
-  Link2,
-  Vote,
-  Wallet,
-} from "lucide-react";
+import { AlertTriangle, Check, Clock, Link2, Wallet } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -24,8 +16,15 @@ import {
 } from "viem";
 import { useAccount, usePublicClient, useWriteContract } from "wagmi";
 
-import { AddressName } from "@/components/l1-voting/registration/AddressName";
+import {
+  AddressName,
+  addressExplorerHref,
+} from "@/components/l1-voting/registration/AddressName";
 import { SafeApprovals } from "@/components/l1-voting/registration/SafeApprovals";
+import {
+  HowEthereumReads,
+  WhyStepTwoIsOptional,
+} from "@/components/l1-voting/registration/StepInfo";
 import { TxButton, useTxActions } from "@/components/l1-voting/registration/tx";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -37,8 +36,6 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
-import { KeyValueRow } from "@/components/ui/KeyValueRow";
-import { Label } from "@/components/ui/Label";
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
@@ -49,16 +46,20 @@ import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
 import { useSiwe } from "@/hooks/use-siwe";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
-import { type DelegateRegistration, l1VotingApi } from "@/lib/l1-voting/api";
-import type { Pairing, PairingStatus } from "@/lib/l1-voting/pairing";
+import { l1VotingApi } from "@/lib/l1-voting/api";
+import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
+import type { PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
+import {
+  ARBITRUM_CONFIRMATION_DAYS,
+  ARBITRUM_CONFIRMATION_WORST_DAYS,
+  PAIRING_WINDOW_DAYS,
+} from "@/lib/l1-voting/timing";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
 const GET_VOTES_ABI = parseAbi([
   "function getVotes(address account) view returns (uint256)",
 ]);
-/** Arbitrum One assertions confirm about a week after they're posted. */
-const CONFIRMATION_DAYS = 7;
 
 type Pair = { arbitrum: string; ethereum: string };
 
@@ -176,7 +177,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ensureL2 = useEnsureChain(l2Id);
   const { writeContractAsync } = useWriteContract();
   // Signed in acting as a Safe: that Safe is the Arbitrum One address this owner is here for.
-  const { actingAs } = useSiwe();
+  // The session also lists the Safes the signer is known to own.
+  const { actingAs, session } = useSiwe();
 
   // The connected wallet's own claims and the indexer's suggestions, for the default pair.
   const ownEthereumSide = useQuery({
@@ -200,6 +202,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         args: [address],
       }) as Promise<Address>,
     enabled: !!l2,
+  });
+  // A contract on Arbitrum One (a Safe) lives on that chain only: the same address on Ethereum
+  // isn't its owners', so it never defaults to itself as the Ethereum side.
+  const ownArbitrumCode = useQuery({
+    queryKey: ["l1-voting", "l2-code", address],
+    queryFn: () => l2!.getCode({ address }),
+    enabled: !!l2,
+    staleTime: Infinity,
   });
   const registrations = useQuery({
     queryKey: ["l1-voting", "registrations"],
@@ -234,11 +244,66 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         }
       : null;
   });
-  const [userPair, setUserPair] = useState<Pair | null>(
-    () => linkPair ?? loadDraft()
+  const [userPair, setUserPair] = useState<Pair | null>(linkPair);
+  // The pair saved by an earlier wallet. It comes back on load only for one of its two addresses
+  // (the wallet switch between step 1 and step 2). An owner of its Arbitrum One Safe gets it back
+  // by picking that Safe under "Whose votes?". Any other wallet opens on its own pairing.
+  const [draft, setDraft] = useState<Pair | null>(() =>
+    linkPair ? null : loadDraft()
   );
+  const draftArbitrum = asAddress(draft?.arbitrum);
+  const draftHasWallet =
+    !!draft &&
+    [draft.arbitrum, draft.ethereum].some(
+      (side) => isAddress(side) && isAddressEqual(side, address)
+    );
+  // Safes this wallet may own: the session's, the one acted as, and the saved pair's. Each is
+  // offered under "Whose votes?" only once Arbitrum One confirms this wallet is an owner.
+  const safeCandidates = useMemo(() => {
+    const out: Address[] = [];
+    for (const value of [
+      ...(session?.safes ?? []),
+      actingAs,
+      draft?.arbitrum,
+    ]) {
+      const safe = asAddress(value);
+      if (!safe || isAddressEqual(safe, address)) continue;
+      if (!out.some((a) => isAddressEqual(a, safe))) out.push(safe);
+    }
+    return out;
+  }, [session?.safes, actingAs, draft?.arbitrum, address]);
+  const ownedSafes = useQuery({
+    queryKey: ["l1-voting", "owned-safes", address, safeCandidates],
+    queryFn: async () => {
+      const owned: Address[] = [];
+      for (const safe of safeCandidates) {
+        try {
+          if (signsWithOwnKey(await l2!.getCode({ address: safe }))) continue;
+          const value = await l2!.readContract({
+            address: safe,
+            abi: SAFE_ABI,
+            functionName: "getOwners",
+          });
+          if (
+            Array.isArray(value) &&
+            value.some((o) => isAddress(o) && isAddressEqual(o, address))
+          )
+            owned.push(safe);
+        } catch {
+          // A Safe that can't be read isn't offered.
+        }
+      }
+      return owned;
+    },
+    enabled: !!l2 && safeCandidates.length > 0,
+    retry: false,
+  });
+  const safes = useMemo(() => ownedSafes.data ?? [], [ownedSafes.data]);
   const [changing, setChanging] = useState(false);
   const [confirmChange, setConfirmChange] = useState(false);
+  // The side being chosen, and what's typed for it. The pair changes only on Continue.
+  const [choosing, setChoosing] = useState<Side | null>(null);
+  const [typed, setTyped] = useState("");
   // Step 1 replacing the Arbitrum address's current claim waits for a confirm, per pair.
   const [replaceConfirmedFor, setReplaceConfirmedFor] = useState<string | null>(
     null
@@ -261,6 +326,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const settled =
     !ownEthereumSide.isPending &&
     !ownArbitrumSide.isPending &&
+    !ownArbitrumCode.isPending &&
     !registrations.isPending;
   const defaultPair = useMemo((): Pair | null => {
     // A failed read is unknown, not "no claim": defaulting to {wallet, wallet} would show a paired
@@ -271,9 +337,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     const onArbitrum = nonZero(ownArbitrumSide.data);
     if (onEthereum) return { arbitrum: onEthereum, ethereum: address };
     if (onArbitrum) return { arbitrum: address, ethereum: onArbitrum };
-    const safe = asAddress(actingAs);
-    if (safe && !isAddressEqual(safe, address))
-      return { arbitrum: safe, ethereum: address };
+    // A contract on Arbitrum One that names nobody: the Ethereum side is still to choose.
+    if (!ownArbitrumCode.isError && !signsWithOwnKey(ownArbitrumCode.data))
+      return { arbitrum: address, ethereum: "" };
     if (namedBy.length > 0) return { arbitrum: "", ethereum: address };
     return { arbitrum: address, ethereum: address };
   }, [
@@ -282,12 +348,68 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ownArbitrumSide.isError,
     ownEthereumSide.data,
     ownArbitrumSide.data,
-    actingAs,
+    ownArbitrumCode.isError,
+    ownArbitrumCode.data,
     namedBy.length,
     address,
   ]);
-  const pair = userPair ?? defaultPair;
-  const pinned = userPair !== null;
+  // "Whose votes?": the Arbitrum One address picked there (the wallet itself or a Safe it owns),
+  // undefined until a pick. Before one, a Safe acted as is preselected.
+  const [picked, setPicked] = useState<Address | undefined>(undefined);
+  const actingSafe = asAddress(actingAs);
+  const forSafe =
+    picked !== undefined
+      ? isAddressEqual(picked, address)
+        ? null
+        : picked
+      : actingSafe && !isAddressEqual(actingSafe, address)
+        ? actingSafe
+        : null;
+  const l2ClaimQuery = (who: Address | null) => ({
+    queryKey: ["l1-voting", "l2-claim", who],
+    queryFn: () =>
+      l2!.readContract({
+        address: deployment.l2DelegateMapping,
+        abi: DelegateMappingAbi,
+        functionName: "claimed",
+        args: [who!],
+      }) as Promise<Address>,
+  });
+  const safeClaim = useQuery({
+    ...l2ClaimQuery(forSafe),
+    enabled: !!l2 && !!forSafe,
+  });
+  // A Safe opens on the Ethereum address it names today, so the page shows where it stands; else
+  // on the side saved for it; else the Ethereum side is still to choose.
+  const safePair = useMemo((): Pair | null => {
+    if (!forSafe || safeClaim.isPending) return null;
+    const named = safeClaim.isSuccess ? nonZero(safeClaim.data) : null;
+    if (named) return { arbitrum: forSafe, ethereum: named };
+    if (
+      draft &&
+      draftArbitrum &&
+      isAddressEqual(draftArbitrum, forSafe) &&
+      isAddress(draft.ethereum)
+    )
+      return { arbitrum: forSafe, ethereum: draft.ethereum };
+    return { arbitrum: forSafe, ethereum: "" };
+  }, [
+    forSafe,
+    safeClaim.isPending,
+    safeClaim.isSuccess,
+    safeClaim.data,
+    draft,
+    draftArbitrum,
+  ]);
+  const restored = draftHasWallet && picked === undefined ? draft : null;
+  const pair =
+    userPair ??
+    (picked !== undefined
+      ? forSafe
+        ? safePair
+        : defaultPair
+      : (restored ?? (forSafe ? safePair : defaultPair)));
+  const pinned = userPair !== null || restored !== null;
 
   const edit = (next: Pair) => {
     setUserPair(next);
@@ -295,9 +417,33 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   };
   const startOver = () => {
     clearDraft();
+    setDraft(null);
     setUserPair(null);
+    setPicked(address);
     setChanging(false);
     setConfirmChange(false);
+    setChoosing(null);
+  };
+  // A Safe's claim is read before switching to it, so the card changes in one step instead of
+  // dropping to the loading skeleton.
+  const [picking, setPicking] = useState(false);
+  const pick = async (option: Address) => {
+    if (!isAddressEqual(option, address) && l2) {
+      setPicking(true);
+      await queryClient.fetchQuery(l2ClaimQuery(option)).catch(() => undefined);
+      setPicking(false);
+    }
+    setUserPair(null);
+    setPicked(option);
+    setChanging(false);
+    setConfirmChange(false);
+    setChoosing(null);
+    setTyped("");
+  };
+  const choose = (side: Side, next?: Pair) => {
+    if (next) edit(next);
+    setChoosing(side);
+    setTyped("");
   };
 
   const arbitrum = asAddress(pair?.arbitrum);
@@ -337,9 +483,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
 
+  // The Arbitrum One side's owners if it's a Safe (none for an EOA): an owner acts for it.
   const { data: owners, isLoading: ownersLoading } = useQuery({
     queryKey: ["l1-voting", "safe-owners", arbitrum],
     queryFn: async () => {
+      if (signsWithOwnKey(await l2!.getCode({ address: arbitrum! }))) return [];
       const value = await l2!.readContract({
         address: arbitrum!,
         abi: SAFE_ABI,
@@ -347,7 +495,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       });
       return Array.isArray(value) ? (value as Address[]) : [];
     },
-    enabled: !!l2 && !!arbitrum && pairing?.arbitrumSigns === false,
+    enabled: !!l2 && !!arbitrum,
     retry: false,
   });
 
@@ -372,6 +520,33 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         args: [arbitrum!],
       }),
     enabled: !!l2 && !!token && !!arbitrum,
+  });
+  // The wallet's own voting power, and each owned Safe's, for "Whose votes?" and the step 2 note.
+  const { data: ownVotes } = useQuery({
+    queryKey: ["l1-voting", "votes-now", token, address],
+    queryFn: () =>
+      l2!.readContract({
+        address: token!,
+        abi: GET_VOTES_ABI,
+        functionName: "getVotes",
+        args: [address],
+      }),
+    enabled: !!l2 && !!token,
+  });
+  const { data: safeVotes } = useQuery({
+    queryKey: ["l1-voting", "votes-now-safes", token, safes],
+    queryFn: () =>
+      Promise.all(
+        safes.map((safe) =>
+          l2!.readContract({
+            address: token!,
+            abi: GET_VOTES_ABI,
+            functionName: "getVotes",
+            args: [safe],
+          })
+        )
+      ),
+    enabled: !!l2 && !!token && safes.length > 0,
   });
 
   const onSettled = useCallback(() => {
@@ -471,12 +646,32 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   }
 
   const status = pairing?.status;
-  const editable = !(status === "paired" && !changing);
-  const showSteps =
-    !!pairing && !!arbitrum && !!ethereum && status !== "same" && editable;
+  const lockedPaired = status === "paired" && !changing;
   const isOwner = !!owners && owners.some((o) => isAddressEqual(o, address));
+  // Which side the connected wallet is. Its side is fixed; only the other side can be chosen.
+  // An owner of the Arbitrum One Safe (or signed in acting as it) acts for that side, and picks
+  // the Ethereum address.
+  const arbitrumIsWallet = !!arbitrum && isAddressEqual(arbitrum, address);
+  const ethereumIsWallet = !!ethereum && isAddressEqual(ethereum, address);
+  const actsForArbitrum =
+    !!arbitrum &&
+    !arbitrumIsWallet &&
+    (isOwner ||
+      (!!asAddress(actingAs) &&
+        isAddressEqual(asAddress(actingAs)!, arbitrum)));
+  const sameWallet = arbitrumIsWallet && ethereumIsWallet;
+  const canChoose: Record<Side, boolean> = {
+    arbitrum:
+      !lockedPaired && !sameWallet && !arbitrumIsWallet && !actsForArbitrum,
+    ethereum:
+      !lockedPaired && !sameWallet && (!ethereumIsWallet || actsForArbitrum),
+  };
+  // An empty side that can be chosen opens its input straight away.
+  const inputOpen = (side: Side) =>
+    canChoose[side] && (choosing === side || pair[side] === "");
+  const showSteps = !!pairing && !!arbitrum && !!ethereum && status !== "same";
   // Step 1 overwrites (or, naming the zero address, removes) whatever the Arbitrum address names
-  // today. That pairing stops counting on new proposals and takes about a week to restore, so it
+  // today. That pairing stops counting on new proposals and takes about 7 days to restore, so it
   // is spelled out in full and confirmed first, like changing a paired pairing.
   const arbitrumNamesNow = pairing?.arbitrumNames ?? null;
   const replacesArbitrumSide =
@@ -486,9 +681,235 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const pairKey = `${arbitrum}-${ethereum}`;
   const step1Ready = !replacesArbitrumSide || replaceConfirmedFor === pairKey;
   const suggestions =
-    ethereum && isAddressEqual(ethereum, address) && status !== "paired"
+    inputOpen("arbitrum") && ethereumIsWallet
       ? namedBy.filter((a) => !arbitrum || !isAddressEqual(a, arbitrum))
       : [];
+  const revoked = !arbitrumNamesNow && !!indexed?.l2Claim?.revoked;
+  const visibleBy =
+    l2ChainId() === ARBITRUM_CHAIN_ID && indexed?.l2Claim?.timestamp
+      ? new Date(
+          (indexed.l2Claim.timestamp + ARBITRUM_CONFIRMATION_DAYS * 86_400) *
+            1000
+        ).toLocaleDateString()
+      : null;
+  const E = ethereum ? <AddressName address={ethereum} on="ethereum" /> : null;
+  const A = arbitrum ? <AddressName address={arbitrum} on="arbitrum" /> : null;
+
+  const sideTags = (side: Side): string[] => {
+    const tags: string[] = [];
+    if (side === "arbitrum") {
+      if (pairing ? !pairing.arbitrumSigns : !!owners?.length)
+        tags.push("Safe");
+      if (actsForArbitrum) tags.push("You own this Safe");
+    }
+    return tags;
+  };
+
+  const chooser = (side: Side) => {
+    const value = typed.trim();
+    const invalid = value !== "" && !isAddress(value);
+    const submit = () => {
+      if (!isAddress(value)) return;
+      edit({ ...pair, [side]: getAddress(value) });
+      setChoosing(null);
+      setTyped("");
+    };
+    const testId = side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
+    return (
+      <form
+        className="space-y-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
+        }}
+      >
+        <div className="flex flex-wrap gap-2">
+          <Input
+            aria-label={
+              side === "arbitrum"
+                ? "Arbitrum One address that holds the votes"
+                : "Ethereum address that casts the votes"
+            }
+            data-testid={`${testId}-input`}
+            type="text"
+            placeholder="0x..."
+            value={typed}
+            aria-invalid={invalid}
+            onChange={(e) => setTyped(e.target.value)}
+            className="min-w-0 flex-1 font-mono text-sm"
+            autoFocus
+          />
+          <Button
+            type="submit"
+            size="sm"
+            data-testid={`${testId}-continue`}
+            disabled={!isAddress(value)}
+          >
+            Continue
+          </Button>
+          {pair[side] !== "" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setChoosing(null);
+                setTyped("");
+              }}
+            >
+              Cancel
+            </Button>
+          )}
+        </div>
+        {invalid && (
+          <p className="text-xs text-destructive">Enter a full address.</p>
+        )}
+        {side === "ethereum" && actsForArbitrum && (
+          <p className="text-xs text-muted-foreground">
+            To remove the Ethereum address the Safe names, enter{" "}
+            <code>{zeroAddress}</code>.
+          </p>
+        )}
+      </form>
+    );
+  };
+
+  const sideRow = (side: Side) => {
+    const value = side === "arbitrum" ? arbitrum : ethereum;
+    const testId = side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
+    const tags = sideTags(side);
+    return (
+      <div className="space-y-2 py-3 first:pt-0 last:pb-0">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            {side === "arbitrum"
+              ? "Arbitrum One · holds the votes"
+              : "Ethereum · casts the votes"}
+          </p>
+          {side === "arbitrum" && arbitrum && votingPower !== undefined && (
+            <p className="text-xs text-muted-foreground">
+              Voting power now{" "}
+              <span className="font-medium text-foreground">
+                {formatVotingPower(votingPower)} ARB
+              </span>
+            </p>
+          )}
+        </div>
+        {inputOpen(side) ? (
+          chooser(side)
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p
+              className="text-sm"
+              data-testid={testId}
+              data-value={value ?? undefined}
+            >
+              {value ? (
+                value === zeroAddress ? (
+                  "None (removes it)"
+                ) : (
+                  <AddressName address={value} on={side} />
+                )
+              ) : (
+                <span className="text-muted-foreground">Not chosen yet</span>
+              )}
+            </p>
+            {tags.length > 0 && (
+              <span className="text-xs text-muted-foreground">
+                {tags.join(" · ")}
+              </span>
+            )}
+            {canChoose[side] && (
+              <button
+                type="button"
+                data-testid={`${testId}-change`}
+                className="text-xs text-muted-foreground underline"
+                onClick={() => choose(side)}
+                disabled={!!busy}
+              >
+                Change
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // A wallet that owns a Safe picks whose Arbitrum One votes this pairing is for: its own, or a
+  // Safe's. The wallet's own option covers every pair whose Arbitrum One side isn't one of them.
+  const whoseVotes = () => {
+    if (safes.length === 0) return null;
+    const viewing =
+      (arbitrum && safes.find((safe) => isAddressEqual(safe, arbitrum))) ||
+      address;
+    const options = [
+      { address, label: "Connected wallet", votes: ownVotes },
+      ...safes.map((safe, i) => ({
+        address: safe,
+        label: "Safe · you own it",
+        votes: safeVotes?.[i],
+      })),
+    ];
+    return (
+      <div className="space-y-2" data-testid="l1-reg-whose">
+        <p
+          className="text-xs font-medium uppercase tracking-wide text-muted-foreground"
+          id="l1-reg-whose-label"
+        >
+          Whose votes?
+        </p>
+        <div
+          role="radiogroup"
+          aria-labelledby="l1-reg-whose-label"
+          className="grid gap-2 sm:grid-cols-2"
+        >
+          {options.map((option) => {
+            const selected = isAddressEqual(option.address, viewing);
+            return (
+              <button
+                key={option.address}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                data-testid={`l1-reg-whose-${option.address.toLowerCase()}`}
+                disabled={!!busy || picking}
+                onClick={() => {
+                  if (!selected) void pick(option.address);
+                }}
+                className={`flex items-center justify-between gap-3 rounded-md border p-3 text-left text-sm transition-colors ${
+                  selected
+                    ? "border-primary/60 bg-primary/10"
+                    : "border-border/50 hover:bg-muted/30"
+                }`}
+              >
+                <span className="min-w-0">
+                  <span className="block font-medium">{option.label}</span>
+                  <span
+                    className="block font-mono text-xs text-muted-foreground"
+                    title={option.address}
+                  >
+                    {shortenAddress(option.address)}
+                  </span>
+                </span>
+                {option.votes !== undefined && (
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">
+                      {formatVotingPower(option.votes)}
+                    </span>{" "}
+                    ARB
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const stepState = (done: boolean, ready: boolean): StepState =>
+    done ? "done" : ready ? "now" : "later";
 
   return (
     <div className="space-y-4" data-testid="l1-registration">
@@ -497,50 +918,51 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           <div className="flex flex-wrap items-start justify-between gap-2">
             <CardTitle className="flex items-center gap-2 text-base">
               <Link2 className="h-4 w-4 text-muted-foreground" />
-              Your pairing
+              Pairing
             </CardTitle>
             {status && <StatusBadge status={status} />}
           </div>
-          <CardDescription>
-            Your Arbitrum One address holds your votes. Your Ethereum address
-            casts them on L1 proposals. Each has to name the other.
-          </CardDescription>
+          {status && status !== "half" && E && A && (
+            <CardDescription data-testid="l1-reg-status-detail">
+              {status === "same" ? (
+                <>
+                  {A} votes from itself on both chains, so there&apos;s nothing
+                  to set up. The vote panel handles it when you vote.
+                </>
+              ) : status === "paired" ? (
+                <>
+                  Votes from {E} count with {A}&apos;s voting power.
+                </>
+              ) : status === "signing" ? (
+                <>
+                  {E} votes with {A}&apos;s votes, but {A} hasn&apos;t named it
+                  on Arbitrum One, so {A} signs for {E} on each proposal ({E}{" "}
+                  sends it the proposal&apos;s signing link from the vote
+                  panel). Do step 1 on Arbitrum One to stop needing that.
+                </>
+              ) : (
+                <>
+                  On Ethereum {E} names {A}, but on Arbitrum One {A}{" "}
+                  {arbitrumNamesNow ? (
+                    <>
+                      names{" "}
+                      <AddressName address={arbitrumNamesNow} on="ethereum" />
+                    </>
+                  ) : (
+                    "names nobody"
+                  )}
+                  . Votes from {E} won&apos;t count on new proposals until both
+                  steps are done again.
+                </>
+              )}
+            </CardDescription>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <AddressField
-              id="l1-reg-arbitrum"
-              testId="l1-reg-delegate"
-              label="Arbitrum One address (holds the votes)"
-              value={pair.arbitrum}
-              connected={address}
-              editable={editable}
-              onChange={(arbitrumInput) =>
-                edit({ ...pair, arbitrum: arbitrumInput })
-              }
-              tag={
-                pairing && arbitrum && !pairing.arbitrumSigns ? "Safe" : null
-              }
-              extra={
-                arbitrum && votingPower !== undefined ? (
-                  <KeyValueRow
-                    label="Voting power now"
-                    value={`${formatVotingPower(votingPower)} ARB`}
-                  />
-                ) : null
-              }
-            />
-            <AddressField
-              id="l1-reg-ethereum"
-              testId="l1-reg-l1-voter"
-              label="Ethereum address (casts the votes)"
-              value={pair.ethereum}
-              connected={address}
-              editable={editable}
-              onChange={(ethereumInput) =>
-                edit({ ...pair, ethereum: ethereumInput })
-              }
-            />
+          {whoseVotes()}
+          <div className="divide-y divide-border/50 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
+            {sideRow("arbitrum")}
+            {sideRow("ethereum")}
           </div>
 
           {suggestions.length > 0 && (
@@ -551,15 +973,19 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                   className="flex flex-wrap items-center gap-3 rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-sm"
                 >
                   <span className="flex-1">
-                    On Arbitrum One, <AddressName address={a} /> named this
-                    wallet as its Ethereum address.
+                    On Arbitrum One, <AddressName address={a} on="arbitrum" />{" "}
+                    named this wallet as its Ethereum address.
                   </span>
                   <Button
                     size="sm"
                     variant="outline"
                     data-testid="l1-reg-use-suggested"
                     data-arbitrum={a}
-                    onClick={() => edit({ ...pair, arbitrum: a })}
+                    onClick={() => {
+                      edit({ ...pair, arbitrum: a });
+                      setChoosing(null);
+                      setTyped("");
+                    }}
                   >
                     Pair with it
                   </Button>
@@ -568,9 +994,38 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             </ul>
           )}
 
-          {pairing && arbitrum && ethereum && (
-            <PairingSides pairing={pairing} indexed={indexed} />
+          {sameWallet && !lockedPaired && (
+            <div className="space-y-2" data-testid="l1-reg-same-options">
+              <p className="text-sm text-muted-foreground">
+                Voting with other addresses?
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="l1-reg-votes-elsewhere"
+                  onClick={() =>
+                    choose("arbitrum", { arbitrum: "", ethereum: address })
+                  }
+                >
+                  Use the connected wallet on Ethereum to gain a different
+                  Arbitrum One address&apos;s voting power (like a Safe)
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="l1-reg-vote-elsewhere"
+                  onClick={() =>
+                    choose("ethereum", { arbitrum: address, ethereum: "" })
+                  }
+                >
+                  Register a different address on Ethereum to gain the connected
+                  wallet&apos;s voting power
+                </Button>
+              </div>
+            </div>
           )}
+
           {!pairing && pairingError && (
             <div className="space-y-2" data-testid="l1-reg-pairing-error">
               <p className="text-sm text-destructive">
@@ -586,14 +1041,323 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </Button>
             </div>
           )}
-          {!arbitrum && (
-            <p className="text-sm text-muted-foreground">
-              Enter the Arbitrum One address that holds your votes
-              {suggestions.length > 0 ? ", or pick one above" : ""}.
-            </p>
+
+          {showSteps && (
+            <ol className="space-y-3" data-testid="l1-reg-steps">
+              <Step
+                n={1}
+                testId="l1-reg-step-arbitrum"
+                state={stepState(pairing.arbitrumSideOk, true)}
+                title={
+                  ethereum === zeroAddress ? (
+                    <>
+                      On Arbitrum One, {A} removes the Ethereum address it names
+                    </>
+                  ) : (
+                    <>
+                      On Arbitrum One, {A} names {E} as its Ethereum address
+                    </>
+                  )
+                }
+              >
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="l1-reg-l2-claim"
+                  data-names={arbitrumNamesNow ?? undefined}
+                >
+                  {pairing.arbitrumSideOk ? (
+                    "Done."
+                  ) : arbitrumNamesNow ? (
+                    <>
+                      Today it names{" "}
+                      <AddressName address={arbitrumNamesNow} on="ethereum" />.
+                    </>
+                  ) : revoked ? (
+                    "Not done: it names nobody (removed)."
+                  ) : (
+                    "Not done yet."
+                  )}
+                </p>
+                {pairing.arbitrumSideOk && arbitrumNamesNow && (
+                  <p className="text-xs text-muted-foreground">
+                    Confirmed on Ethereum <HowEthereumReads />:{" "}
+                    <span data-testid="l1-reg-provable">
+                      {indexed?.l2ClaimProvable
+                        ? "Yes. Ethereum can read this step now."
+                        : indexed?.l2ClaimProvable === false
+                          ? `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${visibleBy ? `, around ${visibleBy}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
+                          : "Unknown"}
+                    </span>
+                  </p>
+                )}
+                {!pairing.arbitrumSideOk && (
+                  <>
+                    <div
+                      className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+                      data-testid="l1-reg-step1-wait"
+                    >
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <div className="space-y-1">
+                        <p className="font-medium">
+                          Takes about {ARBITRUM_CONFIRMATION_DAYS} days to count
+                          on Ethereum <HowEthereumReads />
+                        </p>
+                        <p className="text-muted-foreground">
+                          Ethereum can use this step about{" "}
+                          {ARBITRUM_CONFIRMATION_DAYS} days after the
+                          transaction on Arbitrum One (up to{" "}
+                          {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is
+                          delayed). Until then, votes from {E} can&apos;t use{" "}
+                          {A}&apos;s voting power. For a proposal that&apos;s
+                          already up, do this within {PAIRING_WINDOW_DAYS} days
+                          of its creation, or it won&apos;t count for that
+                          proposal.
+                        </p>
+                      </div>
+                    </div>
+                    {replacesArbitrumSide && (
+                      <div className="space-y-2">
+                        <Notice testId="l1-reg-arbitrum-replaces">
+                          On Arbitrum One, {A} names{" "}
+                          <a
+                            href={addressExplorerHref(
+                              arbitrumNamesNow!,
+                              "ethereum"
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="break-all font-mono underline underline-offset-2"
+                          >
+                            {arbitrumNamesNow}
+                          </a>{" "}
+                          today.{" "}
+                          {ethereum === zeroAddress ? (
+                            "This step removes it."
+                          ) : (
+                            <>
+                              This step replaces it with{" "}
+                              <a
+                                href={addressExplorerHref(
+                                  ethereum!,
+                                  "ethereum"
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="break-all font-mono underline underline-offset-2"
+                              >
+                                {ethereum}
+                              </a>
+                              .
+                            </>
+                          )}{" "}
+                          Votes from{" "}
+                          <AddressName
+                            address={arbitrumNamesNow!}
+                            on="ethereum"
+                          />{" "}
+                          stop counting on new proposals, and switching back
+                          takes about {ARBITRUM_CONFIRMATION_DAYS} days.
+                        </Notice>
+                        {!step1Ready && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            data-testid="l1-reg-arbitrum-replace-confirm"
+                            onClick={() => setReplaceConfirmedFor(pairKey)}
+                          >
+                            {ethereum === zeroAddress
+                              ? "Remove it"
+                              : "Replace it"}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {pairing.arbitrumSigns ? (
+                      arbitrumIsWallet ? (
+                        <TxButton
+                          data-testid="l1-reg-l2-submit"
+                          state={states["name-ethereum"]}
+                          idle={
+                            ethereum === zeroAddress
+                              ? "Remove your Ethereum address"
+                              : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
+                          }
+                          note={
+                            ensureL2.isWrongNetwork
+                              ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
+                              : "Arbitrum One transaction"
+                          }
+                          disabled={!!busy || !step1Ready}
+                          onClick={() => void nameEthereum()}
+                        />
+                      ) : (
+                        <SwitchWallet
+                          testId="l1-reg-switch-arbitrum"
+                          text={<>Next: connect {A} on Arbitrum One.</>}
+                          onSwitch={() => open()}
+                        />
+                      )
+                    ) : isOwner ? (
+                      !step1Ready ? null : (
+                        <SafeApprovals
+                          key={`${arbitrum}-${ethereum}`}
+                          safe={arbitrum!}
+                          ethereum={ethereum!}
+                          l2MappingAddress={deployment.l2DelegateMapping}
+                          l2={l2!}
+                          l2ChainId={l2Id}
+                          address={address}
+                          ensureL2={async () => {
+                            pinCurrent();
+                            await ensureL2.ensure();
+                          }}
+                          run={run}
+                          states={states}
+                          busy={busy}
+                          onExecuted={onSettled}
+                        />
+                      )
+                    ) : ownersLoading ? (
+                      <p
+                        className="text-sm text-muted-foreground"
+                        data-testid="l1-reg-safe-owners-loading"
+                      >
+                        Checking the Safe&apos;s owners…
+                      </p>
+                    ) : owners && owners.length > 0 ? (
+                      <SwitchWallet
+                        testId="l1-reg-switch-arbitrum"
+                        text={
+                          <>
+                            Next: {A} is a Safe, so connect one of its owners.
+                          </>
+                        }
+                        onSwitch={() => open()}
+                      />
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        {A} is a contract this page can&apos;t drive. Have it
+                        call{" "}
+                        <code className="text-xs">
+                          DelegateMapping.claim({shortenAddress(ethereum!)})
+                        </code>{" "}
+                        on Arbitrum One.
+                      </p>
+                    )}
+                  </>
+                )}
+              </Step>
+
+              <Step
+                n={2}
+                testId="l1-reg-step-ethereum"
+                state={stepState(
+                  pairing.ethereumSideOk,
+                  pairing.arbitrumSideOk && ethereum !== zeroAddress
+                )}
+                title={
+                  ethereum === zeroAddress ? (
+                    <>On Ethereum, the voting address names {A}</>
+                  ) : (
+                    <>
+                      On Ethereum, {E} names {A} as its Arbitrum One address
+                    </>
+                  )
+                }
+              >
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="l1-reg-l1-claim"
+                  data-names={pairing.ethereumNames ?? undefined}
+                >
+                  {pairing.ethereumSideOk ? (
+                    <>
+                      Done.
+                      <span data-testid="l1-reg-l1-done" className="sr-only">
+                        Done
+                      </span>
+                    </>
+                  ) : pairing.ethereumNames ? (
+                    <>
+                      Today it names{" "}
+                      <AddressName
+                        address={pairing.ethereumNames}
+                        on="arbitrum"
+                      />
+                      .
+                    </>
+                  ) : (
+                    "Not done yet."
+                  )}
+                </p>
+                {!pairing.ethereumSideOk &&
+                  ethereumIsWallet &&
+                  !arbitrumIsWallet &&
+                  !!ownVotes && (
+                    <Notice testId="l1-reg-own-votes">
+                      {E} has {formatVotingPower(ownVotes)} ARB of voting power
+                      of its own on Arbitrum One. On Ethereum an address votes
+                      with one Arbitrum One address&apos;s votes, so once it
+                      names {A} there, it votes with {A}&apos;s votes instead of
+                      its own.
+                    </Notice>
+                  )}
+                {!pairing.ethereumSideOk && ethereum !== zeroAddress && (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="l1-reg-step2-optional"
+                  >
+                    Optional: the vote panel does this step for you when {E}{" "}
+                    first votes, as one more Ethereum transaction.{" "}
+                    <WhyStepTwoIsOptional />
+                  </p>
+                )}
+                {!pairing.ethereumSideOk &&
+                  (ethereum === zeroAddress ? null : !pairing.arbitrumSideOk ? (
+                    <p
+                      className="text-sm text-muted-foreground"
+                      data-testid="l1-reg-step2-waits"
+                    >
+                      Available after step 1.
+                    </p>
+                  ) : ethereumIsWallet ? (
+                    <>
+                      {pairing.ethereumNames && (
+                        <Notice testId="l1-reg-replaces">
+                          This replaces your current pairing with{" "}
+                          <AddressName
+                            address={pairing.ethereumNames}
+                            on="arbitrum"
+                          />
+                          . Votes on new proposals will use {A}&apos;s voting
+                          power instead.
+                        </Notice>
+                      )}
+                      <TxButton
+                        data-testid="l1-reg-l1-submit"
+                        state={states["name-arbitrum"]}
+                        idle={`Name ${shortenAddress(arbitrum!)} as your Arbitrum One address`}
+                        note={
+                          ensureL1.isWrongNetwork
+                            ? "Ethereum transaction. Your wallet switches to Ethereum first."
+                            : "Ethereum transaction"
+                        }
+                        disabled={!!busy}
+                        onClick={() => void nameArbitrum()}
+                      />
+                    </>
+                  ) : (
+                    <SwitchWallet
+                      testId="l1-reg-switch-ethereum"
+                      text={<>Next: connect {E} on Ethereum.</>}
+                      onSwitch={() => open()}
+                    />
+                  ))}
+              </Step>
+            </ol>
           )}
 
-          {status === "paired" && !changing && (
+          {lockedPaired && (
             <div className="space-y-2">
               {confirmChange ? (
                 <div
@@ -644,395 +1408,52 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               className="text-xs text-muted-foreground underline"
               onClick={startOver}
             >
-              Start over with the connected wallet
+              Clear this pair and show this wallet&apos;s own pairing
             </button>
           )}
         </CardContent>
       </Card>
-
-      {showSteps && !pairing.arbitrumSideOk && (
-        <Card variant="glass" data-testid="l1-reg-step-arbitrum">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Landmark className="h-4 w-4 text-muted-foreground" />
-              Step 1 · On Arbitrum One
-            </CardTitle>
-            <CardDescription>
-              {ethereum === zeroAddress
-                ? "Remove the Ethereum address your Arbitrum One address names."
-                : `Your Arbitrum One address names ${shortenAddress(ethereum!)} as its Ethereum address.`}{" "}
-              Arbitrum has to confirm it before Ethereum can see it (about a
-              week on mainnet), and only a pairing visible before a
-              proposal&apos;s snapshot counts for that proposal.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {replacesArbitrumSide && (
-              <div className="space-y-2">
-                <Notice testId="l1-reg-arbitrum-replaces">
-                  On Arbitrum One, <AddressName address={arbitrum!} /> names{" "}
-                  <span className="break-all font-mono">
-                    {arbitrumNamesNow}
-                  </span>{" "}
-                  today.{" "}
-                  {ethereum === zeroAddress ? (
-                    "This step removes it."
-                  ) : (
-                    <>
-                      This step replaces it with{" "}
-                      <span className="break-all font-mono">{ethereum}</span>.
-                    </>
-                  )}{" "}
-                  Votes from {shortenAddress(arbitrumNamesNow!)} stop counting
-                  on new proposals, and switching back takes about a week.
-                </Notice>
-                {!step1Ready && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="l1-reg-arbitrum-replace-confirm"
-                    onClick={() => setReplaceConfirmedFor(pairKey)}
-                  >
-                    {ethereum === zeroAddress ? "Remove it" : "Replace it"}
-                  </Button>
-                )}
-              </div>
-            )}
-            {pairing.arbitrumSigns ? (
-              isAddressEqual(address, arbitrum!) ? (
-                <TxButton
-                  data-testid="l1-reg-l2-submit"
-                  state={states["name-ethereum"]}
-                  idle={
-                    ethereum === zeroAddress
-                      ? "Remove your Ethereum address"
-                      : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
-                  }
-                  note="Arbitrum One transaction"
-                  disabled={!!busy || !step1Ready}
-                  onClick={() => void nameEthereum()}
-                />
-              ) : (
-                <SwitchWallet
-                  testId="l1-reg-switch-arbitrum"
-                  text={
-                    <>
-                      Connect your Arbitrum One wallet (
-                      <AddressName address={arbitrum!} />) to do this step.
-                    </>
-                  }
-                  onSwitch={() => open()}
-                />
-              )
-            ) : isOwner ? (
-              !step1Ready ? null : (
-                <SafeApprovals
-                  key={`${arbitrum}-${ethereum}`}
-                  safe={arbitrum!}
-                  ethereum={ethereum!}
-                  l2MappingAddress={deployment.l2DelegateMapping}
-                  l2={l2!}
-                  l2ChainId={l2Id}
-                  address={address}
-                  ensureL2={async () => {
-                    pinCurrent();
-                    await ensureL2.ensure();
-                  }}
-                  run={run}
-                  states={states}
-                  busy={busy}
-                  onExecuted={onSettled}
-                />
-              )
-            ) : ownersLoading ? (
-              <p
-                className="text-sm text-muted-foreground"
-                data-testid="l1-reg-safe-owners-loading"
-              >
-                Checking the Safe&apos;s owners…
-              </p>
-            ) : owners && owners.length > 0 ? (
-              <SwitchWallet
-                testId="l1-reg-switch-arbitrum"
-                text={
-                  <>
-                    <AddressName address={arbitrum!} /> is a Safe. Connect one
-                    of its owners to do this step.
-                  </>
-                }
-                onSwitch={() => open()}
-              />
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                <AddressName address={arbitrum!} /> is a contract this page
-                can&apos;t drive. Have it call{" "}
-                <code className="text-xs">
-                  DelegateMapping.claim({shortenAddress(ethereum!)})
-                </code>{" "}
-                on Arbitrum One.
-              </p>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {showSteps && !pairing.ethereumSideOk && (
-        <Card variant="glass" data-testid="l1-reg-step-ethereum">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Vote className="h-4 w-4 text-muted-foreground" />
-              Step 2 · On Ethereum
-            </CardTitle>
-            <CardDescription>
-              Your Ethereum address names {shortenAddress(arbitrum!)} as its
-              Arbitrum One address.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {ethereum === zeroAddress ? (
-              <p className="text-sm text-muted-foreground">
-                Enter the Ethereum address you vote from.
-              </p>
-            ) : isAddressEqual(address, ethereum!) ? (
-              <>
-                {pairing.ethereumNames && (
-                  <Notice testId="l1-reg-replaces">
-                    This replaces your current pairing with{" "}
-                    <AddressName address={pairing.ethereumNames} />. Votes on
-                    new proposals will use {shortenAddress(arbitrum!)}&apos;s
-                    voting power instead.
-                  </Notice>
-                )}
-                {!pairing.arbitrumSideOk && (
-                  <Notice testId="l1-reg-step1-first">
-                    Finish step 1 too, or this pairing won&apos;t count. Doing
-                    this step first is fine.
-                  </Notice>
-                )}
-                <TxButton
-                  data-testid="l1-reg-l1-submit"
-                  variant={pairing.arbitrumSideOk ? "default" : "outline"}
-                  state={states["name-arbitrum"]}
-                  idle={
-                    pairing.arbitrumSideOk
-                      ? `Name ${shortenAddress(arbitrum!)} as your Arbitrum One address`
-                      : "Do it anyway"
-                  }
-                  note="Ethereum transaction"
-                  disabled={!!busy}
-                  onClick={() => void nameArbitrum()}
-                />
-              </>
-            ) : (
-              <SwitchWallet
-                testId="l1-reg-switch-ethereum"
-                text={
-                  <>
-                    Connect your Ethereum wallet (
-                    <AddressName address={ethereum!} />) to do this step.
-                  </>
-                }
-                onSwitch={() => open()}
-              />
-            )}
-          </CardContent>
-        </Card>
-      )}
     </div>
   );
 }
 
-function AddressField({
-  id,
+type Side = "arbitrum" | "ethereum";
+type StepState = "done" | "now" | "later";
+
+function Step({
+  n,
   testId,
-  label,
-  value,
-  connected,
-  editable,
-  onChange,
-  tag,
-  extra,
+  state,
+  title,
+  children,
 }: {
-  id: string;
+  n: number;
   testId: string;
-  label: string;
-  value: string;
-  connected: Address;
-  editable: boolean;
-  onChange: (value: string) => void;
-  tag?: string | null;
-  extra?: React.ReactNode;
+  state: StepState;
+  title: React.ReactNode;
+  children: React.ReactNode;
 }) {
-  const address = asAddress(value);
-  const invalid = value !== "" && !address;
   return (
-    <div className="space-y-2 rounded-md border border-border/50 bg-muted/20 p-3">
-      <Label htmlFor={id}>{label}</Label>
-      {editable ? (
-        <Input
-          id={id}
-          data-testid={testId}
-          type="text"
-          placeholder="0x..."
-          value={value}
-          aria-invalid={invalid}
-          onChange={(e) => onChange(e.target.value.trim())}
-          className="font-mono text-sm"
-        />
-      ) : (
-        <p
-          className="text-sm"
-          data-testid={testId}
-          data-value={address ?? undefined}
-        >
-          {address && <AddressName address={address} link />}
-        </p>
-      )}
-      {invalid && (
-        <p className="text-xs text-destructive">
-          Enter a valid Ethereum address.
-        </p>
-      )}
-      {address && (isAddressEqual(address, connected) || tag) && (
-        <p className="text-xs text-muted-foreground">
-          {[isAddressEqual(address, connected) ? "This wallet" : null, tag]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      )}
-      {extra}
-    </div>
-  );
-}
-
-function PairingSides({
-  pairing,
-  indexed,
-}: {
-  pairing: Pairing;
-  indexed: DelegateRegistration | undefined;
-}) {
-  const {
-    arbitrum,
-    ethereum,
-    arbitrumNames,
-    ethereumNames,
-    arbitrumSideOk,
-    ethereumSideOk,
-    status,
-  } = pairing;
-  const revoked = !arbitrumNames && !!indexed?.l2Claim?.revoked;
-  const visible = arbitrumNames && status !== "same";
-  const visibleBy =
-    l2ChainId() === ARBITRUM_CHAIN_ID && indexed?.l2Claim?.timestamp
-      ? new Date(
-          (indexed.l2Claim.timestamp + CONFIRMATION_DAYS * 86_400) * 1000
-        ).toLocaleDateString()
-      : null;
-
-  return (
-    <div className="space-y-2">
-      <KeyValueRow
-        label={
-          <span className="inline-flex items-center gap-1">
-            Arbitrum One <ArrowRight className="h-3 w-3" /> names as Ethereum
-            address
-          </span>
-        }
-        value={
-          <span
-            data-testid="l1-reg-l2-claim"
-            data-names={arbitrumNames ?? undefined}
-            className="inline-flex items-center gap-1"
-          >
-            <SideMark ok={arbitrumSideOk} />
-            {status === "same" && !arbitrumNames ? (
-              "Not needed: it signs when voting"
-            ) : arbitrumNames ? (
-              <AddressName address={arbitrumNames} />
-            ) : revoked ? (
-              "Nobody (removed)"
-            ) : (
-              "Nobody yet"
-            )}
-          </span>
-        }
-      />
-      {visible && (
-        <KeyValueRow
-          label="Visible on Ethereum"
-          value={
-            <span data-testid="l1-reg-provable">
-              {indexed?.l2ClaimProvable
-                ? "Yes"
-                : indexed?.l2ClaimProvable === false
-                  ? `Not yet, waiting for Arbitrum to confirm${visibleBy ? ` (about ${visibleBy})` : ""}`
-                  : "Unknown"}
-            </span>
-          }
-        />
-      )}
-      <KeyValueRow
-        label={
-          <span className="inline-flex items-center gap-1">
-            Ethereum <ArrowRight className="h-3 w-3" /> names as Arbitrum One
-            address
-          </span>
-        }
-        value={
-          <span
-            data-testid="l1-reg-l1-claim"
-            data-names={ethereumNames ?? undefined}
-            className="inline-flex items-center gap-1"
-          >
-            <SideMark ok={ethereumSideOk} />
-            {ethereumSideOk && (
-              <span data-testid="l1-reg-l1-done" className="sr-only">
-                Done
-              </span>
-            )}
-            {ethereumNames ? (
-              <AddressName address={ethereumNames} />
-            ) : status === "same" ? (
-              "Set by your first vote"
-            ) : (
-              "Nobody yet"
-            )}
-          </span>
-        }
-      />
-      <p
-        className="pt-1 text-sm text-muted-foreground"
-        data-testid="l1-reg-status-detail"
+    <li
+      data-testid={testId}
+      data-state={state}
+      className={`flex gap-3 rounded-md border px-3 py-3 ${state === "now" ? "border-primary/40 bg-primary/5" : "border-border/50"}`}
+    >
+      <span
+        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-medium ${state === "done" ? "bg-green-600/15 text-green-700 dark:text-green-400" : state === "now" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
+        aria-label={state === "done" ? "Done" : undefined}
       >
-        {status === "same"
-          ? "You vote from the same address on both chains, so there's nothing to set up. The vote panel pairs it when you vote."
-          : status === "paired"
-            ? `Paired on both chains. Votes from ${shortenAddress(ethereum)} count with ${shortenAddress(arbitrum)}'s voting power.`
-            : status === "broken"
-              ? `Broken: on Ethereum ${shortenAddress(ethereum)} names ${shortenAddress(arbitrum)}, but on Arbitrum One ${shortenAddress(arbitrum)} ${arbitrumNames ? `names ${shortenAddress(arbitrumNames)}` : "names nobody"}. Votes from ${shortenAddress(ethereum)} won't count on new proposals until this is fixed.`
-              : `Not paired yet: ${[
-                  arbitrumSideOk ? null : "step 1 on Arbitrum One",
-                  ethereumSideOk ? null : "step 2 on Ethereum",
-                ]
-                  .filter(Boolean)
-                  .join(" and ")} still to do.`}
-      </p>
-    </div>
-  );
-}
-
-function SideMark({ ok }: { ok: boolean }) {
-  return ok ? (
-    <Check
-      className="h-4 w-4 text-green-600 dark:text-green-400"
-      aria-label="Done"
-    />
-  ) : (
-    <span
-      className="inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground/60"
-      aria-label="Not done"
-    />
+        {state === "done" ? <Check className="h-3.5 w-3.5" /> : n}
+      </span>
+      <div className="min-w-0 flex-1 space-y-2">
+        <p
+          className={`text-sm font-medium ${state === "later" ? "text-muted-foreground" : ""}`}
+        >
+          {title}
+        </p>
+        {children}
+      </div>
+    </li>
   );
 }
 
@@ -1046,6 +1467,10 @@ const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
       label: "Paired",
       className:
         "border-green-600/40 bg-green-600/15 text-green-700 dark:text-green-300",
+    },
+    signing: {
+      label: "Signs per proposal",
+      className: "border-border bg-muted/40 text-foreground",
     },
     half: {
       label: "Half done",

@@ -22,14 +22,9 @@ export default function L1RegistrationPage() {
           Pair Your Ethereum Address
         </h1>
         <p className="text-muted-foreground">
-          Some proposals are voted on Ethereum, using your Arbitrum One voting
-          power. If your votes sit on a different Arbitrum One address than the
-          one you vote from on Ethereum (a Safe, for example), pair the two
-          here.
-        </p>
-        <p className="rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-          Voting from the same address on both chains? You don&apos;t need to
-          pair anything. The vote panel handles it when you vote.
+          Proposals voted on Ethereum use your Arbitrum One votes. If the
+          address that holds them (a Safe, for example) isn&apos;t the one you
+          vote from on Ethereum, pair the two here.
         </p>
       </div>
       {/* Reads ?arbitrum= and ?ethereum= from links like the vote panel's. */}
