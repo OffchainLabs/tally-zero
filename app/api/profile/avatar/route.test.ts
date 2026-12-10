@@ -23,6 +23,7 @@ vi.mock("@/lib/profile/avatar", async (importOriginal) => ({
 vi.mock("@/lib/storage", () => ({
   deleteAvatar: mocks.deleteAvatar,
   deleteStaleAvatars: vi.fn(),
+  ownedAvatarUrl: (_address: string, picture: string) => picture,
 }));
 
 import { DELETE, POST } from "./route";

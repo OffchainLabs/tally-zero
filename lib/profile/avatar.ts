@@ -1,7 +1,12 @@
 import { indexerFetch } from "@/lib/indexer/server";
 import { sessionSubject } from "@/lib/siwe/subject";
 import type { MeResponse } from "@/lib/siwe/types";
-import { deleteAvatar, deleteStaleAvatars, putAvatar } from "@/lib/storage";
+import {
+  deleteAvatar,
+  deleteStaleAvatars,
+  ownedAvatarUrl,
+  putAvatar,
+} from "@/lib/storage";
 
 /** Far longer than the indexer request timeout, so no commit is in flight. */
 export const AVATAR_STAGING_GRACE_MS = 15 * 60_000;
@@ -156,7 +161,9 @@ export async function removeAvatar(
       return { kind: "unreachable", error };
     }
   } else if (
-    !me.pendingAvatarCleanup?.some((entry) => entry.picture === picture)
+    !me.pendingAvatarCleanup?.some(
+      (entry) => entry.picture === ownedAvatarUrl(me.address, picture)
+    )
   ) {
     return { kind: "changed" };
   }
@@ -176,13 +183,19 @@ async function deletePendingAvatar(
   picture: string,
   receiptId?: string
 ) {
-  if (me.profile.picture === picture) return;
+  const target = ownedAvatarUrl(me.address, picture);
+  if (!target) return;
+  if (
+    me.profile.picture &&
+    ownedAvatarUrl(me.address, me.profile.picture) === target
+  )
+    return;
   const item = me.pendingAvatarCleanup?.find(
-    (entry) => entry.picture === picture
+    (entry) => entry.picture === target
   );
   const id = item?.id ?? receiptId;
   if (!id) return;
-  await deleteAvatar(me.address, picture);
+  await deleteAvatar(me.address, target);
   const response = await indexerFetch("/api/me/avatar/cleanup", {
     cookie,
     method: "DELETE",

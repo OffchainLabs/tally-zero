@@ -14,6 +14,7 @@ vi.mock("@/lib/indexer/server", () => ({
 vi.mock("@/lib/storage", () => ({
   deleteAvatar: mocks.deleteAvatar,
   deleteStaleAvatars: mocks.deleteStaleAvatars,
+  ownedAvatarUrl: (_address: string, picture: string) => picture,
   putAvatar: mocks.putAvatar,
 }));
 

@@ -80,19 +80,17 @@ function parseAvatarUrl(
     return { driver: "local", key: imageUrl.slice(LOCAL_PREFIX.length) };
   }
 
-  let parsed: URL;
   try {
-    parsed = new URL(imageUrl);
+    const parsed = new URL(imageUrl);
+    if (parsed.protocol !== "https:" || !BLOB_HOST.test(parsed.hostname)) {
+      return null;
+    }
+    const pathname = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
+    if (!pathname.startsWith(AVATAR_BLOB_PREFIX)) return null;
+    return { driver: "blob", key: pathname.slice(AVATAR_BLOB_PREFIX.length) };
   } catch {
     return null;
   }
-  if (parsed.protocol !== "https:" || !BLOB_HOST.test(parsed.hostname)) {
-    return null;
-  }
-
-  const pathname = parsed.pathname.replace(/^\/+/, "");
-  if (!pathname.startsWith(AVATAR_BLOB_PREFIX)) return null;
-  return { driver: "blob", key: pathname.slice(AVATAR_BLOB_PREFIX.length) };
 }
 
 /**
@@ -112,6 +110,16 @@ function isOwnedBy(
 export function isOwnedBlobAvatar(address: string, picture: string): boolean {
   const target = parseAvatarUrl(picture);
   return target?.driver === "blob" && isOwnedBy(target, address);
+}
+
+export function ownedAvatarUrl(
+  address: string,
+  picture: string
+): string | null {
+  const target = parseAvatarUrl(picture);
+  if (!target || !isOwnedBy(target, address)) return null;
+  if (target.driver === "local") return `${LOCAL_PREFIX}${target.key}`;
+  return `https://${new URL(picture).hostname}/${AVATAR_BLOB_PREFIX}${target.key}`;
 }
 
 /**
