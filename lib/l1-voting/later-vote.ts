@@ -86,7 +86,10 @@ export type LaterVoteBlocker =
    */
   | {
       code: "NEEDS_L2_CLAIM";
+      /** The Ethereum address the delegate's Arbitrum One claim named at the snapshot. */
       claimed: Address | null;
+      /** The Ethereum address it names on Arbitrum One now, if that could be read. */
+      claimedNow: Address | null;
       delegateIsContract: boolean;
     }
   | { code: "L2_UNREADABLE"; l2Block: bigint; detail: string };
@@ -109,8 +112,16 @@ export type LaterVote =
       l2Block: bigint;
       votingPower: bigint;
       proofCalls: ProofCall[];
-      /** The delegate must sign ClaimL1Address for this assertion (an EOA voting for itself). */
+      /**
+       * The delegate must sign ClaimL1Address naming the voter for this assertion. Only an EOA
+       * delegate can, and the signature names any Ethereum address, so `signer` (the delegate)
+       * is the voter itself or another wallet.
+       */
       needsSignature: boolean;
+      signer: Address | null;
+      /** Already on chain for this snapshot (by anyone): the delegate's votes, its L1 address. */
+      votesProven: boolean;
+      addressProven: boolean;
       /** The voter has yet to claim this delegate on Ethereum; `replaces` is its current claim. */
       l1Claim: { replaces: Address | null } | null;
     };
@@ -323,22 +334,23 @@ export async function readLaterVote(
     }
   }
 
-  // Step 5: the delegate's L1 address for this assertion. An EOA voting for itself signs; anyone
-  // else needs the delegate's Arbitrum One claim, proven as of the snapshot.
-  let needsSignature = false;
+  // Step 5: the delegate's L1 address for this assertion. An EOA voting for itself signs. Anyone
+  // else uses the delegate's Arbitrum One claim, proven as of the snapshot, when it names this
+  // voter; failing that an EOA delegate can still sign for this voter (claimL1AddressBySig names
+  // any address). A contract delegate can't sign, so it needs the claim.
+  let signer: Address | null = null;
   if (!registered) {
-    let delegateIsContract = false;
-    if (isAddressEqual(delegate, l1Voter)) {
-      try {
-        delegateIsContract = !signsWithOwnKey(
-          await l2.getCode({ address: delegate })
-        );
-      } catch (error) {
-        return unreadable(error);
-      }
-      needsSignature = !delegateIsContract;
+    let delegateIsContract: boolean;
+    try {
+      delegateIsContract = !signsWithOwnKey(
+        await l2.getCode({ address: delegate })
+      );
+    } catch (error) {
+      return unreadable(error);
     }
-    if (!needsSignature) {
+    if (!delegateIsContract && isAddressEqual(delegate, l1Voter))
+      signer = delegate;
+    else {
       let claim: { value: bigint; proof: Hex[] } | null = null;
       try {
         claim = await getStorageProof(
@@ -353,33 +365,52 @@ export async function readLaterVote(
       const claimed = claim
         ? getAddress(`0x${claim.value.toString(16).padStart(40, "0")}`)
         : null;
-      if (!claim || !claimed || !isAddressEqual(claimed, l1Voter))
-        return blocked({ code: "NEEDS_L2_CLAIM", claimed, delegateIsContract });
-      if (mappingRoot === zeroHash) {
-        try {
-          mirrorCall(
-            "delegateMappingRoot",
-            encodeFunctionData({
-              abi: L2StateMirrorAbi,
-              functionName: "proveDelegateMappingStorageRoot",
-              args: [
-                assertionHash,
-                await getAccountProof(l2, mappingAddress, l2Block),
-              ],
-            })
-          );
-        } catch (error) {
-          return unreadable(error);
+      if (claim && claimed && isAddressEqual(claimed, l1Voter)) {
+        if (mappingRoot === zeroHash) {
+          try {
+            mirrorCall(
+              "delegateMappingRoot",
+              encodeFunctionData({
+                abi: L2StateMirrorAbi,
+                functionName: "proveDelegateMappingStorageRoot",
+                args: [
+                  assertionHash,
+                  await getAccountProof(l2, mappingAddress, l2Block),
+                ],
+              })
+            );
+          } catch (error) {
+            return unreadable(error);
+          }
         }
+        mirrorCall(
+          "l1Address",
+          encodeFunctionData({
+            abi: L2StateMirrorAbi,
+            functionName: "proveL1Address",
+            args: [assertionHash, delegate, claim.proof],
+          })
+        );
+      } else if (!delegateIsContract) {
+        signer = delegate;
+      } else {
+        // The claim as it stands now, to tell a pairing made after the snapshot from none.
+        const claimedNow = await l2
+          .readContract({
+            address: mappingAddress,
+            abi: DelegateMappingAbi,
+            functionName: "claimed",
+            args: [delegate],
+          })
+          .then((a) => (a === zeroAddress ? null : getAddress(a)))
+          .catch(() => null);
+        return blocked({
+          code: "NEEDS_L2_CLAIM",
+          claimed,
+          claimedNow,
+          delegateIsContract,
+        });
       }
-      mirrorCall(
-        "l1Address",
-        encodeFunctionData({
-          abi: L2StateMirrorAbi,
-          functionName: "proveL1Address",
-          args: [assertionHash, delegate, claim.proof],
-        })
-      );
     }
   }
 
@@ -396,7 +427,10 @@ export async function readLaterVote(
     l2Block,
     votingPower,
     proofCalls,
-    needsSignature,
+    needsSignature: signer !== null,
+    signer,
+    votesProven: provenVotes !== null,
+    addressProven: registered !== null,
     l1Claim,
   };
 }

@@ -17,7 +17,6 @@ import { useSignTypedData, useWriteContract } from "wagmi";
 import { Button } from "@/components/ui/Button";
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
-import { shortenAddress } from "@/lib/format-utils";
 import {
   approvalsIfExecutedBy,
   execArgs,
@@ -34,6 +33,7 @@ import {
   verifiedConfirmations,
 } from "@/lib/l1-voting/safe-tx-service";
 
+import { AddressName } from "./AddressName";
 import { type RunTx, TxButton, type TxState } from "./tx";
 
 const SAFE_APP_PREFIX: Readonly<Record<number, string>> = {
@@ -292,9 +292,15 @@ export function SafeApprovals({
     <div className="space-y-4" data-testid="l1-reg-safe">
       <div className="space-y-1">
         <p className="text-sm">
-          {removing
-            ? "Safe transaction removing the Safe's Ethereum address"
-            : `Safe transaction naming ${shortenAddress(ethereum)} as the Safe's Ethereum address`}
+          {removing ? (
+            "Safe transaction removing the Safe's Ethereum address"
+          ) : (
+            <>
+              Safe transaction naming{" "}
+              <AddressName address={ethereum} on="ethereum" /> as the
+              Safe&apos;s Ethereum address
+            </>
+          )}
         </p>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span
@@ -342,13 +348,8 @@ export function SafeApprovals({
                 data-status={status}
                 className="flex items-center justify-between gap-3 text-sm"
               >
-                <span className="font-mono text-xs" title={owner}>
-                  {shortenAddress(owner)}
-                  {isAddressEqual(owner, address) && (
-                    <span className="ml-1 font-sans text-muted-foreground">
-                      (you)
-                    </span>
-                  )}
+                <span className="text-xs">
+                  <AddressName address={owner} on="arbitrum" />
                 </span>
                 <span
                   className={
