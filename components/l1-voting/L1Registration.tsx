@@ -1872,7 +1872,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               )}
             </div>
           )}
-          {pairing.arbitrumSigns ? (
+          {pairing.arbitrumSigns || arbitrumIsWallet ? (
             arbitrumIsWallet ? (
               <TxButton
                 data-testid="l1-reg-l2-submit"
@@ -1942,7 +1942,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           ) : owners && owners.length > 0 ? (
             <SwitchWallet
               testId="l1-reg-switch-arbitrum"
-              text={<>Next: {A} is a Safe, so connect one of its owners.</>}
+              text={
+                <>Next: connect {A} as your wallet or use one of its owners.</>
+              }
               onSwitch={() => open()}
             />
           ) : (
