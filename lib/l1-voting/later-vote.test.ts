@@ -23,6 +23,7 @@ import {
   type LaterVote,
   multicall3Abi,
   proofTransaction,
+  readCurrentVotes,
   readLaterVote,
   voteSteps,
 } from "./later-vote";
@@ -366,6 +367,9 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
         claimed: null,
         claimedNow: null,
         delegateIsContract: true,
+        // Read before the claim, so the panel can still show it.
+        votingPower: BigInt(1000),
+        l2Block: L2_BLOCK,
       },
     });
   });
@@ -474,5 +478,29 @@ describe("transactions", () => {
       primaryType: "ClaimL1Address",
       message: { assertionHash: ASSERTION, l1Address: VOTER },
     });
+  });
+});
+
+describe("readCurrentVotes", () => {
+  it("reads getVotes now on the token the pinned mirror proves against", async () => {
+    const l2Read = vi.fn(async () => BigInt(42));
+    const votes = await readCurrentVotes(
+      {
+        l1,
+        l2: { readContract: l2Read } as unknown as PublicClient,
+        deployment,
+      },
+      DELEGATE
+    );
+    expect(votes).toBe(BigInt(42));
+    expect(l2Read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: TOKEN,
+        functionName: "getVotes",
+        args: [DELEGATE],
+      })
+    );
+    // Now, not at a past block.
+    expect(l2Read.mock.calls[0]).not.toHaveProperty("0.blockNumber");
   });
 });
