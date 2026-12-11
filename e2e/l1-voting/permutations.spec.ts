@@ -21,7 +21,7 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
 
 import { recordedPage, saveVideos, type Wallet } from "./recording";
-import { chooseSide } from "./registration-page";
+import { chooseSide, pairWithNamer } from "./registration-page";
 import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
@@ -178,11 +178,7 @@ test("registration: an EOA names a separate voting address, which accepts on Eth
     w.sepVoter,
     "/delegates/l1-registration"
   );
-  await voter
-    .locator(
-      `[data-testid="l1-reg-use-suggested"][data-arbitrum="${w.sep.address}" i]`
-    )
-    .click({ timeout: 120_000 });
+  await pairWithNamer(voter, w.sep.address);
   await voter.getByTestId("l1-reg-l1-submit").click();
   await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",

@@ -2,9 +2,22 @@
 
 import { useAppKit } from "@reown/appkit/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Clock, Link2, Wallet } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Clock,
+  Info,
+  Wallet,
+} from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   type Address,
@@ -16,9 +29,10 @@ import {
 } from "viem";
 import { useAccount, usePublicClient, useWriteContract } from "wagmi";
 
+import { ChainLogo } from "@/components/l1-voting/ChainLogo";
 import {
-  AddressName,
   addressExplorerHref,
+  AddressName,
 } from "@/components/l1-voting/registration/AddressName";
 import { SafeApprovals } from "@/components/l1-voting/registration/SafeApprovals";
 import {
@@ -26,6 +40,21 @@ import {
   WhyStepTwoIsOptional,
 } from "@/components/l1-voting/registration/StepInfo";
 import { TxButton, useTxActions } from "@/components/l1-voting/registration/tx";
+import {
+  type EthereumToday,
+  movableVotes,
+} from "@/components/l1-voting/registration/voting-power";
+import {
+  Choice,
+  ChoiceList,
+  ChoiceRow,
+  type Part,
+  PowerBar,
+  type RowState,
+  Tag,
+  Tile,
+  ToDoRow,
+} from "@/components/l1-voting/registration/VotingChoice";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -37,7 +66,11 @@ import {
 } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
-import { l1VotingChainId, l2ChainId } from "@/config/chains";
+import {
+  isLocalChainsEnabled,
+  l1VotingChainId,
+  l2ChainId,
+} from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
@@ -51,6 +84,10 @@ import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
 import {
+  safeTxServiceClient,
+  safeTxServiceUrl,
+} from "@/lib/l1-voting/safe-tx-service";
+import {
   ARBITRUM_CONFIRMATION_DAYS,
   ARBITRUM_CONFIRMATION_WORST_DAYS,
   PAIRING_WINDOW_DAYS,
@@ -59,6 +96,12 @@ import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
 const GET_VOTES_ABI = parseAbi([
   "function getVotes(address account) view returns (uint256)",
+]);
+/** What the step 2 options need of the ARB token on Arbitrum One (ERC20Votes). */
+const TOKEN_DELEGATION_ABI = parseAbi([
+  "function balanceOf(address account) view returns (uint256)",
+  "function delegates(address account) view returns (address)",
+  "function delegate(address delegatee)",
 ]);
 
 type Pair = { arbitrum: string; ethereum: string };
@@ -134,8 +177,8 @@ export function L1Registration() {
           </CardTitle>
           <CardDescription>
             Connect either of the two wallets: the Arbitrum One address that
-            holds your votes (or an owner of that Safe), or the Ethereum address
-            you vote from.
+            holds your voting power (or an owner of that Safe), or the address
+            you vote from on Ethereum.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -257,21 +300,50 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     [draft.arbitrum, draft.ethereum].some(
       (side) => isAddress(side) && isAddressEqual(side, address)
     );
-  // Safes this wallet may own: the session's, the one acted as, and the saved pair's. Each is
-  // offered under "Whose votes?" only once Arbitrum One confirms this wallet is an owner.
+  // Safes this wallet may own, from: the Safe Transaction Service's list for this owner; the
+  // session's Safes, the one acted as, and the saved pair's; and, where there's no hosted service
+  // to ask (the local chains), every Arbitrum One address that has paired. Each is offered under
+  // "Whose Arbitrum One voting power?" only once Arbitrum One confirms this wallet is an owner.
+  const safeService = useMemo(() => {
+    const url = safeTxServiceUrl(l2Id);
+    return url ? safeTxServiceClient(url) : null;
+  }, [l2Id]);
+  const serviceSafes = useQuery({
+    queryKey: ["l1-voting", "service-safes", l2Id, address],
+    queryFn: () => safeService!.safesOf(address),
+    enabled: !!safeService,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const pairedAddresses = useMemo(
+    () =>
+      isLocalChainsEnabled() || !safeService
+        ? (registrations.data ?? []).map((r) => r.l2Delegate)
+        : [],
+    [registrations.data, safeService]
+  );
   const safeCandidates = useMemo(() => {
     const out: Address[] = [];
     for (const value of [
+      ...(serviceSafes.data ?? []),
       ...(session?.safes ?? []),
       actingAs,
       draft?.arbitrum,
+      ...pairedAddresses,
     ]) {
       const safe = asAddress(value);
       if (!safe || isAddressEqual(safe, address)) continue;
       if (!out.some((a) => isAddressEqual(a, safe))) out.push(safe);
     }
     return out;
-  }, [session?.safes, actingAs, draft?.arbitrum, address]);
+  }, [
+    serviceSafes.data,
+    session?.safes,
+    actingAs,
+    draft?.arbitrum,
+    pairedAddresses,
+    address,
+  ]);
   const ownedSafes = useQuery({
     queryKey: ["l1-voting", "owned-safes", address, safeCandidates],
     queryFn: async () => {
@@ -299,8 +371,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
   const safes = useMemo(() => ownedSafes.data ?? [], [ownedSafes.data]);
-  const [changing, setChanging] = useState(false);
-  const [confirmChange, setConfirmChange] = useState(false);
+  // "Also delegate the ARB you hold": ticked for this Arbitrum One address, so picking another
+  // source unticks it.
+  const [combineFor, setCombineFor] = useState<Address | null>(null);
   // The side being chosen, and what's typed for it. The pair changes only on Continue.
   const [choosing, setChoosing] = useState<Side | null>(null);
   const [typed, setTyped] = useState("");
@@ -340,7 +413,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     // A contract on Arbitrum One that names nobody: the Ethereum side is still to choose.
     if (!ownArbitrumCode.isError && !signsWithOwnKey(ownArbitrumCode.data))
       return { arbitrum: address, ethereum: "" };
-    if (namedBy.length > 0) return { arbitrum: "", ethereum: address };
+    // Otherwise it votes with its own voting power today, and the page opens on that: nothing
+    // changes until the wallet picks another source. Addresses that named it are listed to pick.
     return { arbitrum: address, ethereum: address };
   }, [
     settled,
@@ -350,7 +424,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ownArbitrumSide.data,
     ownArbitrumCode.isError,
     ownArbitrumCode.data,
-    namedBy.length,
     address,
   ]);
   // "Whose votes?": the Arbitrum One address picked there (the wallet itself or a Safe it owns),
@@ -409,20 +482,19 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         ? safePair
         : defaultPair
       : (restored ?? (forSafe ? safePair : defaultPair)));
-  const pinned = userPair !== null || restored !== null;
 
   const edit = (next: Pair) => {
     setUserPair(next);
     saveDraft(next);
   };
-  const startOver = () => {
+  // Voting with its own voting power needs no other wallet, so there's no pair to carry across a
+  // wallet switch.
+  const selectOwn = () => {
     clearDraft();
     setDraft(null);
-    setUserPair(null);
-    setPicked(address);
-    setChanging(false);
-    setConfirmChange(false);
+    setUserPair({ arbitrum: address, ethereum: address });
     setChoosing(null);
+    setTyped("");
   };
   // A Safe's claim is read before switching to it, so the card changes in one step instead of
   // dropping to the loading skeleton.
@@ -435,8 +507,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     }
     setUserPair(null);
     setPicked(option);
-    setChanging(false);
-    setConfirmChange(false);
     setChoosing(null);
     setTyped("");
   };
@@ -460,15 +530,20 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ethereum,
   });
 
-  // Once the pair on screen is paired, the change (whichever step finished it) is over: the page
-  // goes back to read-only, and the draft that carried the pair across wallets is done with. The
-  // pair stays on screen; the next wallet opens on its own claims.
+  // What the Arbitrum One side names today, read on its own: with no Ethereum side chosen yet
+  // there's no pairing to read it from.
+  // The wallet's own claim is already read above, under the same query key: a second observer would
+  // refetch it, and a failed refetch would read as "couldn't read this wallet's pairing".
+  const arbitrumIsOwn = !!arbitrum && isAddressEqual(arbitrum, address);
+  const otherArbitrumClaim = useQuery({
+    ...l2ClaimQuery(arbitrum),
+    enabled: !!l2 && !!arbitrum && !arbitrumIsOwn,
+  });
+  const arbitrumClaim = arbitrumIsOwn ? ownArbitrumSide : otherArbitrumClaim;
+
+  // Once the pair on screen is paired, the draft that carried the pair across wallets is done
+  // with. The pair stays on screen; the next wallet opens on its own claims.
   const pairedNow = pairing?.status === "paired";
-  const [wasPaired, setWasPaired] = useState(pairedNow);
-  if (pairedNow !== wasPaired) {
-    setWasPaired(pairedNow);
-    if (pairedNow) setChanging(false);
-  }
   useEffect(() => {
     if (pairedNow) clearDraft();
   }, [pairedNow]);
@@ -533,20 +608,95 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       }),
     enabled: !!l2 && !!token,
   });
-  const { data: safeVotes } = useQuery({
-    queryKey: ["l1-voting", "votes-now-safes", token, safes],
+  // The wallet's ARB and who it delegates it to: the part of its voting power it can move.
+  const { data: ownDelegation } = useQuery({
+    queryKey: ["l1-voting", "own-delegation", token, address],
+    queryFn: async () => {
+      const arb = { address: token!, abi: TOKEN_DELEGATION_ABI } as const;
+      const [balance, delegatesTo] = await Promise.all([
+        l2!.readContract({
+          ...arb,
+          functionName: "balanceOf",
+          args: [address],
+        }),
+        l2!.readContract({
+          ...arb,
+          functionName: "delegates",
+          args: [address],
+        }),
+      ]);
+      return { balance, delegatesTo };
+    },
+    enabled: !!l2 && !!token && !!ownVotes,
+  });
+  // What the pair's Ethereum side votes with on Ethereum today, before this pair: the Arbitrum One
+  // address it names there, or itself when it names none (the vote panel falls back to the voter).
+  // Another address counts only once it names the Ethereum side back on Arbitrum One, or signs for
+  // it on each proposal.
+  const namesToday =
+    pairing && ethereum && ethereum !== zeroAddress
+      ? (pairing.ethereumNames ?? ethereum)
+      : null;
+  const namesOther =
+    !!namesToday && !!ethereum && !isAddressEqual(namesToday, ethereum);
+  // The pair on screen already reads that pairing when it's the pair's own Arbitrum One side.
+  const namesPairSide =
+    namesOther && !!arbitrum && isAddressEqual(namesToday!, arbitrum);
+  const { data: todayPairing } = useL1Pairing({
+    l1,
+    l2,
+    deployment,
+    arbitrum: namesOther && !namesPairSide ? namesToday : null,
+    ethereum,
+  });
+  const { data: todayVotes } = useQuery({
+    queryKey: ["l1-voting", "votes-now", token, namesToday],
     queryFn: () =>
-      Promise.all(
-        safes.map((safe) =>
+      l2!.readContract({
+        address: token!,
+        abi: GET_VOTES_ABI,
+        functionName: "getVotes",
+        args: [namesToday!],
+      }),
+    enabled: !!l2 && !!token && !!namesToday,
+  });
+  const todayStatus = namesPairSide ? pairing?.status : todayPairing?.status;
+  const ethereumToday: EthereumToday | null = namesToday
+    ? {
+        source: namesToday,
+        own: !namesOther,
+        votes: todayVotes,
+        counts: !namesOther
+          ? true
+          : todayStatus === undefined
+            ? undefined
+            : todayStatus === "paired" || todayStatus === "signing",
+      }
+    : null;
+  // Voting power now of every address the page lists: the Safes this wallet owns and the addresses
+  // that named it.
+  const listed = useMemo(() => {
+    const out: Address[] = [];
+    for (const a of [...safes, ...namedBy])
+      if (!out.some((b) => isAddressEqual(a, b))) out.push(a);
+    return out;
+  }, [safes, namedBy]);
+  const { data: listedVotes } = useQuery({
+    queryKey: ["l1-voting", "votes-now-listed", token, listed],
+    queryFn: async () => {
+      const votes = await Promise.all(
+        listed.map((a) =>
           l2!.readContract({
             address: token!,
             abi: GET_VOTES_ABI,
             functionName: "getVotes",
-            args: [safe],
+            args: [a],
           })
         )
-      ),
-    enabled: !!l2 && !!token && safes.length > 0,
+      );
+      return new Map(listed.map((a, i) => [a.toLowerCase(), votes[i]]));
+    },
+    enabled: !!l2 && !!token && listed.length > 0,
   });
 
   const onSettled = useCallback(() => {
@@ -611,8 +761,42 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         const receipt = await l1!.waitForTransactionReceipt({ hash });
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
-        setChanging(false);
         toast.success("Named on Ethereum");
+      }
+    );
+  };
+
+  // Option 1 of step 2's notes: the wallet moves its own ARB to the Arbitrum One side, so that
+  // address's voting power, which this wallet votes with on Ethereum, includes it.
+  const delegateToArbitrum = () => {
+    pinCurrent();
+    return run(
+      "delegate-to-arbitrum",
+      {
+        label: "delegate your ARB",
+        chainName: "Arbitrum One",
+        chainId: l2Id,
+      },
+      async (sent) => {
+        await ensureL2.ensure();
+        const hash = await writeContractAsync({
+          address: token!,
+          abi: TOKEN_DELEGATION_ABI,
+          functionName: "delegate",
+          args: [arbitrum!],
+          chainId: l2Id,
+        });
+        sent(hash);
+        const receipt = await l2!.waitForTransactionReceipt({ hash });
+        if (receipt.status !== "success")
+          throw new Error("Transaction failed on chain");
+        void queryClient.invalidateQueries({
+          queryKey: ["l1-voting", "votes-now"],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["l1-voting", "own-delegation"],
+        });
+        toast.success(`Delegated your ARB to ${shortenAddress(arbitrum!)}`);
       }
     );
   };
@@ -646,44 +830,42 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   }
 
   const status = pairing?.status;
-  const lockedPaired = status === "paired" && !changing;
   const isOwner = !!owners && owners.some((o) => isAddressEqual(o, address));
-  // Which side the connected wallet is. Its side is fixed; only the other side can be chosen.
-  // An owner of the Arbitrum One Safe (or signed in acting as it) acts for that side, and picks
-  // the Ethereum address.
   const arbitrumIsWallet = !!arbitrum && isAddressEqual(arbitrum, address);
   const ethereumIsWallet = !!ethereum && isAddressEqual(ethereum, address);
+  // Set up for a Safe (picked under "Set up voting for", signed in acting as it, or as its owner
+  // for another Ethereum wallet): the page acts for its Arbitrum One side. An owner picking the Safe
+  // as the voting power source for itself doesn't: the wallet votes.
   const actsForArbitrum =
     !!arbitrum &&
     !arbitrumIsWallet &&
-    (isOwner ||
-      (!!asAddress(actingAs) &&
-        isAddressEqual(asAddress(actingAs)!, arbitrum)));
+    ((!!actingSafe && isAddressEqual(actingSafe, arbitrum)) ||
+      (!!forSafe && isAddressEqual(forSafe, arbitrum)) ||
+      (isOwner && !ethereumIsWallet));
   const sameWallet = arbitrumIsWallet && ethereumIsWallet;
-  const canChoose: Record<Side, boolean> = {
-    arbitrum:
-      !lockedPaired && !sameWallet && !arbitrumIsWallet && !actsForArbitrum,
-    ethereum:
-      !lockedPaired && !sameWallet && (!ethereumIsWallet || actsForArbitrum),
-  };
-  // An empty side that can be chosen opens its input straight away.
+  // Who the page sets up. "voter": the wallet votes on Ethereum and picks whose voting power.
+  // "holder": the wallet, or a Safe it owns, holds the voting power and picks the wallet that votes
+  // with it. "other": a linked pair with neither side this wallet; both sides show, with Change.
+  const mode: "voter" | "holder" | "other" =
+    ethereumIsWallet && !actsForArbitrum
+      ? "voter"
+      : arbitrumIsWallet || actsForArbitrum
+        ? "holder"
+        : "other";
   const inputOpen = (side: Side) =>
-    canChoose[side] && (choosing === side || pair[side] === "");
-  const showSteps = !!pairing && !!arbitrum && !!ethereum && status !== "same";
+    choosing === side || (mode === "other" && pair[side] === "");
   // Step 1 overwrites (or, naming the zero address, removes) whatever the Arbitrum address names
   // today. That pairing stops counting on new proposals and takes about 7 days to restore, so it
-  // is spelled out in full and confirmed first, like changing a paired pairing.
-  const arbitrumNamesNow = pairing?.arbitrumNames ?? null;
+  // is spelled out in full and confirmed first.
+  const arbitrumNamesNow =
+    pairing?.arbitrumNames ??
+    (arbitrumClaim.isSuccess ? nonZero(arbitrumClaim.data) : null);
   const replacesArbitrumSide =
     !!arbitrumNamesNow &&
     !!ethereum &&
     !isAddressEqual(arbitrumNamesNow, ethereum);
   const pairKey = `${arbitrum}-${ethereum}`;
   const step1Ready = !replacesArbitrumSide || replaceConfirmedFor === pairKey;
-  const suggestions =
-    inputOpen("arbitrum") && ethereumIsWallet
-      ? namedBy.filter((a) => !arbitrum || !isAddressEqual(a, arbitrum))
-      : [];
   const revoked = !arbitrumNamesNow && !!indexed?.l2Claim?.revoked;
   const visibleBy =
     l2ChainId() === ARBITRUM_CHAIN_ID && indexed?.l2Claim?.timestamp
@@ -694,16 +876,34 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       : null;
   const E = ethereum ? <AddressName address={ethereum} on="ethereum" /> : null;
   const A = arbitrum ? <AddressName address={arbitrum} on="arbitrum" /> : null;
+  const fmt = (value: bigint | undefined) =>
+    value === undefined ? "…" : `${formatVotingPower(value)} ARB`;
 
-  const sideTags = (side: Side): string[] => {
-    const tags: string[] = [];
-    if (side === "arbitrum") {
-      if (pairing ? !pairing.arbitrumSigns : !!owners?.length)
-        tags.push("Safe");
-      if (actsForArbitrum) tags.push("You own this Safe");
-    }
-    return tags;
-  };
+  // The wallet's own voting power: the part it holds and can delegate, and the part others
+  // delegated to it, which only they can move.
+  const movable =
+    ownVotes === undefined
+      ? undefined
+      : movableVotes(ownVotes, ownDelegation, address);
+  const fromOthers =
+    ownVotes === undefined || movable === undefined
+      ? undefined
+      : ownVotes - movable;
+  // ARB the wallet already delegates to the Arbitrum One side: combining is half done.
+  const delegatedToArbitrum =
+    ownDelegation &&
+    arbitrum &&
+    !arbitrumIsWallet &&
+    isAddressEqual(ownDelegation.delegatesTo, arbitrum)
+      ? ownDelegation.balance
+      : undefined;
+  const alreadyDelegated =
+    delegatedToArbitrum !== undefined && delegatedToArbitrum > BigInt(0);
+  const combine =
+    mode === "voter" &&
+    !arbitrumIsWallet &&
+    (alreadyDelegated ||
+      (!!combineFor && !!arbitrum && isAddressEqual(combineFor, arbitrum)));
 
   const chooser = (side: Side) => {
     const value = typed.trim();
@@ -717,7 +917,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     const testId = side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
     return (
       <form
-        className="space-y-2"
+        className="mt-2 space-y-2"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -727,8 +927,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           <Input
             aria-label={
               side === "arbitrum"
-                ? "Arbitrum One address that holds the votes"
-                : "Ethereum address that casts the votes"
+                ? "Arbitrum One address that holds the voting power"
+                : "Ethereum address that votes with it"
             }
             data-testid={`${testId}-input`}
             type="text"
@@ -774,95 +974,29 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     );
   };
 
-  const sideRow = (side: Side) => {
-    const value = side === "arbitrum" ? arbitrum : ethereum;
-    const testId = side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
-    const tags = sideTags(side);
-    return (
-      <div className="space-y-2 py-3 first:pt-0 last:pb-0">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {side === "arbitrum"
-              ? "Arbitrum One · holds the votes"
-              : "Ethereum · casts the votes"}
-          </p>
-          {side === "arbitrum" && arbitrum && votingPower !== undefined && (
-            <p className="text-xs text-muted-foreground">
-              Voting power now{" "}
-              <span className="font-medium text-foreground">
-                {formatVotingPower(votingPower)} ARB
-              </span>
-            </p>
-          )}
-        </div>
-        {inputOpen(side) ? (
-          chooser(side)
-        ) : (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <p
-              className="text-sm"
-              data-testid={testId}
-              data-value={value ?? undefined}
-            >
-              {value ? (
-                value === zeroAddress ? (
-                  "None (removes it)"
-                ) : (
-                  <AddressName address={value} on={side} />
-                )
-              ) : (
-                <span className="text-muted-foreground">Not chosen yet</span>
-              )}
-            </p>
-            {tags.length > 0 && (
-              <span className="text-xs text-muted-foreground">
-                {tags.join(" · ")}
-              </span>
-            )}
-            {canChoose[side] && (
-              <button
-                type="button"
-                data-testid={`${testId}-change`}
-                className="text-xs text-muted-foreground underline"
-                onClick={() => choose(side)}
-                disabled={!!busy}
-              >
-                Change
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  // A wallet that owns a Safe picks whose Arbitrum One votes this pairing is for: its own, or a
-  // Safe's. The wallet's own option covers every pair whose Arbitrum One side isn't one of them.
-  const whoseVotes = () => {
+  // A wallet that owns a Safe picks whose voting power it sets up: this wallet's, or a Safe's.
+  const setUpFor = () => {
     if (safes.length === 0) return null;
-    const viewing =
-      (arbitrum && safes.find((safe) => isAddressEqual(safe, arbitrum))) ||
-      address;
+    const viewing = actsForArbitrum && arbitrum ? arbitrum : address;
     const options = [
-      { address, label: "Connected wallet", votes: ownVotes },
-      ...safes.map((safe, i) => ({
+      { address, label: <>This wallet</> },
+      ...safes.map((safe) => ({
         address: safe,
-        label: "Safe · you own it",
-        votes: safeVotes?.[i],
+        label: <>Safe {shortenAddress(safe)}</>,
       })),
     ];
     return (
-      <div className="space-y-2" data-testid="l1-reg-whose">
-        <p
-          className="text-xs font-medium uppercase tracking-wide text-muted-foreground"
-          id="l1-reg-whose-label"
-        >
-          Whose votes?
-        </p>
+      <div
+        className="flex flex-wrap items-center gap-3 text-sm"
+        data-testid="l1-reg-whose"
+      >
+        <span className="text-muted-foreground" id="l1-reg-whose-label">
+          Set up voting for
+        </span>
         <div
           role="radiogroup"
           aria-labelledby="l1-reg-whose-label"
-          className="grid gap-2 sm:grid-cols-2"
+          className="inline-flex flex-wrap rounded-md border border-border p-0.5"
         >
           {options.map((option) => {
             const selected = isAddressEqual(option.address, viewing);
@@ -877,29 +1011,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 onClick={() => {
                   if (!selected) void pick(option.address);
                 }}
-                className={`flex items-center justify-between gap-3 rounded-md border p-3 text-left text-sm transition-colors ${
+                className={`rounded px-3 py-1 text-sm ${
                   selected
-                    ? "border-primary/60 bg-primary/10"
-                    : "border-border/50 hover:bg-muted/30"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <span className="min-w-0">
-                  <span className="block font-medium">{option.label}</span>
-                  <span
-                    className="block font-mono text-xs text-muted-foreground"
-                    title={option.address}
-                  >
-                    {shortenAddress(option.address)}
-                  </span>
-                </span>
-                {option.votes !== undefined && (
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {formatVotingPower(option.votes)}
-                    </span>{" "}
-                    ARB
-                  </span>
-                )}
+                {option.label}
               </button>
             );
           })}
@@ -908,123 +1026,983 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     );
   };
 
-  const stepState = (done: boolean, ready: boolean): StepState =>
-    done ? "done" : ready ? "now" : "later";
+  // What's in place today, before any change.
+  const today = (() => {
+    if (mode === "voter") {
+      if (!ethereumToday) return null;
+      return {
+        warn: ethereumToday.counts === false,
+        text: <EthereumTodayText today={ethereumToday} />,
+      };
+    }
+    if (mode !== "holder" || !arbitrum || arbitrumClaim.isPending) return null;
+    const holder = arbitrumIsWallet ? "This wallet" : A;
+    return {
+      warn: false,
+      text: arbitrumNamesNow ? (
+        <>
+          {holder} names{" "}
+          <AddressName address={arbitrumNamesNow} on="ethereum" /> as its
+          Ethereum wallet.
+        </>
+      ) : arbitrumIsWallet && signsWithOwnKey(ownArbitrumCode.data) ? (
+        "This wallet names no other Ethereum wallet: it votes on Ethereum from itself."
+      ) : (
+        <>
+          {holder} names no Ethereum wallet, so its voting power isn&apos;t used
+          on Ethereum.
+        </>
+      ),
+    };
+  })();
+
+  // Voting power from, for a wallet that votes: its own, what it uses today, addresses that named
+  // it, Safes it owns, and the pair's Arbitrum One side.
+  type SourceOption = {
+    address: Address;
+    label: ReactNode;
+    tags: { text: string; strong?: boolean }[];
+    sub?: ReactNode;
+    warn?: boolean;
+  };
+  const sources: SourceOption[] = [];
+  const addSource = (
+    a: Address,
+    label: ReactNode,
+    tag?: { text: string; strong?: boolean },
+    extra?: Pick<SourceOption, "sub" | "warn">
+  ) => {
+    const found = sources.find((o) => isAddressEqual(o.address, a));
+    if (found) {
+      if (tag && !found.tags.some((t) => t.text === tag.text))
+        found.tags.push(tag);
+      Object.assign(found, extra ?? {});
+      return;
+    }
+    sources.push({ address: a, label, tags: tag ? [tag] : [], ...extra });
+  };
+  const current = { text: "Current", strong: true };
+  const nameOf = (a: Address) => <AddressName address={a} on="arbitrum" />;
+  if (mode === "voter") {
+    addSource(
+      address,
+      "Your own voting power",
+      ethereumToday?.own ? current : undefined,
+      {
+        sub:
+          ownVotes === BigInt(0)
+            ? "None on Arbitrum One"
+            : movable === undefined || fromOthers === undefined
+              ? undefined
+              : fromOthers === BigInt(0)
+                ? "All of it from ARB you hold"
+                : movable === BigInt(0)
+                  ? "All of it delegated to you by other holders"
+                  : `${fmt(movable)} you hold + ${fmt(fromOthers)} delegated to you by others`,
+      }
+    );
+    if (ethereumToday && !ethereumToday.own)
+      addSource(
+        ethereumToday.source,
+        nameOf(ethereumToday.source),
+        current,
+        ethereumToday.counts === false
+          ? {
+              sub: "Doesn't count today: it doesn't name this wallet back on Arbitrum One.",
+              warn: true,
+            }
+          : undefined
+      );
+    for (const a of namedBy)
+      addSource(a, nameOf(a), { text: "Named this wallet" });
+    for (const a of safes) addSource(a, nameOf(a), { text: "You own it" });
+    if (arbitrum && !arbitrumIsWallet) {
+      addSource(arbitrum, nameOf(arbitrum));
+      if (
+        pairing?.arbitrumNames &&
+        isAddressEqual(pairing.arbitrumNames, address)
+      )
+        addSource(arbitrum, nameOf(arbitrum), { text: "Named this wallet" });
+    }
+  }
+  const votesOf = (a: Address) =>
+    isAddressEqual(a, address)
+      ? ownVotes
+      : arbitrum && isAddressEqual(a, arbitrum)
+        ? votingPower
+        : ethereumToday && isAddressEqual(a, ethereumToday.source)
+          ? todayVotes
+          : listedVotes?.get(a.toLowerCase());
+
+  // Under a picked source other than the wallet: adding the ARB the wallet holds to it.
+  const combineSection =
+    mode !== "voter" ||
+    !arbitrum ||
+    arbitrumIsWallet ? null : alreadyDelegated ? (
+      <p className="mt-3 flex gap-2 text-sm" data-testid="l1-reg-combine-done">
+        <Check
+          className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500"
+          aria-hidden
+        />
+        <span>
+          You delegate the {fmt(delegatedToArbitrum)} you hold to {A}, so you
+          vote on Ethereum with both.
+        </span>
+      </p>
+    ) : movable !== undefined && movable > BigInt(0) ? (
+      <label
+        className="mt-3 flex cursor-pointer gap-2.5 text-sm"
+        data-testid="l1-reg-combine"
+      >
+        <input
+          type="checkbox"
+          checked={combine}
+          onChange={(e) => setCombineFor(e.target.checked ? arbitrum : null)}
+          className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+        />
+        <span>
+          Also delegate the {fmt(movable)} you hold to {A}
+          <span className="block text-xs text-muted-foreground">
+            Then you vote on Ethereum with both. Delegation isn&apos;t per
+            chain: {A} votes with it on Arbitrum One too, and you don&apos;t.
+            {fromOthers !== undefined && fromOthers > BigInt(0) && (
+              <>
+                {" "}
+                The {fmt(fromOthers)} other holders delegated to you stays with
+                you: only they can move it.
+              </>
+            )}
+          </span>
+        </span>
+      </label>
+    ) : ownVotes !== undefined &&
+      ownVotes > BigInt(0) &&
+      movable === BigInt(0) ? (
+      <p
+        className="mt-3 flex gap-2 text-xs text-muted-foreground"
+        data-testid="l1-reg-combine-unavailable"
+      >
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span>
+          You can&apos;t add your voting power to {A}&apos;s: all{" "}
+          {fmt(ownVotes)} of it was delegated to you by other holders, and only
+          they can move it. On Ethereum you vote with one or the other.
+        </span>
+      </p>
+    ) : null;
+
+  // Voting wallet, for a holder: who it names today, the connected wallet (for a Safe), the wallet
+  // itself (for an EOA, which then votes from itself), and the pair's Ethereum side.
+  type VoterOption = {
+    address: Address | null;
+    label: ReactNode;
+    tags: { text: string; strong?: boolean }[];
+    sub?: ReactNode;
+  };
+  const voters: VoterOption[] = [];
+  const addVoter = (option: VoterOption) => {
+    const found = voters.find((o) =>
+      o.address === null || option.address === null
+        ? o.address === option.address
+        : isAddressEqual(o.address, option.address)
+    );
+    if (found) {
+      for (const tag of option.tags)
+        if (!found.tags.some((t) => t.text === tag.text)) found.tags.push(tag);
+      return;
+    }
+    voters.push(option);
+  };
+  const holderSigns = arbitrumIsWallet && signsWithOwnKey(ownArbitrumCode.data);
+  if (mode === "holder" && arbitrum) {
+    if (holderSigns)
+      addVoter({
+        address,
+        label: "This wallet itself",
+        tags:
+          !arbitrumNamesNow || isAddressEqual(arbitrumNamesNow, address)
+            ? [current]
+            : [],
+        sub: "It votes on Ethereum from itself.",
+      });
+    else if (!arbitrumNamesNow)
+      addVoter({
+        address: null,
+        label: "None yet",
+        tags: [current],
+        sub: "Its voting power isn't used on Ethereum.",
+      });
+    if (arbitrumNamesNow)
+      addVoter({
+        address: arbitrumNamesNow,
+        label: <AddressName address={arbitrumNamesNow} on="ethereum" />,
+        tags: [current],
+      });
+    if (!arbitrumIsWallet)
+      addVoter({
+        address,
+        label: <AddressName address={address} on="ethereum" />,
+        tags: [],
+      });
+    if (ethereum)
+      addVoter({
+        address: ethereum,
+        label:
+          ethereum === zeroAddress ? (
+            "None (removes it)"
+          ) : (
+            <AddressName address={ethereum} on="ethereum" />
+          ),
+        tags: [],
+      });
+  }
+  const selectVoter = (a: Address | null) => {
+    setChoosing(null);
+    setTyped("");
+    if (!arbitrum) return;
+    if (a && arbitrumIsWallet && isAddressEqual(a, address)) return selectOwn();
+    edit({ arbitrum, ethereum: a ?? "" });
+  };
+  const selectSource = (a: Address) => {
+    setChoosing(null);
+    setTyped("");
+    if (isAddressEqual(a, address)) return selectOwn();
+    edit({ arbitrum: a, ethereum: address });
+  };
+
+  // After this: what each side votes with once the To do list is done.
+  const theirsLabel = arbitrum
+    ? `${shortenAddress(arbitrum)}'s voting power`
+    : "Their voting power";
+  const afterThis = (() => {
+    if (mode === "voter" && arbitrum) {
+      const adds =
+        combine && !alreadyDelegated && movable !== undefined
+          ? movable
+          : BigInt(0);
+      const onEthereum = arbitrumIsWallet
+        ? ownVotes
+        : votingPower === undefined
+          ? undefined
+          : votingPower + adds;
+      const onArbitrum = ownVotes === undefined ? undefined : ownVotes - adds;
+      const vp = votingPower ?? BigInt(0);
+      const own = ownVotes ?? BigInt(0);
+      const parts: { part: Part; value: bigint; label: string }[] =
+        arbitrumIsWallet
+          ? []
+          : alreadyDelegated
+            ? [
+                {
+                  part: "yours",
+                  value: delegatedToArbitrum!,
+                  label: "The ARB you hold",
+                },
+                {
+                  part: "theirs",
+                  value:
+                    vp > delegatedToArbitrum!
+                      ? vp - delegatedToArbitrum!
+                      : BigInt(0),
+                  label: theirsLabel,
+                },
+                {
+                  part: "unused",
+                  value: own,
+                  label: "Delegated to you by others, not used",
+                },
+              ]
+            : combine && movable !== undefined
+              ? [
+                  { part: "yours", value: movable, label: "The ARB you hold" },
+                  { part: "theirs", value: vp, label: theirsLabel },
+                  {
+                    part: "unused",
+                    value: own - movable,
+                    label: "Delegated to you by others, not used",
+                  },
+                ]
+              : [
+                  {
+                    part: "unused",
+                    value: own,
+                    label: "Your voting power, not used",
+                  },
+                  { part: "theirs", value: vp, label: theirsLabel },
+                ];
+      return (
+        <div className="space-y-2.5">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Tile
+              chain="arbitrum"
+              who="You vote with"
+              value={fmt(onArbitrum)}
+              testId="l1-reg-after-arbitrum"
+            />
+            <Tile
+              chain="ethereum"
+              who="You vote with"
+              value={fmt(onEthereum)}
+              testId="l1-reg-after-ethereum"
+            />
+          </div>
+          {parts.length > 0 && (
+            <PowerBar
+              theirsLabel={theirsLabel}
+              parts={parts.map((p) => ({ ...p, amount: fmt(p.value) }))}
+            />
+          )}
+        </div>
+      );
+    }
+    if (!arbitrum) return null;
+    const holder = arbitrumIsWallet ? "This wallet" : shortenAddress(arbitrum);
+    const voter =
+      ethereum && ethereum !== zeroAddress
+        ? ethereumIsWallet
+          ? "This wallet"
+          : shortenAddress(ethereum)
+        : null;
+    return (
+      <div className="space-y-2">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Tile
+            chain="arbitrum"
+            who={`${holder} votes with`}
+            value={fmt(votingPower)}
+            testId="l1-reg-after-arbitrum"
+          />
+          <Tile
+            chain="ethereum"
+            who={voter ? `${voter} votes with` : "Nobody votes with it"}
+            value={voter ? fmt(votingPower) : "Not used"}
+            testId="l1-reg-after-ethereum"
+          />
+        </div>
+        {voter &&
+          ethereumIsWallet &&
+          !arbitrumIsWallet &&
+          ownVotes !== undefined &&
+          ownVotes > BigInt(0) && (
+            <p className="flex gap-2 text-xs text-muted-foreground">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span>
+                This wallet&apos;s own {fmt(ownVotes)} of voting power is then
+                not used on Ethereum. To keep it, pick another Ethereum wallet
+                for {A}.
+              </span>
+            </p>
+          )}
+      </div>
+    );
+  })();
+
+  // The To do list: the transactions the choice needs, in order. A wallet voting with its own
+  // voting power needs a step only to undo what it names today.
+  const ready = !!pairing && !!arbitrum && !!ethereum && status !== "same";
+  const step1Done = sameWallet
+    ? !arbitrumNamesNow || isAddressEqual(arbitrumNamesNow, address)
+    : !!pairing?.arbitrumSideOk;
+  const step2Done = sameWallet
+    ? !pairing?.ethereumNames || isAddressEqual(pairing.ethereumNames, address)
+    : !!pairing?.ethereumSideOk;
+  const showStep1 = ready && !(sameWallet && step1Done);
+  const showStep2 =
+    ready && ethereum !== zeroAddress && !(sameWallet && step2Done);
+  const showDelegate = combine && !!arbitrum;
+
+  const step2Action = pairing && !step2Done && ethereum !== zeroAddress && (
+    <>
+      {!sameWallet && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="l1-reg-step2-optional"
+        >
+          Optional: the vote panel does this step for you when {E} first votes
+          on Ethereum, as one more Ethereum transaction.{" "}
+          <WhyStepTwoIsOptional />
+        </p>
+      )}
+      {!sameWallet && !pairing.arbitrumSideOk ? (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="l1-reg-step2-waits"
+        >
+          Available after the step above.
+        </p>
+      ) : ethereumIsWallet ? (
+        <>
+          {pairing.ethereumNames && (
+            <Notice testId="l1-reg-replaces">
+              This replaces your current pairing with{" "}
+              <AddressName address={pairing.ethereumNames} on="arbitrum" />
+              {todayVotes !== undefined && (
+                <> ({formatVotingPower(todayVotes)} ARB now)</>
+              )}
+              . On new proposals voted on Ethereum, its votes use{" "}
+              {sameWallet ? "its own" : <>{A}&apos;s</>} voting power
+              {votingPower !== undefined && (
+                <> ({formatVotingPower(votingPower)} ARB now)</>
+              )}{" "}
+              instead. Proposals already open keep the old one.
+            </Notice>
+          )}
+          <TxButton
+            data-testid="l1-reg-l1-submit"
+            state={states["name-arbitrum"]}
+            idle={
+              sameWallet
+                ? "Name this wallet as its own Arbitrum One address"
+                : `Name ${shortenAddress(arbitrum!)} as your Arbitrum One address`
+            }
+            note={
+              ensureL1.isWrongNetwork
+                ? "Ethereum transaction. Your wallet switches to Ethereum first."
+                : "Ethereum transaction"
+            }
+            disabled={!!busy}
+            onClick={() => void nameArbitrum()}
+          />
+        </>
+      ) : (
+        <SwitchWallet
+          testId="l1-reg-switch-ethereum"
+          text={<>Next: connect {E} on Ethereum.</>}
+          onSwitch={() => open()}
+        />
+      )}
+    </>
+  );
+
+  const step1Body = pairing && (
+    <>
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="l1-reg-l2-claim"
+        data-names={arbitrumNamesNow ?? undefined}
+      >
+        {step1Done ? (
+          "Done."
+        ) : arbitrumNamesNow ? (
+          <>
+            Today it names{" "}
+            <AddressName address={arbitrumNamesNow} on="ethereum" />.
+          </>
+        ) : revoked ? (
+          "Not done: it names nobody (removed)."
+        ) : (
+          "Not done yet."
+        )}
+      </p>
+      {step1Done && arbitrumNamesNow && !sameWallet && (
+        <p className="text-xs text-muted-foreground">
+          Confirmed on Ethereum <HowEthereumReads />:{" "}
+          <span data-testid="l1-reg-provable">
+            {indexed?.l2ClaimProvable
+              ? "Yes. Ethereum can read this step now."
+              : indexed?.l2ClaimProvable === false
+                ? `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${visibleBy ? `, around ${visibleBy}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
+                : "Unknown"}
+          </span>
+        </p>
+      )}
+      {!step1Done && (
+        <>
+          <p
+            className="flex gap-2 text-xs text-muted-foreground"
+            data-testid="l1-reg-step1-wait"
+          >
+            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              <span className="font-medium text-foreground">
+                Takes about {ARBITRUM_CONFIRMATION_DAYS} days to count on
+                Ethereum <HowEthereumReads />
+              </span>{" "}
+              Ethereum can use this step about {ARBITRUM_CONFIRMATION_DAYS} days
+              after the transaction on Arbitrum One (up to{" "}
+              {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed).
+              Until then, votes from {E} on Ethereum can&apos;t use {A}&apos;s
+              voting power. For a proposal voted on Ethereum that&apos;s already
+              up, do this within {PAIRING_WINDOW_DAYS} days of its creation, or
+              it won&apos;t count for that proposal.
+            </span>
+          </p>
+          {replacesArbitrumSide && (
+            <div className="space-y-2">
+              <Notice testId="l1-reg-arbitrum-replaces">
+                On Arbitrum One, {A} names{" "}
+                <a
+                  href={addressExplorerHref(arbitrumNamesNow!, "ethereum")}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="break-all font-mono underline underline-offset-2"
+                >
+                  {arbitrumNamesNow}
+                </a>{" "}
+                today.{" "}
+                {ethereum === zeroAddress ? (
+                  "This step removes it."
+                ) : (
+                  <>
+                    This step replaces it with{" "}
+                    <a
+                      href={addressExplorerHref(ethereum!, "ethereum")}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="break-all font-mono underline underline-offset-2"
+                    >
+                      {ethereum}
+                    </a>
+                    .
+                  </>
+                )}{" "}
+                Votes from{" "}
+                <AddressName address={arbitrumNamesNow!} on="ethereum" /> on
+                Ethereum stop counting on new proposals, and switching back
+                takes about {ARBITRUM_CONFIRMATION_DAYS} days.
+              </Notice>
+              {!step1Ready && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="l1-reg-arbitrum-replace-confirm"
+                  onClick={() => setReplaceConfirmedFor(pairKey)}
+                >
+                  {ethereum === zeroAddress ? "Remove it" : "Replace it"}
+                </Button>
+              )}
+            </div>
+          )}
+          {pairing.arbitrumSigns ? (
+            arbitrumIsWallet ? (
+              <TxButton
+                data-testid="l1-reg-l2-submit"
+                state={states["name-ethereum"]}
+                idle={
+                  ethereum === zeroAddress
+                    ? "Remove your Ethereum address"
+                    : sameWallet
+                      ? "Name this wallet as its own Ethereum address"
+                      : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
+                }
+                note={
+                  ensureL2.isWrongNetwork
+                    ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
+                    : "Arbitrum One transaction"
+                }
+                disabled={!!busy || !step1Ready}
+                onClick={() => void nameEthereum()}
+              />
+            ) : (
+              <SwitchWallet
+                testId="l1-reg-switch-arbitrum"
+                text={<>Next: connect {A} on Arbitrum One.</>}
+                onSwitch={() => open()}
+              />
+            )
+          ) : isOwner ? (
+            !step1Ready ? null : (
+              <SafeApprovals
+                key={`${arbitrum}-${ethereum}`}
+                safe={arbitrum!}
+                ethereum={ethereum!}
+                l2MappingAddress={deployment.l2DelegateMapping}
+                l2={l2!}
+                l2ChainId={l2Id}
+                address={address}
+                ensureL2={async () => {
+                  pinCurrent();
+                  await ensureL2.ensure();
+                }}
+                run={run}
+                states={states}
+                busy={busy}
+                onExecuted={onSettled}
+              />
+            )
+          ) : ownersLoading ? (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="l1-reg-safe-owners-loading"
+            >
+              Checking the Safe&apos;s owners…
+            </p>
+          ) : owners && owners.length > 0 ? (
+            <SwitchWallet
+              testId="l1-reg-switch-arbitrum"
+              text={<>Next: {A} is a Safe, so connect one of its owners.</>}
+              onSwitch={() => open()}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {A} is a contract this page can&apos;t drive. Have it call{" "}
+              <code className="text-xs">
+                DelegateMapping.claim({shortenAddress(ethereum!)})
+              </code>{" "}
+              on Arbitrum One.
+            </p>
+          )}
+        </>
+      )}
+    </>
+  );
+
+  type Row = {
+    key: string;
+    testId: string;
+    chain: Side;
+    done: boolean;
+    title: ReactNode;
+    optional?: boolean;
+    body: ReactNode;
+    call: ReactNode;
+  };
+  const rows: Row[] = [];
+  if (showDelegate)
+    rows.push({
+      key: "delegate",
+      testId: "l1-reg-step-delegate",
+      chain: "arbitrum",
+      done: alreadyDelegated,
+      title: (
+        <>
+          On Arbitrum One, delegate the{" "}
+          {fmt(alreadyDelegated ? delegatedToArbitrum : movable)} you hold to{" "}
+          {A}
+        </>
+      ),
+      body: alreadyDelegated ? null : (
+        <TxButton
+          data-testid="l1-reg-delegate-to-arbitrum"
+          size="sm"
+          state={states["delegate-to-arbitrum"]}
+          idle={`Delegate ${formatVotingPower(movable ?? BigInt(0))} ARB to ${shortenAddress(arbitrum!)}`}
+          note={
+            ensureL2.isWrongNetwork
+              ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
+              : "Arbitrum One transaction"
+          }
+          disabled={!!busy || !token}
+          onClick={() => void delegateToArbitrum()}
+        />
+      ),
+      call: (
+        <>
+          <Call>delegate({arbitrum})</Call> on the ARB token on Arbitrum One
+        </>
+      ),
+    });
+  if (showStep1)
+    rows.push({
+      key: "arbitrum",
+      testId: "l1-reg-step-arbitrum",
+      chain: "arbitrum",
+      done: step1Done,
+      title:
+        ethereum === zeroAddress ? (
+          <>On Arbitrum One, {A} removes the Ethereum address it names</>
+        ) : sameWallet ? (
+          <>On Arbitrum One, this wallet names itself</>
+        ) : (
+          <>
+            On Arbitrum One, {A} names {E} as its Ethereum address
+          </>
+        ),
+      body: step1Body,
+      call: (
+        <>
+          <Call>claim({ethereum})</Call> on the delegate mapping on Arbitrum
+          One, sent by{" "}
+          {arbitrumIsWallet ? "this wallet" : shortenAddress(arbitrum!)}
+        </>
+      ),
+    });
+  if (showStep2)
+    rows.push({
+      key: "ethereum",
+      testId: "l1-reg-step-ethereum",
+      chain: "ethereum",
+      done: step2Done,
+      optional: !sameWallet,
+      title: sameWallet ? (
+        <>On Ethereum, this wallet names itself</>
+      ) : (
+        <>
+          On Ethereum, {E} names {A} as its Arbitrum One address
+        </>
+      ),
+      body: step2Done ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="l1-reg-l1-claim"
+          data-names={pairing?.ethereumNames ?? undefined}
+        >
+          Done.
+          <span data-testid="l1-reg-l1-done" className="sr-only">
+            Done
+          </span>
+        </p>
+      ) : (
+        <>
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="l1-reg-l1-claim"
+            data-names={pairing?.ethereumNames ?? undefined}
+          >
+            {pairing?.ethereumNames ? (
+              <>
+                Today it names{" "}
+                <AddressName address={pairing.ethereumNames} on="arbitrum" />.
+              </>
+            ) : (
+              "Not done yet."
+            )}
+          </p>
+          {step2Action}
+        </>
+      ),
+      call: (
+        <>
+          <Call>claim({arbitrum})</Call> on the delegate mapping on Ethereum
+        </>
+      ),
+    });
+  const left = rows.filter((r) => !r.done).length;
+  // The first row not done is the one to do now; the ones after it wait.
+  const firstLeft = rows.findIndex((r) => !r.done);
+  const rowState = (i: number): RowState =>
+    rows[i].done ? "done" : i === firstLeft ? "now" : "later";
+  const nothingToDo =
+    arbitrum && ethereum && !pairing
+      ? pairingError
+        ? null
+        : "Checking the chains…"
+      : status === "same"
+        ? "Nothing to do. On Ethereum this wallet votes with its own voting power."
+        : !ethereum || !arbitrum
+          ? mode === "holder"
+            ? "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
+            : "Nothing to do yet. Choose both addresses above."
+          : "Nothing to do. This pairing is set up.";
 
   return (
     <div className="space-y-4" data-testid="l1-registration">
       <Card variant="glass">
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Link2 className="h-4 w-4 text-muted-foreground" />
-              Pairing
-            </CardTitle>
-            {status && <StatusBadge status={status} />}
-          </div>
-          {status && status !== "half" && E && A && (
-            <CardDescription data-testid="l1-reg-status-detail">
-              {status === "same" ? (
-                <>
-                  {A} votes from itself on both chains, so there&apos;s nothing
-                  to set up. The vote panel handles it when you vote.
-                </>
-              ) : status === "paired" ? (
-                <>
-                  Votes from {E} count with {A}&apos;s voting power.
-                </>
-              ) : status === "signing" ? (
-                <>
-                  {E} votes with {A}&apos;s votes, but {A} hasn&apos;t named it
-                  on Arbitrum One, so {A} signs for {E} on each proposal ({E}{" "}
-                  sends it the proposal&apos;s signing link from the vote
-                  panel). Do step 1 on Arbitrum One to stop needing that.
-                </>
+        <CardContent className="space-y-5 pt-6">
+          {setUpFor()}
+          {today && (
+            <p
+              className={`flex items-start gap-2 rounded-md px-3 py-2 text-sm ${
+                today.warn ? "bg-amber-500/10" : "bg-muted/40"
+              }`}
+              data-testid="l1-reg-today"
+            >
+              {today.warn ? (
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-500"
+                  aria-hidden
+                />
               ) : (
-                <>
-                  On Ethereum {E} names {A}, but on Arbitrum One {A}{" "}
-                  {arbitrumNamesNow ? (
-                    <>
-                      names{" "}
-                      <AddressName address={arbitrumNamesNow} on="ethereum" />
-                    </>
-                  ) : (
-                    "names nobody"
-                  )}
-                  . Votes from {E} won&apos;t count on new proposals until both
-                  steps are done again.
-                </>
+                <span className="flex h-5 items-center">
+                  <ChainLogo
+                    chain={mode === "holder" ? "arbitrum" : "ethereum"}
+                  />
+                </span>
               )}
-            </CardDescription>
+              <span>
+                <span className="mr-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  Today
+                </span>
+                {today.text}
+              </span>
+            </p>
           )}
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {whoseVotes()}
-          <div className="divide-y divide-border/50 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
-            {sideRow("arbitrum")}
-            {sideRow("ethereum")}
-          </div>
 
-          {suggestions.length > 0 && (
-            <ul className="space-y-2" data-testid="l1-reg-suggested">
-              {suggestions.map((a) => (
-                <li
-                  key={a}
-                  className="flex flex-wrap items-center gap-3 rounded-md border border-border/50 bg-muted/30 px-3 py-2 text-sm"
-                >
-                  <span className="flex-1">
-                    On Arbitrum One, <AddressName address={a} on="arbitrum" />{" "}
-                    named this wallet as its Ethereum address.
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    data-testid="l1-reg-use-suggested"
-                    data-arbitrum={a}
-                    onClick={() => {
-                      edit({ ...pair, arbitrum: a });
-                      setChoosing(null);
-                      setTyped("");
-                    }}
+          <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
+            {mode === "voter" ? (
+              <>
+                <ChoiceRow label="Voting wallet">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <ChainLogo chain="ethereum" />
+                    <span data-testid="l1-reg-l1-voter" data-value={ethereum!}>
+                      {E}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="l1-reg-l1-voter-change"
+                      title="Let another Ethereum wallet vote with the voting power picked below"
+                      className="ml-auto text-xs text-muted-foreground underline"
+                      onClick={() =>
+                        choose("ethereum", {
+                          arbitrum: arbitrum ?? address,
+                          ethereum: "",
+                        })
+                      }
+                      disabled={!!busy}
+                    >
+                      Change
+                    </button>
+                  </div>
+                </ChoiceRow>
+                <ChoiceRow label="Voting power from">
+                  <ChoiceList
+                    label="Voting power from"
+                    testId="l1-reg-delegate"
+                    value={arbitrum ?? ""}
                   >
-                    Pair with it
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
+                    {sources.map((o) => {
+                      const selected =
+                        choosing !== "arbitrum" &&
+                        !!arbitrum &&
+                        isAddressEqual(o.address, arbitrum);
+                      const votes = votesOf(o.address);
+                      return (
+                        <Choice
+                          key={o.address}
+                          data-testid="l1-reg-source"
+                          data-arbitrum={o.address}
+                          selected={selected}
+                          onSelect={() => selectSource(o.address)}
+                          chain="arbitrum"
+                          label={o.label}
+                          amount={votes === undefined ? undefined : fmt(votes)}
+                          tags={o.tags}
+                          sub={o.sub}
+                          warn={o.warn}
+                          disabled={!!busy || picking}
+                        >
+                          {selected && !isAddressEqual(o.address, address)
+                            ? combineSection
+                            : null}
+                        </Choice>
+                      );
+                    })}
+                    <Choice
+                      data-testid="l1-reg-delegate-change"
+                      selected={choosing === "arbitrum"}
+                      onSelect={() => choose("arbitrum")}
+                      chain="arbitrum"
+                      label="Another Arbitrum One address…"
+                      disabled={!!busy}
+                    >
+                      {choosing === "arbitrum" && chooser("arbitrum")}
+                    </Choice>
+                  </ChoiceList>
+                </ChoiceRow>
+              </>
+            ) : mode === "holder" ? (
+              <>
+                <ChoiceRow label="Voting power from">
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <ChainLogo chain="arbitrum" />
+                    <span data-testid="l1-reg-delegate" data-value={arbitrum!}>
+                      {A}
+                    </span>
+                    {!arbitrumIsWallet &&
+                      (pairing ? !pairing.arbitrumSigns : !!owners?.length) && (
+                        <Tag>Safe</Tag>
+                      )}
+                    {actsForArbitrum && <Tag>You own this Safe</Tag>}
+                    <span className="ml-auto font-semibold">
+                      {fmt(votingPower)}
+                    </span>
+                  </div>
+                </ChoiceRow>
+                <ChoiceRow label="Voting wallet">
+                  <ChoiceList
+                    label="Voting wallet"
+                    testId="l1-reg-l1-voter"
+                    value={ethereum ?? ""}
+                  >
+                    {voters.map((o) => {
+                      const selected =
+                        choosing !== "ethereum" &&
+                        (o.address === null
+                          ? !ethereum
+                          : !!ethereum && isAddressEqual(o.address, ethereum));
+                      return (
+                        <Choice
+                          key={o.address ?? "none"}
+                          data-testid="l1-reg-voter"
+                          data-ethereum={o.address ?? ""}
+                          selected={selected}
+                          onSelect={() => selectVoter(o.address)}
+                          chain="ethereum"
+                          label={o.label}
+                          tags={o.tags}
+                          sub={o.sub}
+                          disabled={!!busy || picking}
+                        />
+                      );
+                    })}
+                    <Choice
+                      data-testid="l1-reg-l1-voter-change"
+                      selected={choosing === "ethereum"}
+                      onSelect={() => choose("ethereum")}
+                      chain="ethereum"
+                      label="Another Ethereum address…"
+                      disabled={!!busy}
+                    >
+                      {choosing === "ethereum" && chooser("ethereum")}
+                    </Choice>
+                  </ChoiceList>
+                </ChoiceRow>
+              </>
+            ) : (
+              (["arbitrum", "ethereum"] as const).map((side) => {
+                const value = side === "arbitrum" ? arbitrum : ethereum;
+                const testId =
+                  side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
+                return (
+                  <ChoiceRow
+                    key={side}
+                    label={
+                      side === "arbitrum"
+                        ? "Voting power from"
+                        : "Voting wallet"
+                    }
+                  >
+                    {inputOpen(side) ? (
+                      chooser(side)
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <ChainLogo chain={side} />
+                        <span data-testid={testId} data-value={value ?? ""}>
+                          {value === zeroAddress ? (
+                            "None (removes it)"
+                          ) : value ? (
+                            <AddressName address={value} on={side} />
+                          ) : (
+                            "Not chosen yet"
+                          )}
+                        </span>
+                        {side === "arbitrum" && (
+                          <span className="ml-auto font-semibold">
+                            {fmt(votingPower)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`${testId}-change`}
+                          className={`${side === "ethereum" ? "ml-auto " : ""}text-xs text-muted-foreground underline`}
+                          onClick={() => choose(side)}
+                          disabled={!!busy}
+                        >
+                          Change
+                        </button>
+                      </div>
+                    )}
+                  </ChoiceRow>
+                );
+              })
+            )}
 
-          {sameWallet && !lockedPaired && (
-            <div className="space-y-2" data-testid="l1-reg-same-options">
-              <p className="text-sm text-muted-foreground">
-                Voting with other addresses?
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-testid="l1-reg-votes-elsewhere"
-                  onClick={() =>
-                    choose("arbitrum", { arbitrum: "", ethereum: address })
-                  }
-                >
-                  Use the connected wallet on Ethereum to gain a different
-                  Arbitrum One address&apos;s voting power (like a Safe)
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-testid="l1-reg-vote-elsewhere"
-                  onClick={() =>
-                    choose("ethereum", { arbitrum: address, ethereum: "" })
-                  }
-                >
-                  Register a different address on Ethereum to gain the connected
-                  wallet&apos;s voting power
-                </Button>
-              </div>
-            </div>
-          )}
+            {afterThis && (
+              <ChoiceRow label="After this">
+                <div data-testid="l1-reg-after">{afterThis}</div>
+              </ChoiceRow>
+            )}
+          </dl>
 
           {!pairing && pairingError && (
             <div className="space-y-2" data-testid="l1-reg-pairing-error">
@@ -1041,421 +2019,153 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </Button>
             </div>
           )}
+        </CardContent>
+      </Card>
 
-          {showSteps && (
-            <ol className="space-y-3" data-testid="l1-reg-steps">
-              <Step
-                n={1}
-                testId="l1-reg-step-arbitrum"
-                state={stepState(pairing.arbitrumSideOk, true)}
-                title={
-                  ethereum === zeroAddress ? (
-                    <>
-                      On Arbitrum One, {A} removes the Ethereum address it names
-                    </>
-                  ) : (
-                    <>
-                      On Arbitrum One, {A} names {E} as its Ethereum address
-                    </>
-                  )
-                }
-              >
-                <p
-                  className="text-xs text-muted-foreground"
-                  data-testid="l1-reg-l2-claim"
-                  data-names={arbitrumNamesNow ?? undefined}
-                >
-                  {pairing.arbitrumSideOk ? (
-                    "Done."
-                  ) : arbitrumNamesNow ? (
-                    <>
-                      Today it names{" "}
-                      <AddressName address={arbitrumNamesNow} on="ethereum" />.
-                    </>
-                  ) : revoked ? (
-                    "Not done: it names nobody (removed)."
-                  ) : (
-                    "Not done yet."
-                  )}
-                </p>
-                {pairing.arbitrumSideOk && arbitrumNamesNow && (
-                  <p className="text-xs text-muted-foreground">
-                    Confirmed on Ethereum <HowEthereumReads />:{" "}
-                    <span data-testid="l1-reg-provable">
-                      {indexed?.l2ClaimProvable
-                        ? "Yes. Ethereum can read this step now."
-                        : indexed?.l2ClaimProvable === false
-                          ? `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${visibleBy ? `, around ${visibleBy}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
-                          : "Unknown"}
-                    </span>
-                  </p>
-                )}
-                {!pairing.arbitrumSideOk && (
-                  <>
-                    <div
-                      className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
-                      data-testid="l1-reg-step1-wait"
-                    >
-                      <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                      <div className="space-y-1">
-                        <p className="font-medium">
-                          Takes about {ARBITRUM_CONFIRMATION_DAYS} days to count
-                          on Ethereum <HowEthereumReads />
-                        </p>
-                        <p className="text-muted-foreground">
-                          Ethereum can use this step about{" "}
-                          {ARBITRUM_CONFIRMATION_DAYS} days after the
-                          transaction on Arbitrum One (up to{" "}
-                          {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is
-                          delayed). Until then, votes from {E} can&apos;t use{" "}
-                          {A}&apos;s voting power. For a proposal that&apos;s
-                          already up, do this within {PAIRING_WINDOW_DAYS} days
-                          of its creation, or it won&apos;t count for that
-                          proposal.
-                        </p>
-                      </div>
-                    </div>
-                    {replacesArbitrumSide && (
-                      <div className="space-y-2">
-                        <Notice testId="l1-reg-arbitrum-replaces">
-                          On Arbitrum One, {A} names{" "}
-                          <a
-                            href={addressExplorerHref(
-                              arbitrumNamesNow!,
-                              "ethereum"
-                            )}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="break-all font-mono underline underline-offset-2"
-                          >
-                            {arbitrumNamesNow}
-                          </a>{" "}
-                          today.{" "}
-                          {ethereum === zeroAddress ? (
-                            "This step removes it."
-                          ) : (
-                            <>
-                              This step replaces it with{" "}
-                              <a
-                                href={addressExplorerHref(
-                                  ethereum!,
-                                  "ethereum"
-                                )}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="break-all font-mono underline underline-offset-2"
-                              >
-                                {ethereum}
-                              </a>
-                              .
-                            </>
-                          )}{" "}
-                          Votes from{" "}
-                          <AddressName
-                            address={arbitrumNamesNow!}
-                            on="ethereum"
-                          />{" "}
-                          stop counting on new proposals, and switching back
-                          takes about {ARBITRUM_CONFIRMATION_DAYS} days.
-                        </Notice>
-                        {!step1Ready && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            data-testid="l1-reg-arbitrum-replace-confirm"
-                            onClick={() => setReplaceConfirmedFor(pairKey)}
-                          >
-                            {ethereum === zeroAddress
-                              ? "Remove it"
-                              : "Replace it"}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                    {pairing.arbitrumSigns ? (
-                      arbitrumIsWallet ? (
-                        <TxButton
-                          data-testid="l1-reg-l2-submit"
-                          state={states["name-ethereum"]}
-                          idle={
-                            ethereum === zeroAddress
-                              ? "Remove your Ethereum address"
-                              : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
-                          }
-                          note={
-                            ensureL2.isWrongNetwork
-                              ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
-                              : "Arbitrum One transaction"
-                          }
-                          disabled={!!busy || !step1Ready}
-                          onClick={() => void nameEthereum()}
-                        />
-                      ) : (
-                        <SwitchWallet
-                          testId="l1-reg-switch-arbitrum"
-                          text={<>Next: connect {A} on Arbitrum One.</>}
-                          onSwitch={() => open()}
-                        />
-                      )
-                    ) : isOwner ? (
-                      !step1Ready ? null : (
-                        <SafeApprovals
-                          key={`${arbitrum}-${ethereum}`}
-                          safe={arbitrum!}
-                          ethereum={ethereum!}
-                          l2MappingAddress={deployment.l2DelegateMapping}
-                          l2={l2!}
-                          l2ChainId={l2Id}
-                          address={address}
-                          ensureL2={async () => {
-                            pinCurrent();
-                            await ensureL2.ensure();
-                          }}
-                          run={run}
-                          states={states}
-                          busy={busy}
-                          onExecuted={onSettled}
-                        />
-                      )
-                    ) : ownersLoading ? (
-                      <p
-                        className="text-sm text-muted-foreground"
-                        data-testid="l1-reg-safe-owners-loading"
-                      >
-                        Checking the Safe&apos;s owners…
-                      </p>
-                    ) : owners && owners.length > 0 ? (
-                      <SwitchWallet
-                        testId="l1-reg-switch-arbitrum"
-                        text={
-                          <>
-                            Next: {A} is a Safe, so connect one of its owners.
-                          </>
-                        }
-                        onSwitch={() => open()}
-                      />
-                    ) : (
-                      <p className="text-sm text-muted-foreground">
-                        {A} is a contract this page can&apos;t drive. Have it
-                        call{" "}
-                        <code className="text-xs">
-                          DelegateMapping.claim({shortenAddress(ethereum!)})
-                        </code>{" "}
-                        on Arbitrum One.
-                      </p>
-                    )}
-                  </>
-                )}
-              </Step>
-
-              <Step
-                n={2}
-                testId="l1-reg-step-ethereum"
-                state={stepState(
-                  pairing.ethereumSideOk,
-                  pairing.arbitrumSideOk && ethereum !== zeroAddress
-                )}
-                title={
-                  ethereum === zeroAddress ? (
-                    <>On Ethereum, the voting address names {A}</>
-                  ) : (
-                    <>
-                      On Ethereum, {E} names {A} as its Arbitrum One address
-                    </>
-                  )
-                }
-              >
-                <p
-                  className="text-xs text-muted-foreground"
-                  data-testid="l1-reg-l1-claim"
-                  data-names={pairing.ethereumNames ?? undefined}
-                >
-                  {pairing.ethereumSideOk ? (
-                    <>
-                      Done.
-                      <span data-testid="l1-reg-l1-done" className="sr-only">
-                        Done
-                      </span>
-                    </>
-                  ) : pairing.ethereumNames ? (
-                    <>
-                      Today it names{" "}
-                      <AddressName
-                        address={pairing.ethereumNames}
-                        on="arbitrum"
-                      />
-                      .
-                    </>
-                  ) : (
-                    "Not done yet."
-                  )}
-                </p>
-                {!pairing.ethereumSideOk &&
-                  ethereumIsWallet &&
-                  !arbitrumIsWallet &&
-                  !!ownVotes && (
-                    <Notice testId="l1-reg-own-votes">
-                      {E} has {formatVotingPower(ownVotes)} ARB of voting power
-                      of its own on Arbitrum One. On Ethereum an address votes
-                      with one Arbitrum One address&apos;s votes, so once it
-                      names {A} there, it votes with {A}&apos;s votes instead of
-                      its own.
-                    </Notice>
-                  )}
-                {!pairing.ethereumSideOk && ethereum !== zeroAddress && (
-                  <p
-                    className="text-xs text-muted-foreground"
-                    data-testid="l1-reg-step2-optional"
-                  >
-                    Optional: the vote panel does this step for you when {E}{" "}
-                    first votes, as one more Ethereum transaction.{" "}
-                    <WhyStepTwoIsOptional />
-                  </p>
-                )}
-                {!pairing.ethereumSideOk &&
-                  (ethereum === zeroAddress ? null : !pairing.arbitrumSideOk ? (
-                    <p
-                      className="text-sm text-muted-foreground"
-                      data-testid="l1-reg-step2-waits"
-                    >
-                      Available after step 1.
-                    </p>
-                  ) : ethereumIsWallet ? (
-                    <>
-                      {pairing.ethereumNames && (
-                        <Notice testId="l1-reg-replaces">
-                          This replaces your current pairing with{" "}
-                          <AddressName
-                            address={pairing.ethereumNames}
-                            on="arbitrum"
-                          />
-                          . Votes on new proposals will use {A}&apos;s voting
-                          power instead.
-                        </Notice>
-                      )}
-                      <TxButton
-                        data-testid="l1-reg-l1-submit"
-                        state={states["name-arbitrum"]}
-                        idle={`Name ${shortenAddress(arbitrum!)} as your Arbitrum One address`}
-                        note={
-                          ensureL1.isWrongNetwork
-                            ? "Ethereum transaction. Your wallet switches to Ethereum first."
-                            : "Ethereum transaction"
-                        }
-                        disabled={!!busy}
-                        onClick={() => void nameArbitrum()}
-                      />
-                    </>
-                  ) : (
-                    <SwitchWallet
-                      testId="l1-reg-switch-ethereum"
-                      text={<>Next: connect {E} on Ethereum.</>}
-                      onSwitch={() => open()}
-                    />
-                  ))}
-              </Step>
-            </ol>
-          )}
-
-          {lockedPaired && (
-            <div className="space-y-2">
-              {confirmChange ? (
-                <div
-                  className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2"
-                  data-testid="l1-reg-change-warning"
-                >
-                  <p className="text-sm">
-                    Changing moves your votes on new proposals to the new
-                    pairing. Proposals already open keep the old one.
-                  </p>
-                  <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      data-testid="l1-reg-change-confirm"
-                      onClick={() => {
-                        setChanging(true);
-                        setConfirmChange(false);
-                      }}
-                    >
-                      Change pairing
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setConfirmChange(false)}
-                    >
-                      Keep it
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-testid="l1-reg-change"
-                  onClick={() => setConfirmChange(true)}
-                >
-                  Change pairing
-                </Button>
+      <Card variant="glass" data-testid="l1-reg-todo">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
+          <CardTitle className="text-base">To do</CardTitle>
+          <div className="flex items-center gap-2">
+            {rows.length > 0 && (
+              <span className="text-xs text-muted-foreground">
+                {left === 0 ? "All done" : `${left} left`}
+              </span>
+            )}
+            {status && <StatusBadge status={status} />}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {left === 0 && nothingToDo && (
+            <p className="flex gap-2 text-sm" data-testid="l1-reg-nothing">
+              {pairing && (
+                <Check
+                  className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500"
+                  aria-hidden
+                />
               )}
-            </div>
+              {nothingToDo}
+            </p>
           )}
-
-          {pinned && (
-            <button
-              type="button"
-              data-testid="l1-reg-start-over"
-              className="text-xs text-muted-foreground underline"
-              onClick={startOver}
-            >
-              Clear this pair and show this wallet&apos;s own pairing
-            </button>
+          {rows.length > 0 && (
+            <>
+              <ol
+                className="divide-y divide-border/60"
+                data-testid="l1-reg-steps"
+              >
+                {rows.map((r, i) => (
+                  <ToDoRow
+                    key={r.key}
+                    n={rows.slice(0, i + 1).filter((x) => !x.done).length}
+                    chain={r.chain}
+                    state={rowState(i)}
+                    title={r.title}
+                    testId={r.testId}
+                    optional={r.optional ? <Tag>Optional</Tag> : undefined}
+                  >
+                    {r.done && r.key === "delegate" ? null : r.body}
+                  </ToDoRow>
+                ))}
+              </ol>
+              {left > 0 && (
+                <details
+                  className="group text-xs"
+                  data-testid="l1-reg-tx-details"
+                >
+                  <summary className="flex cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                      className="h-3.5 w-3.5 transition-transform group-open:rotate-90"
+                      aria-hidden
+                    />
+                    Transaction details
+                  </summary>
+                  <ul className="mt-2 space-y-1 pl-5">
+                    {rows
+                      .filter((r) => !r.done)
+                      .map((r) => (
+                        <li key={r.key}>{r.call}</li>
+                      ))}
+                  </ul>
+                </details>
+              )}
+            </>
           )}
         </CardContent>
       </Card>
+
+      <details className="group text-sm" data-testid="l1-reg-how">
+        <summary className="flex cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronRight
+            className="h-4 w-4 transition-transform group-open:rotate-90"
+            aria-hidden
+          />
+          How this works
+        </summary>
+        <ul className="mt-2 list-disc space-y-1.5 pl-9 text-muted-foreground">
+          <li>
+            On Ethereum a wallet votes with one Arbitrum One address&apos;s
+            voting power. Voting power is ARB delegated to that address, by its
+            holder or by others.
+          </li>
+          <li>
+            Pairing takes two steps: on Arbitrum One the address with the voting
+            power names the Ethereum wallet, and on Ethereum that wallet names
+            it back.
+          </li>
+          <li>
+            A proposal on Ethereum counts voting power at an Arbitrum One block
+            from about {ARBITRUM_CONFIRMATION_DAYS} days before its snapshot, so
+            a change counts after about {ARBITRUM_CONFIRMATION_DAYS} days.
+            Proposals already open keep what they started with.
+          </li>
+          <li>
+            To undo a delegation, delegate back to yourself on Arbitrum One. To
+            change what you vote with, pick another source here.
+          </li>
+          <li>
+            It doesn&apos;t matter which network your wallet is on now. Each
+            step switches it when needed.
+          </li>
+        </ul>
+      </details>
     </div>
   );
 }
 
-type Side = "arbitrum" | "ethereum";
-type StepState = "done" | "now" | "later";
+/** One contract call, as listed under "Transaction details". */
+function Call({ children }: { children: ReactNode }) {
+  return <code className="break-all text-[11px]">{children}</code>;
+}
 
-function Step({
-  n,
-  testId,
-  state,
-  title,
-  children,
-}: {
-  n: number;
-  testId: string;
-  state: StepState;
-  title: React.ReactNode;
-  children: React.ReactNode;
-}) {
+/** What the connected wallet votes with on Ethereum now, in one line. */
+function EthereumTodayText({ today }: { today: EthereumToday }) {
+  const amount = (
+    <span className="font-medium">
+      {today.votes === undefined
+        ? "…"
+        : `${formatVotingPower(today.votes)} ARB`}
+    </span>
+  );
+  if (today.own)
+    return (
+      <>This wallet votes on Ethereum with its own voting power: {amount}.</>
+    );
+  const X = <AddressName address={today.source} on="arbitrum" />;
+  if (today.counts === false)
+    return (
+      <>
+        This wallet names {X} on Ethereum, but {X} doesn&apos;t name it back on
+        Arbitrum One, so its votes on Ethereum don&apos;t count on new
+        proposals.
+      </>
+    );
   return (
-    <li
-      data-testid={testId}
-      data-state={state}
-      className={`flex gap-3 rounded-md border px-3 py-3 ${state === "now" ? "border-primary/40 bg-primary/5" : "border-border/50"}`}
-    >
-      <span
-        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-medium ${state === "done" ? "bg-green-600/15 text-green-700 dark:text-green-400" : state === "now" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}
-        aria-label={state === "done" ? "Done" : undefined}
-      >
-        {state === "done" ? <Check className="h-3.5 w-3.5" /> : n}
-      </span>
-      <div className="min-w-0 flex-1 space-y-2">
-        <p
-          className={`text-sm font-medium ${state === "later" ? "text-muted-foreground" : ""}`}
-        >
-          {title}
-        </p>
-        {children}
-      </div>
-    </li>
+    <>
+      This wallet votes on Ethereum with {X}&apos;s voting power: {amount}.
+    </>
   );
 }
+
+type Side = "arbitrum" | "ethereum";
 
 const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
   {

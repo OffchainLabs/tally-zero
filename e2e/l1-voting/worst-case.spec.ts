@@ -19,7 +19,7 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
-import { chooseSide } from "./registration-page";
+import { chooseSide, pairWithNamer } from "./registration-page";
 import {
   INDEXER_REPO,
   scenario,
@@ -129,9 +129,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
     safeVoter,
     "/delegates/l1-registration"
   );
-  await voter
-    .locator(`[data-testid="l1-reg-use-suggested"][data-arbitrum="${safe}" i]`)
-    .click({ timeout: 120_000 });
+  await pairWithNamer(voter, safe);
   await voter.getByTestId("l1-reg-l1-submit").click();
   await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",
