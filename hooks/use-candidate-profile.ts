@@ -174,3 +174,13 @@ export function usePublicCandidateProfile(
     refetchOnMount: "always",
   });
 }
+
+export function useLegacyCandidate(address: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...siweKeys.publicCandidateProfile("", address), "legacy"],
+    queryFn: enabled ? () => siweApi.getLegacyCandidate(address) : skipToken,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: "always",
+  });
+}

@@ -37,6 +37,7 @@ export type MeResponse = {
   profile: ResolvedProfile;
   ownedFields: string[];
   pendingAvatarCleanup?: PendingAvatarCleanup[];
+  privacyControlsAvailable?: true;
   safes: string[];
 };
 

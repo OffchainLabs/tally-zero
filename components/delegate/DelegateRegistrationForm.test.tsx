@@ -33,7 +33,12 @@ it("retries storage deletion after the picture disappears from the profile", asy
     .mockRejectedValueOnce(new Error("Storage unavailable"))
     .mockResolvedValueOnce(undefined);
   useSiwe.mockReturnValue({
-    session: { address, profile: { picture }, ownedFields: [] },
+    session: {
+      address,
+      profile: { picture },
+      ownedFields: [],
+      privacyControlsAvailable: true,
+    },
     refreshSession,
   });
   const view = render(<DelegateRegistrationForm />);
@@ -45,6 +50,7 @@ it("retries storage deletion after the picture disappears from the profile", asy
       address,
       profile: { picture: null },
       ownedFields: [],
+      privacyControlsAvailable: true,
       pendingAvatarCleanup: [{ id: "pending", picture }],
     },
     refreshSession,

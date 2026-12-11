@@ -1,6 +1,7 @@
 // Same-origin SIWE client — all calls go through the /api/governance-indexer
 // proxy (which relays cookies + body). Cookies flow automatically for
 // same-origin requests, so the session is carried without extra config.
+import type { TallyElectionCandidate } from "@/lib/tally-data/types";
 import type {
   ActAsResponse,
   CandidateProfileFields,
@@ -308,6 +309,18 @@ export const siweApi = {
     );
     if (res.status === 404) return null;
     return parse<CandidateProfileVersion>(res);
+  },
+
+  async getLegacyCandidate(
+    address: string
+  ): Promise<TallyElectionCandidate | null> {
+    const res = await fetch(`${BASE}/api/tally/candidates/${seg(address)}`, {
+      cache: "no-store",
+    });
+    const candidate = await parse<TallyElectionCandidate | null>(res);
+    return candidate && !candidate.electionId && candidate.version == null
+      ? candidate
+      : null;
   },
 };
 

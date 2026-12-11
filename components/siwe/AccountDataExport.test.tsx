@@ -38,7 +38,9 @@ it("requires sign-in before showing the download control", () => {
 
 it("starts the JSON download for the active wallet", async () => {
   vi.useFakeTimers();
-  useSiwe.mockReturnValue({ session: { address: "0xabc" } });
+  useSiwe.mockReturnValue({
+    session: { address: "0xabc", privacyControlsAvailable: true },
+  });
   const file = new Blob(['{"version":1}'], { type: "application/json" });
   exportAccountData.mockResolvedValue(file);
   const createObjectURL = vi.fn(() => "blob:synthetic");
@@ -70,7 +72,9 @@ it("starts the JSON download for the active wallet", async () => {
 });
 
 it("discards an in-flight export when the selected wallet changes", async () => {
-  useSiwe.mockReturnValue({ session: { address: "0xabc" } });
+  useSiwe.mockReturnValue({
+    session: { address: "0xabc", privacyControlsAvailable: true },
+  });
   let finish!: (file: Blob) => void;
   exportAccountData.mockReturnValue(
     new Promise<Blob>((resolve) => {
@@ -88,7 +92,9 @@ it("discards an in-flight export when the selected wallet changes", async () => 
   expect(address).toBe("0xabc");
   expect(signal.aborted).toBe(false);
 
-  useSiwe.mockReturnValue({ session: { address: "0xdef" } });
+  useSiwe.mockReturnValue({
+    session: { address: "0xdef", privacyControlsAvailable: true },
+  });
   view.rerender(<AccountDataExport />);
   expect(signal.aborted).toBe(true);
   await act(() => finish(new Blob(["{}"], { type: "application/json" })));

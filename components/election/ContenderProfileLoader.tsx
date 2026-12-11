@@ -2,7 +2,10 @@
 
 import { ContenderProfile } from "@/components/election/ContenderProfile";
 import { INDIVIDUAL_MEMBERSHIP_OVERRIDE_ADDRESS } from "@/config/security-council";
-import { usePublicCandidateProfile } from "@/hooks/use-candidate-profile";
+import {
+  useLegacyCandidate,
+  usePublicCandidateProfile,
+} from "@/hooks/use-candidate-profile";
 import { toTwitterUrl } from "@/lib/election-profile";
 import type { CandidateProfileVersion } from "@/lib/siwe/types";
 import type { TallyElectionCandidate } from "@/lib/tally-data/types";
@@ -42,6 +45,24 @@ function useLiveCandidate(
     address,
     version
   );
+  const legacy = useLegacyCandidate(
+    address,
+    Boolean(picked && !picked.electionId && picked.version == null)
+  );
+  if (picked && !picked.electionId && picked.version == null) {
+    const current = legacy.data;
+    return legacy.isFetchedAfterMount &&
+      !legacy.isFetching &&
+      legacy.isSuccess &&
+      current?.address.toLowerCase() === address.toLowerCase()
+      ? {
+          ...current,
+          twitter: toTwitterUrl(current.twitter),
+          message: null,
+          signatureHash: null,
+        }
+      : null;
+  }
   if (
     !picked?.electionId ||
     !live.isFetchedAfterMount ||

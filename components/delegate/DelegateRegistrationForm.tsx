@@ -62,6 +62,7 @@ export function DelegateRegistrationForm() {
   // source of truth for it — never a form field.
   const picture = session?.profile.picture ?? null;
   const retryPicture = session?.pendingAvatarCleanup?.[0]?.picture;
+  const privacyControlsAvailable = session?.privacyControlsAvailable === true;
   const canRemoveName = Boolean(
     session?.profile.name || session?.ownedFields.includes("name")
   );
@@ -109,6 +110,9 @@ export function DelegateRegistrationForm() {
     setSaving(true);
     try {
       const patch = toProfilePatch(form, initial.current.form);
+      if (patch.clearFields?.length && !privacyControlsAvailable) {
+        throw new Error("Profile clearing is temporarily unavailable.");
+      }
       if (Object.keys(patch).length > 0) await siweApi.patchProfile(patch);
       await refreshSession();
       toast("Profile saved.");
@@ -163,13 +167,13 @@ export function DelegateRegistrationForm() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={busy}
+                  disabled={busy || !privacyControlsAvailable}
                   onClick={() => avatarInputRef.current?.click()}
                 >
                   {avatarAction === "upload" ? "Uploading…" : "Upload"}
                   <Upload className="ml-1 h-4 w-4" />
                 </Button>
-                {picture && (
+                {picture && privacyControlsAvailable && (
                   <Button
                     type="button"
                     variant="ghost"

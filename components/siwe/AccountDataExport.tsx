@@ -72,8 +72,10 @@ export function AccountDataExport() {
         Download a JSON copy of the delegate profile, saved drafts, candidate
         profile versions, and session activity stored for your wallet.
       </p>
-      {session ? (
+      {session?.privacyControlsAvailable ? (
         <DownloadButton key={session.address} address={session.address} />
+      ) : session ? (
+        <p>Account download is temporarily unavailable.</p>
       ) : isLoadingSession ? null : (
         <SiweAction />
       )}

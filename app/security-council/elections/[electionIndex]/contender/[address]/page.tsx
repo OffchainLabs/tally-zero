@@ -1,6 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { isAddress } from "viem";
 
 import { ContenderProfileLoader } from "@/components/election/ContenderProfileLoader";
@@ -39,6 +39,9 @@ export default async function ElectionContenderPage({
   }
   const electionIndex = Number(rawIndex);
   const selection = await resolveContenderPage(address, electionIndex);
+  if (selection.kind === "redirect") {
+    redirect(contenderPath(address, selection.electionIndex));
+  }
   const { candidate, registrationSnapshot } =
     selection.kind === "show"
       ? selection

@@ -93,9 +93,7 @@ export async function getLatestElectionCandidate(
 ): Promise<TallyElectionCandidate | null> {
   const candidate = await readIndexer<
     TallyElectionCandidate & { profileSkills?: string[] | null }
-  >(
-    `/api/tally/candidates/${encodeURIComponent(address)}`
-  );
+  >(`/api/tally/candidates/${encodeURIComponent(address)}`);
   if (!candidate) return null;
   const profile = {
     ...candidate,
@@ -104,7 +102,9 @@ export async function getLatestElectionCandidate(
   if (candidate.electionIndex !== undefined || !candidate.electionId) {
     return publicCandidate(profile, candidate.electionIndex);
   }
-  const response = await readIndexer<{ elections: ElectionSummary[] }>("/api/elections");
+  const response = await readIndexer<{ elections: ElectionSummary[] }>(
+    "/api/elections"
+  );
   const index = response?.elections.find(
     (election) => election.id === candidate.electionId
   )?.electionIndex;
@@ -132,7 +132,9 @@ async function readElectionPageCandidate(
   electionIndex: number
 ) {
   const closing = await readShownCandidate(address, electionId, electionIndex);
-  return closing ?? readShownCandidate(address, electionId, electionIndex, true);
+  return (
+    closing ?? readShownCandidate(address, electionId, electionIndex, true)
+  );
 }
 
 /**
@@ -164,7 +166,7 @@ async function readShownCandidate(
 }
 
 export type ContenderSelection =
-  | { kind: "redirect"; electionIndex: number }
+  | { kind: "redirect"; electionIndex: number | null }
   | {
       kind: "show";
       candidate: TallyElectionCandidate | null;
@@ -217,6 +219,13 @@ export async function resolveContenderPage(
     (latest.version ?? 1) > (shown?.version ?? 0)
       ? latest
       : null;
+  if (!shown && !updated) {
+    const legacy = isOverride
+      ? latest
+      : await getLatestElectionCandidate(address).catch(() => null);
+    if (legacy && !legacy.electionId && legacy.version == null)
+      return { kind: "redirect", electionIndex: null };
+  }
   return {
     kind: "show",
     candidate: updated ?? shown,

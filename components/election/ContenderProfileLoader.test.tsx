@@ -21,6 +21,7 @@ import { ContenderProfileLoader } from "./ContenderProfileLoader";
 const api = vi.hoisted(() => ({
   listElections: vi.fn(),
   getPublicCandidateProfile: vi.fn(),
+  getLegacyCandidate: vi.fn(),
 }));
 
 vi.mock("@/lib/siwe/client", async (importOriginal) => ({
@@ -242,6 +243,15 @@ describe("ContenderProfileLoader", () => {
     await act(async () => {});
     expect(screen.getByTestId("profile").textContent).toBe("fallback");
     expect(api.getPublicCandidateProfile).not.toHaveBeenCalled();
+  });
+
+  it("shows a legacy profile only after a fresh unversioned read", async () => {
+    const legacy = { ...picked, electionId: undefined, version: undefined };
+    api.getLegacyCandidate.mockResolvedValueOnce(legacy);
+    renderLoader(legacy);
+    expect(shown()).toBeNull();
+    await waitFor(() => expect(shown()).toMatchObject({ name: legacy.name }));
+    expect(api.getLegacyCandidate).toHaveBeenCalledWith(ADDRESS);
   });
 
   it("ignores a server profile for another address", async () => {
