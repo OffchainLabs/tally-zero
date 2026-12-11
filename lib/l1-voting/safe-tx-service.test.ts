@@ -289,6 +289,27 @@ describe("Safe Transaction Service client", () => {
     return [url, init!] as [string, RequestInit & { body: string }];
   }
 
+  it("lists the Safes an owner has, checksummed, dropping anything that isn't an address", async () => {
+    respond(200, {
+      safes: [SAFE.toLowerCase(), "not-an-address", 7, MAPPING],
+    });
+    expect(
+      await safeTxServiceClient(BASE, fetcher).safesOf(
+        alice.address.toLowerCase() as Address
+      )
+    ).toEqual([SAFE, MAPPING]);
+    const [url, init] = sent();
+    expect(url).toBe(`${BASE}/api/v1/owners/${alice.address}/safes/`);
+    expect(init.method).toBe("GET");
+  });
+
+  it("lists no Safes for an owner the service doesn't know", async () => {
+    respond(404);
+    expect(
+      await safeTxServiceClient(BASE, fetcher).safesOf(alice.address)
+    ).toEqual([]);
+  });
+
   it("proposes with the full SafeTx and the sender's signature", async () => {
     const s = state();
     const signature = await alice.signTypedData(safeTxTypedData(s, CHAIN_ID));

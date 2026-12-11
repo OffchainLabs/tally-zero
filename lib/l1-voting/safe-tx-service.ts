@@ -159,6 +159,23 @@ export function safeTxServiceClient(baseUrl: string, fetcher: Fetch = fetch) {
       return tx ? (tx.confirmations ?? []) : null;
     },
 
+    /**
+     * The Safes the service lists `owner` as an owner of; empty for an address it doesn't know.
+     * Only candidates: a caller checks each with `getOwners` on chain before trusting it.
+     */
+    async safesOf(owner: Address): Promise<Address[]> {
+      const body = await request<{ safes?: unknown }>(
+        fetcher,
+        `${api}/owners/${getAddress(owner)}/safes/`
+      );
+      const safes = Array.isArray(body?.safes) ? body.safes : [];
+      return safes
+        .filter(
+          (safe): safe is string => typeof safe === "string" && isAddress(safe)
+        )
+        .map((safe) => getAddress(safe));
+    },
+
     /** Adds an owner's signature to a proposed transaction */
     async confirm(safeTxHash: Hex, signature: Hex): Promise<void> {
       await request(
