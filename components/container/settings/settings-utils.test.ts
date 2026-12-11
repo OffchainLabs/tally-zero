@@ -2,15 +2,56 @@
  * Tests for settings utilities
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { STORAGE_KEYS } from "@/config/storage-keys";
 import {
   SECONDS_PER_DAY,
   SECONDS_PER_HOUR,
   SECONDS_PER_MINUTE,
 } from "@/lib/date-utils";
 
-import { formatTtl } from "./settings-utils";
+import { clearAllSettings, exportSettings, formatTtl } from "./settings-utils";
+
+describe("browser settings privacy", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("clears scoped draft content and recovery records during a reset", () => {
+    vi.stubGlobal("window", {});
+    const entries = new Map([
+      [STORAGE_KEYS.PROPOSAL_DRAFT, "{}"],
+      [`${STORAGE_KEYS.PROPOSAL_DRAFT}:draft-id`, "{}"],
+      [`${STORAGE_KEYS.DRAFT_SUBMISSION}:subject:draft-id`, "{}"],
+      ["another-application", "{}"],
+    ]);
+    vi.stubGlobal("localStorage", {
+      get length() {
+        return entries.size;
+      },
+      key: (index: number) => [...entries.keys()][index] ?? null,
+      removeItem: (key: string) => entries.delete(key),
+    });
+
+    clearAllSettings();
+
+    expect([...entries.keys()]).toEqual(["another-application"]);
+  });
+
+  it("excludes proposal text and credentials from settings exports", () => {
+    const entries = new Map<string, string>([
+      [STORAGE_KEYS.PROPOSAL_DRAFT, "proposal body"],
+      [STORAGE_KEYS.L1_RPC, "https://rpc.example/private-key"],
+      [STORAGE_KEYS.L2_RPC, "https://rpc.example/private-key"],
+      [STORAGE_KEYS.TENDERLY_ACCESS_TOKEN, "private-token"],
+      [STORAGE_KEYS.CACHE_TTL, "30"],
+    ]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => entries.get(key) ?? null,
+    });
+
+    expect(exportSettings()).toEqual({ [STORAGE_KEYS.CACHE_TTL]: 30 });
+  });
+});
 
 describe("formatTtl", () => {
   it("formats seconds only", () => {

@@ -28,6 +28,7 @@ import {
   type DelegateRegistrationForm as FormState,
 } from "@/lib/delegate-registration";
 import { siweApi } from "@/lib/siwe/client";
+import { sessionSubject } from "@/lib/siwe/subject";
 
 const STATEMENT_PLACEHOLDER =
   "# Proposal title\n\nContext, rationale, and any relevant links. Markdown is supported.";
@@ -39,32 +40,40 @@ export function DelegateRegistrationForm() {
 
   const [form, setForm] = useState<FormState>(EMPTY_REGISTRATION_FORM);
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [avatarAction, setAvatarAction] = useState<"upload" | "remove" | null>(
+    null
+  );
   const [showErrors, setShowErrors] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
-  const hydratedFor = useRef<string | null>(null);
+  const initial = useRef<{ subject: string; form: FormState } | null>(null);
+  const subject = sessionSubject(session);
 
   // Hydrate once per signed-in address. Keying on the whole session would let a
   // background refetch (refetchOnWindowFocus, staleTime 30s) overwrite whatever
   // the user has typed but not yet submitted.
   useEffect(() => {
-    const address = session?.address ?? null;
-    if (!address || hydratedFor.current === address) return;
-    hydratedFor.current = address;
-    setForm(toRegistrationForm(session?.profile));
-  }, [session]);
+    if (!subject || initial.current?.subject === subject) return;
+    const hydrated = toRegistrationForm(session?.profile);
+    initial.current = { subject, form: hydrated };
+    setForm(hydrated);
+  }, [session, subject]);
 
   // The upload route commits `picture` itself, so the session is the only
   // source of truth for it — never a form field.
   const picture = session?.profile.picture ?? null;
-  const errors = validateRegistrationForm(form);
-  const busy = saving || uploading;
+  const retryPicture = session?.pendingAvatarCleanup?.[0]?.picture;
+  const privacyControlsAvailable = session?.privacyControlsAvailable === true;
+  const canRemoveName = Boolean(
+    session?.profile.name || session?.ownedFields.includes("name")
+  );
+  const errors = validateRegistrationForm(form, canRemoveName);
+  const busy = saving || avatarAction !== null;
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
   async function onAvatar(file: File) {
-    setUploading(true);
+    setAvatarAction("upload");
     try {
       await siweApi.uploadAvatar(file);
       await refreshSession();
@@ -72,11 +81,27 @@ export function DelegateRegistrationForm() {
     } catch (err) {
       toast(err instanceof Error ? err.message : "Avatar upload failed.");
     } finally {
-      setUploading(false);
+      setAvatarAction(null);
+    }
+  }
+
+  async function onRemoveAvatar(removalTarget: string) {
+    if (!subject) return;
+    setAvatarAction("remove");
+    try {
+      await siweApi.removeAvatar(removalTarget);
+      await refreshSession().catch(() => {});
+      toast("Avatar removed.");
+    } catch (err) {
+      await refreshSession().catch(() => {});
+      toast(err instanceof Error ? err.message : "Could not remove avatar.");
+    } finally {
+      setAvatarAction(null);
     }
   }
 
   async function onSubmit() {
+    if (!initial.current || initial.current.subject !== subject) return;
     if (Object.keys(errors).length > 0) {
       setShowErrors(true);
       return;
@@ -84,7 +109,11 @@ export function DelegateRegistrationForm() {
 
     setSaving(true);
     try {
-      await siweApi.patchProfile(toProfilePatch(form));
+      const patch = toProfilePatch(form, initial.current.form);
+      if (patch.clearFields?.length && !privacyControlsAvailable) {
+        throw new Error("Profile clearing is temporarily unavailable.");
+      }
+      if (Object.keys(patch).length > 0) await siweApi.patchProfile(patch);
       await refreshSession();
       toast("Profile saved.");
       if (session?.address) router.push(`/delegates/${session.address}`);
@@ -138,12 +167,34 @@ export function DelegateRegistrationForm() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={busy}
+                  disabled={busy || !privacyControlsAvailable}
                   onClick={() => avatarInputRef.current?.click()}
                 >
-                  {uploading ? "Uploading…" : "Upload"}
+                  {avatarAction === "upload" ? "Uploading…" : "Upload"}
                   <Upload className="ml-1 h-4 w-4" />
                 </Button>
+                {picture && privacyControlsAvailable && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void onRemoveAvatar(picture)}
+                  >
+                    Remove avatar
+                  </Button>
+                )}
+                {retryPicture && retryPicture !== picture && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void onRemoveAvatar(retryPicture)}
+                  >
+                    Retry avatar removal
+                  </Button>
+                )}
                 <input
                   ref={avatarInputRef}
                   id="avatar"
@@ -167,7 +218,11 @@ export function DelegateRegistrationForm() {
             </div>
 
             <div className="space-y-2">
-              <RequiredLabel htmlFor="name">Display Name</RequiredLabel>
+              {canRemoveName ? (
+                <Label htmlFor="name">Display Name</Label>
+              ) : (
+                <RequiredLabel htmlFor="name">Display Name</RequiredLabel>
+              )}
               <Input
                 id="name"
                 variant="glass"

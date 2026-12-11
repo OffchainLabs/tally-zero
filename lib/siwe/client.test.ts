@@ -19,6 +19,42 @@ function mockFetchOnce(
 describe("siweApi error parsing", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("returns the account export as a file and binds it to the selected wallet", async () => {
+    const network = mockFetchOnce(
+      { version: 1, address: "0xabc" },
+      { status: 200 }
+    );
+    const { signal } = new AbortController();
+
+    const file = await siweApi.exportAccountData("0xabc", signal);
+
+    expect(network).toHaveBeenCalledWith(
+      "/api/governance-indexer/api/me/export",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address: "0xabc" }),
+        signal,
+        cache: "no-store",
+      }
+    );
+    expect(JSON.parse(await file.text())).toEqual({
+      version: 1,
+      address: "0xabc",
+    });
+  });
+
+  it("rejects an HTML fallback instead of downloading it as account data", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("<html></html>", {
+        headers: { "content-type": "text/html" },
+      })
+    );
+    await expect(
+      siweApi.exportAccountData("0xabc", new AbortController().signal)
+    ).rejects.toMatchObject({ code: "invalid_export" });
+  });
+
   it("surfaces the indexer's nested { error: { code, message } }", async () => {
     mockFetchOnce(
       {
@@ -125,24 +161,42 @@ describe("siweApi request shaping", () => {
   it("PUTs candidate profiles as JSON to the encoded election path", async () => {
     const spy = mockFetchOnce({ version: 4 }, { status: 200 });
 
-    await siweApi.putCandidateProfile("0xgov:7", {
-      name: "Doug L.",
-      title: null,
-      twitter: null,
-      type: null,
-      representative: null,
-      motivation: null,
-      experience: null,
-      skills: ["Solidity"],
-      projects: null,
-      country: null,
-    });
+    await siweApi.putCandidateProfile(
+      "0xgov:7",
+      {
+        name: "Doug L.",
+        title: null,
+        twitter: null,
+        type: null,
+        representative: null,
+        motivation: null,
+        experience: null,
+        skills: ["Solidity"],
+        projects: null,
+        country: null,
+      },
+      "0xCandidate"
+    );
 
     const { url, init } = firstCall(spy);
     expect(url).toContain("0xgov%3A7");
     expect(init?.method).toBe("PUT");
     expect(init?.headers).toEqual({ "content-type": "application/json" });
-    expect(JSON.parse(String(init?.body)).skills).toEqual(["Solidity"]);
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      skills: ["Solidity"],
+      address: "0xCandidate",
+    });
+  });
+
+  it("deletes an election profile with the expected wallet address", async () => {
+    const fetch = mockFetchOnce(undefined, { status: 204 });
+    await siweApi.removeCandidateProfile("0xgov:7", "0xCandidate");
+    const { url, init } = firstCall(fetch);
+    expect(url).toBe(
+      "/api/governance-indexer/api/me/candidate-profile/0xgov%3A7"
+    );
+    expect(init?.method).toBe("DELETE");
+    expect(JSON.parse(String(init?.body))).toEqual({ address: "0xCandidate" });
   });
 
   it("sends act-as as { safeAddress } and stop as a bodiless DELETE", async () => {
@@ -228,7 +282,7 @@ describe("siweApi request shaping", () => {
     await siweApi.getPublicCandidateProfile("0xgov:7", "0xCandidate");
 
     expect(firstCall(spy).url).toBe(
-      "/api/governance-indexer/api/elections/0xgov%3A7/candidate-profiles/0xCandidate"
+      "/api/governance-indexer/api/elections/0xgov%3A7/candidate-profiles/0xCandidate?version=1"
     );
   });
 });

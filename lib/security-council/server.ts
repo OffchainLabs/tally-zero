@@ -18,7 +18,7 @@ import { TARGET_COHORT_SIZE } from "@/config/security-council";
 import { SECONDS_PER_DAY } from "@/lib/date-utils";
 import { debug } from "@/lib/debug";
 import { deriveCadenceMonths } from "@/lib/security-council/helpers";
-import { getCachedElectionAddressDisplayRecords } from "@/lib/tally-data/server";
+import { getElectionAddressDisplayRecords } from "@/lib/tally-data/server";
 
 class SecurityCouncilSnapshotError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -155,12 +155,20 @@ async function readOnChainCouncilDataWithFallback(): Promise<OnChainCouncilData>
   }
 }
 
-async function fetchSecurityCouncilSnapshot(): Promise<SecurityCouncilSnapshot> {
+const getCachedOnChainCouncilData = unstable_cache(
+  readOnChainCouncilDataWithFallback,
+  ["tally-zero-security-council-onchain-v1"],
+  { revalidate: 3600 }
+);
+
+export async function getSecurityCouncilSnapshot(): Promise<SecurityCouncilSnapshot> {
   try {
-    const [onChain, displayRecords] = await Promise.all([
-      readOnChainCouncilDataWithFallback(),
-      getCachedElectionAddressDisplayRecords(),
-    ]);
+    const onChain = await getCachedOnChainCouncilData();
+    // Keep the on-chain roster available during an indexer outage.
+    const displayRecords = await getElectionAddressDisplayRecords([
+      ...onChain.firstAddresses,
+      ...onChain.secondAddresses,
+    ]).catch(() => []);
 
     // Term ends when the post-election upgrade is fully executed and the new
     // cohort is installed: voting period + L2 constitutional timelock (8d) +
@@ -214,17 +222,3 @@ async function fetchSecurityCouncilSnapshot(): Promise<SecurityCouncilSnapshot> 
     );
   }
 }
-
-/**
- * One hour. Every field in the snapshot is a governance parameter that changes
- * without a deploy: members now rotate their own keys mid-term, elections
- * install a new cohort, and `setCadence` can move the schedule again. Caching
- * this forever froze the page on the pre-upgrade half-yearly cadence.
- */
-const SNAPSHOT_REVALIDATE_SECONDS = 3600;
-
-export const getCachedSecurityCouncilSnapshot = unstable_cache(
-  fetchSecurityCouncilSnapshot,
-  ["tally-zero-security-council-snapshot-v6"],
-  { revalidate: SNAPSHOT_REVALIDATE_SECONDS }
-);

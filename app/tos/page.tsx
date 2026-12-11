@@ -1,5 +1,6 @@
 import { Metadata } from "next";
 
+import { siteConfig } from "@/config/site";
 import { pageMetadata } from "@/lib/seo";
 import { cn } from "@/lib/utils";
 
@@ -41,12 +42,8 @@ export default function TermsOfServicePage() {
             Please read these Arbitrum Governance Platform Terms (the{" "}
             <strong>&ldquo;Governance Platform Terms&rdquo;</strong>) and
             carefully because they govern your use of the website located at{" "}
-            <a
-              href="https://alt.gov.arbitrum.foundation"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              https://alt.gov.arbitrum.foundation
+            <a href={siteConfig.url} target="_blank" rel="noopener noreferrer">
+              {siteConfig.url}
             </a>{" "}
             (the <strong>&ldquo;Site&rdquo;</strong>) and services accessible
             via the Site offered by The Arbitrum Foundation (

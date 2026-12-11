@@ -1,0 +1,58 @@
+diff --git a/dist/esm/src/controllers/EventsController.js b/dist/esm/src/controllers/EventsController.js
+index 21a5d7068d0b5ac589e6c8b4c588143d1d02f067..67a1e8ea251b36e6b2cd3c8ed031c879d998fb1f 100644
+--- a/dist/esm/src/controllers/EventsController.js
++++ b/dist/esm/src/controllers/EventsController.js
+@@ -81,14 +81,10 @@ export const EventsController = {
+     sendEvent(data) {
+         state.timestamp = Date.now();
+         state.data = data;
+-        const MANDATORY_EVENTS = [
+-            'INITIALIZE',
+-            'CONNECT_SUCCESS',
+-            'SOCIAL_LOGIN_SUCCESS'
+-        ];
+-        if (OptionsController.state.features?.analytics || MANDATORY_EVENTS.includes(data.event)) {
+-            EventsController._setPendingEvent(state);
++        if (!OptionsController.state.features?.analytics) {
++            return;
+         }
++        EventsController._setPendingEvent(state);
+         // Calling this function here to make sure document is ready and defined before subscribing to visibility change
+         this.subscribeToFlushTriggers();
+     },
+@@ -97,7 +93,9 @@ export const EventsController = {
+      * WALLET_IMPRESSION_V2 batch in _submitPendingEvents.
+      */
+     sendWalletImpressionEvent(item) {
+-        state.walletImpressions.push(item);
++        if (OptionsController.state.features?.analytics) {
++            state.walletImpressions.push(item);
++        }
+     },
+     _transformPendingEventsForBatch(events) {
+         try {
+@@ -112,6 +110,11 @@ export const EventsController = {
+     },
+     _submitPendingEvents() {
+         state.lastFlush = Date.now();
++        if (!OptionsController.state.features?.analytics) {
++            state.pendingEvents = [];
++            state.walletImpressions = [];
++            return;
++        }
+         if (state.pendingEvents.length === 0 && state.walletImpressions.length === 0) {
+             return;
+         }
+diff --git a/dist/esm/src/controllers/TelemetryController.js b/dist/esm/src/controllers/TelemetryController.js
+index 14184ae8dc6f09c6ae3af529779e625b3c3ff7d1..fa88ff7df1b1a51bb0803d962812fbf6767e191f 100644
+--- a/dist/esm/src/controllers/TelemetryController.js
++++ b/dist/esm/src/controllers/TelemetryController.js
+@@ -23,7 +23,7 @@ export const TelemetryController = {
+         return subKey(state, key, callback);
+     },
+     async sendError(error, category) {
+-        if (!state.enabled) {
++        if (!state.enabled || !OptionsController.state.features?.analytics) {
+             return;
+         }
+         // Check rate limiting using events array

@@ -28,20 +28,16 @@ describe("site config", () => {
     });
 
     it("has valid base URL", () => {
-      expect(siteConfig.url).toBe("https://alt.gov.arbitrum.foundation");
+      expect(siteConfig.url).toBe("https://gov.arbitrum.foundation");
     });
 
     it("has ogImage with correct base URL", () => {
-      expect(siteConfig.ogImage).toContain(
-        "https://alt.gov.arbitrum.foundation"
-      );
+      expect(siteConfig.ogImage).toContain("https://gov.arbitrum.foundation");
       expect(siteConfig.ogImage).toContain("opengraph-image.jpg");
     });
 
     it("has manifest with correct base URL", () => {
-      expect(siteConfig.manifest).toContain(
-        "https://alt.gov.arbitrum.foundation"
-      );
+      expect(siteConfig.manifest).toContain("https://gov.arbitrum.foundation");
       expect(siteConfig.manifest).toContain("site.webmanifest");
     });
 

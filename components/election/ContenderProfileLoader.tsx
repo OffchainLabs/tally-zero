@@ -1,208 +1,117 @@
 "use client";
 
-import { useEffect, useState } from "react";
-
 import { ContenderProfile } from "@/components/election/ContenderProfile";
-import { SelfAuthoredNotice } from "@/components/election/SelfAuthoredNotice";
-import { Card, CardContent } from "@/components/ui/Card";
-import { Skeleton } from "@/components/ui/Skeleton";
 import { INDIVIDUAL_MEMBERSHIP_OVERRIDE_ADDRESS } from "@/config/security-council";
 import {
-  useElections,
-  useNewestPublicCandidateProfile,
+  useLegacyCandidate,
+  usePublicCandidateProfile,
 } from "@/hooks/use-candidate-profile";
-import {
-  electionIndexForRegistration,
-  resolveCandidate,
-} from "@/lib/election-profile";
-import {
-  getCandidate,
-  type TallyElectionCandidate,
-} from "@/lib/election-utils";
+import { toTwitterUrl } from "@/lib/election-profile";
+import type { CandidateProfileVersion } from "@/lib/siwe/types";
+import type { TallyElectionCandidate } from "@/lib/tally-data/types";
 
-/**
- * Which election a registration was for. The indexer's copy does not say, so it
- * is placed by date once the election list has loaded.
- */
-function registrationElection(
-  candidate: TallyElectionCandidate,
-  elections: { electionIndex: number | null; startedAt: string }[] | undefined
-): number | null {
-  if (candidate.electionIndex != null) return candidate.electionIndex;
-  return elections
-    ? electionIndexForRegistration(candidate.registeredAt, elections)
-    : null;
+/** The server's pick with every published field taken from the live read. */
+function withLiveContent(
+  picked: TallyElectionCandidate,
+  live: CandidateProfileVersion
+): TallyElectionCandidate {
+  const { skillRatings } = live as { skillRatings?: unknown };
+  return {
+    ...picked,
+    name: live.name,
+    title: live.title,
+    twitter: toTwitterUrl(live.twitter),
+    type: live.type,
+    representative: live.representative,
+    motivation: live.motivation,
+    experience: live.experience,
+    skills: skillRatings ?? live.skills,
+    projects: live.projects,
+    country: live.country,
+  };
 }
 
-type ContenderProfileState = {
-  address: string;
-  candidate: TallyElectionCandidate | null;
-  error: string | null;
-  isLoading: boolean;
-};
+function useLiveCandidate(
+  address: string,
+  candidate: TallyElectionCandidate | null | undefined
+) {
+  const picked =
+    candidate?.address.toLowerCase() === address.toLowerCase()
+      ? candidate
+      : null;
+  const version = picked?.version ?? 1;
+  const live = usePublicCandidateProfile(
+    picked?.electionId ?? null,
+    address,
+    version
+  );
+  const legacy = useLegacyCandidate(
+    address,
+    Boolean(picked && !picked.electionId && picked.version == null)
+  );
+  if (picked && !picked.electionId && picked.version == null) {
+    const current = legacy.data;
+    return legacy.isFetchedAfterMount &&
+      !legacy.isFetching &&
+      legacy.isSuccess &&
+      current?.address.toLowerCase() === address.toLowerCase()
+      ? {
+          ...current,
+          twitter: toTwitterUrl(current.twitter),
+          message: null,
+          signatureHash: null,
+        }
+      : null;
+  }
+  if (
+    !picked?.electionId ||
+    !live.isFetchedAfterMount ||
+    live.isFetching ||
+    !live.isSuccess
+  ) {
+    return null;
+  }
+  const current = live.data;
+  if (
+    current?.electionId !== picked.electionId ||
+    current.version !== version ||
+    current.address.toLowerCase() !== address.toLowerCase()
+  )
+    return null;
+  return withLiveContent(picked, current);
+}
 
 /**
- * A contender's profile for one election (or the latest, without one): the
- * exported Tally registration for that election, overlaid by what the candidate
- * published for it through SIWE. Another election's registration never stands
- * in, since the same people run again with different profiles.
+ * A contender's profile as the server picked it: one election's version, never
+ * combined with another election's fields.
+ *
+ * The server copy can be a router-cache payload from before a withdrawal, so
+ * one live read of the picked election's profile decides what shows: its
+ * content once it answers, nothing when it finds none or fails.
  */
 export function ContenderProfileLoader({
   address,
-  electionIndex,
   initialCandidate,
   registrationSnapshot,
 }: {
   address: string;
-  electionIndex?: number;
   initialCandidate?: TallyElectionCandidate | null;
   registrationSnapshot?: TallyElectionCandidate | null;
 }): React.ReactElement {
-  const hasInitialCandidate =
-    initialCandidate?.address.toLowerCase() === address.toLowerCase();
-  const isIndividualMembershipOverride =
-    address.toLowerCase() === INDIVIDUAL_MEMBERSHIP_OVERRIDE_ADDRESS;
-  // The copy around the archived profile below is specific to this member.
-  const originalCandidate =
-    isIndividualMembershipOverride &&
-    registrationSnapshot?.address.toLowerCase() === address.toLowerCase()
-      ? registrationSnapshot
-      : null;
-  const [state, setState] = useState<ContenderProfileState>({
+  const candidate = useLiveCandidate(address, initialCandidate);
+  const originalCandidate = useLiveCandidate(
     address,
-    candidate: hasInitialCandidate ? initialCandidate : null,
-    error: null,
-    isLoading: !hasInitialCandidate,
-  });
+    address.toLowerCase() === INDIVIDUAL_MEMBERSHIP_OVERRIDE_ADDRESS
+      ? registrationSnapshot
+      : null
+  );
 
-  useEffect(() => {
-    let cancelled = false;
-
-    getCandidate(address)
-      .then((nextCandidate) => {
-        if (!cancelled) {
-          setState({
-            address,
-            candidate:
-              nextCandidate ?? (hasInitialCandidate ? initialCandidate : null),
-            error: null,
-            isLoading: false,
-          });
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setState({
-            address,
-            candidate: hasInitialCandidate ? initialCandidate : null,
-            error: hasInitialCandidate
-              ? null
-              : err instanceof Error
-                ? err.message
-                : String(err),
-            isLoading: false,
-          });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [address, hasInitialCandidate, initialCandidate]);
-
-  // A candidate can keep their own profile current through SIWE. That overlays
-  // the static Tally snapshot below — it never replaces it, so a field the
-  // candidate has not touched still shows what was exported. An election's page
-  // shows that election's profile; the address-only page shows the newest from
-  // any election, so starting a new election does not hide one.
-  const { data: elections } = useElections();
-  const { profile: selfAuthored, election: selfAuthoredElection } =
-    useNewestPublicCandidateProfile(
-      electionIndex === undefined
-        ? elections
-        : elections?.filter((e) => e.electionIndex === electionIndex),
-      address
-    );
-
-  const isLoading =
-    !hasInitialCandidate && (state.address !== address || state.isLoading);
-  const loaded =
-    state.address === address
-      ? state.candidate
-      : hasInitialCandidate
-        ? initialCandidate
-        : null;
-  // The server already placed `initialCandidate` for this page's election, so a
-  // refreshed copy from the indexer replaces it only when it is the same run.
-  const candidate =
-    electionIndex === undefined ||
-    loaded === null ||
-    registrationElection(loaded, elections) === electionIndex
-      ? loaded
-      : (initialCandidate ?? null);
-  const error = hasInitialCandidate && state.isLoading ? null : state.error;
-
-  if (isLoading) {
-    return (
-      <Card variant="glass">
-        <CardContent className="space-y-4 py-6">
-          <Skeleton className="h-8 w-64" />
-          <Skeleton className="h-4 w-full" />
-          <Skeleton className="h-40 w-full" />
-        </CardContent>
-      </Card>
-    );
-  }
-
-  if (error) {
-    return (
-      <Card variant="glass">
-        <CardContent className="py-6 text-sm text-destructive">
-          Failed to load candidate profile: {error}
-        </CardContent>
-      </Card>
-    );
-  }
-
-  // Nothing from either source: leave ContenderProfile to render its own
-  // address-only fallback rather than handing it a synthesized empty record.
-  if (!candidate && !selfAuthored) {
+  if (!candidate) {
     return <ContenderProfile address={address} candidate={null} />;
   }
 
-  // Temporary until the indexer reflects Alejandro's individual membership.
-  // This replaces the stale indexer record before the SIWE overlay, so his own
-  // edits still win.
-  const baseCandidate =
-    candidate && isIndividualMembershipOverride && hasInitialCandidate
-      ? {
-          ...candidate,
-          name: initialCandidate.name,
-          title: initialCandidate.title,
-          type: initialCandidate.type,
-          representative: initialCandidate.representative,
-          country: initialCandidate.country,
-          motivation: initialCandidate.motivation,
-          experience: initialCandidate.experience,
-          skills: initialCandidate.skills,
-          projects: initialCandidate.projects,
-        }
-      : candidate;
-  const resolved = resolveCandidate(
-    address,
-    baseCandidate,
-    selfAuthored ?? null
-  );
-  const candidateForDisplay = resolved.candidate;
-
   return (
     <div className="space-y-6">
-      <SelfAuthoredNotice
-        resolved={resolved}
-        // An election's own page already says which election this is.
-        election={electionIndex === undefined ? selfAuthoredElection : null}
-        isInCandidateRegistry={candidate !== null}
-      />
       {originalCandidate ? (
         <section aria-label="Current Council membership" className="space-y-4">
           <header className="space-y-2">
@@ -211,8 +120,8 @@ export function ContenderProfileLoader({
             </h2>
             <p className="text-sm text-muted-foreground">
               Current membership information, reflecting Alejandro&apos;s
-              individual service. The original profile delegates voted on is
-              preserved below. See the{" "}
+              individual service. The election&apos;s closing profile appears
+              below. See the{" "}
               <a
                 href="https://forum.arbitrum.foundation/t/security-council-membership-rotation-november-2026/31682"
                 target="_blank"
@@ -224,10 +133,10 @@ export function ContenderProfileLoader({
               .
             </p>
           </header>
-          <ContenderProfile address={address} candidate={candidateForDisplay} />
+          <ContenderProfile address={address} candidate={candidate} />
         </section>
       ) : (
-        <ContenderProfile address={address} candidate={candidateForDisplay} />
+        <ContenderProfile address={address} candidate={candidate} />
       )}
       {originalCandidate && (
         <details className="rounded-xl border border-border/50 p-4">
@@ -237,8 +146,8 @@ export function ContenderProfileLoader({
           <div className="mt-4 space-y-4">
             <p className="text-sm text-muted-foreground">
               Immunefi&apos;s original registration for the September 2025
-              Security Council election. This is the profile delegates voted on,
-              preserved with its original wording and skill ratings.
+              Security Council election, with its published wording and skill
+              ratings.
             </p>
             <ContenderProfile
               address={address}

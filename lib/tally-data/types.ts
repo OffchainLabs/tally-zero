@@ -71,10 +71,10 @@ export type TallyElectionCandidate = {
   registeredAt: string | null;
   message: string | null;
   signatureHash: string | null;
+  electionId?: string;
+  version?: number;
   /**
-   * The election this registration was for, when known. The static export
-   * carries it (scripts/assign-candidate-elections.ts); a record from the
-   * indexer does not, and is placed by `registeredAt` instead.
+   * The election this registration was for, when the index can resolve it.
    */
   electionIndex?: number | null;
 };
@@ -344,7 +344,6 @@ export interface TallyDataClient {
     query: string,
     limit?: number
   ): Promise<TallyDelegateSearchResult[]>;
-  getCandidate(address: string): Promise<TallyElectionCandidate | null>;
   getCandidateSummaries(
     addresses: string[]
   ): Promise<Map<string, TallyCandidateSummary>>;

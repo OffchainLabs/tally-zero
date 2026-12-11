@@ -77,6 +77,10 @@ describe("validateRegistrationForm", () => {
     expect(validateRegistrationForm(form())).toHaveProperty("name");
   });
 
+  it("allows existing delegates to clear their display name", () => {
+    expect(validateRegistrationForm(form(), true)).toEqual({});
+  });
+
   it("treats a whitespace-only name as missing", () => {
     expect(validateRegistrationForm(form({ name: "  " })).name).toBeDefined();
   });
@@ -87,37 +91,79 @@ describe("validateRegistrationForm", () => {
 });
 
 describe("toProfilePatch", () => {
-  it("sends null for cleared strings so the indexer falls back to its seed", () => {
-    const patch = toProfilePatch(VALID);
-    expect(patch.bio).toBeNull();
-    expect(patch.twitter).toBeNull();
-    expect(patch.statement).toBeNull();
-    expect(patch.issues).toBeNull();
+  it("explicitly hides cleared fields", () => {
+    const patch = toProfilePatch(
+      VALID,
+      form({
+        bio: "Bio",
+        twitter: "handle",
+        statement: "Statement",
+        focusAreas: ["Treasury"],
+      })
+    );
+    expect(patch.clearFields).toEqual([
+      "twitter",
+      "bio",
+      "statement",
+      "issues",
+    ]);
+  });
+
+  it("hides the Discourse profile link when the username is cleared", () => {
+    const patch = toProfilePatch(
+      VALID,
+      form({ discourseUsername: "imported" })
+    );
+    expect(patch.clearFields).toEqual(["discourseUsername"]);
+  });
+
+  it("hides the Discourse profile link when the username changes", () => {
+    const patch = toProfilePatch(
+      form({ discourseUsername: "renamed" }),
+      form({ discourseUsername: "imported" })
+    );
+    expect(patch.clearFields).toEqual(["discourseProfileLink"]);
+  });
+
+  it("keeps the Discourse profile link while the username is unchanged", () => {
+    const imported = form({ discourseUsername: "imported" });
+    const patch = toProfilePatch(imported, imported);
+    expect(patch).not.toHaveProperty("discourseProfileLink");
   });
 
   it("never writes the avatar, which the upload route already committed", () => {
-    expect(toProfilePatch(VALID)).not.toHaveProperty("picture");
+    expect(toProfilePatch(VALID, form())).not.toHaveProperty("picture");
   });
 
   it("trims values it does send", () => {
-    const patch = toProfilePatch(form({ name: "  Delegate  " }));
+    const patch = toProfilePatch(form({ name: "  Delegate  " }), form());
     expect(patch.name).toBe("Delegate");
   });
 
   it("carries focus areas through as issues", () => {
-    const patch = toProfilePatch({
-      ...VALID,
-      focusAreas: ["Treasury", "Grants"],
-    });
+    const patch = toProfilePatch(
+      { ...VALID, focusAreas: ["Treasury", "Grants"] },
+      form()
+    );
     expect(patch.issues).toEqual(["Treasury", "Grants"]);
   });
 
-  it("always sends the seeking-delegation flag, including when false", () => {
-    expect(toProfilePatch(VALID).isSeekingDelegation).toBe(false);
+  it("sends a changed seeking-delegation flag, including when false", () => {
     expect(
-      toProfilePatch({ ...VALID, isSeekingDelegation: true })
+      toProfilePatch(VALID, form({ isSeekingDelegation: true }))
+        .isSeekingDelegation
+    ).toBe(false);
+    expect(
+      toProfilePatch({ ...VALID, isSeekingDelegation: true }, form())
         .isSeekingDelegation
     ).toBe(true);
+  });
+
+  it("omits an unedited bio even when another tab may have cleared it", () => {
+    const initial = form({ name: "Delegate", bio: "Original bio" });
+    expect(
+      toProfilePatch({ ...initial, twitter: "new-handle" }, initial)
+    ).toEqual({ twitter: "new-handle" });
   });
 });
 

@@ -20,6 +20,12 @@ export type ResolvedProfile = ProfileFields & {
   sources: Record<keyof ProfileFields, ProfileSource>;
 };
 
+export type ProfilePatch = Partial<ProfileFields> & {
+  clearFields?: (keyof ProfileFields)[];
+};
+
+export type PendingAvatarCleanup = { id: string; picture: string };
+
 // GET /api/me. `safes` is a bare address list here; the enriched form (owners,
 // threshold) only comes from GET /api/auth/safes — don't conflate the two.
 // `actingAs` and `effectiveAddress` are absent from indexers without act-as;
@@ -30,6 +36,8 @@ export type MeResponse = {
   effectiveAddress?: string;
   profile: ResolvedProfile;
   ownedFields: string[];
+  pendingAvatarCleanup?: PendingAvatarCleanup[];
+  privacyControlsAvailable?: true;
   safes: string[];
 };
 
@@ -173,6 +181,7 @@ export type CandidateProfileVersion = CandidateProfileFields & {
 // GET /api/me/candidate-profile/:electionId. Versions are append-only, so
 // `versions` is history metadata only — the field payload lives on `current`.
 export type MyCandidateProfile = {
+  canRemove?: boolean;
   current: CandidateProfileVersion | null;
   versions: { version: number; createdAt: string }[];
   /** The server's verdict on a save, by the same rule the PUT enforces. */

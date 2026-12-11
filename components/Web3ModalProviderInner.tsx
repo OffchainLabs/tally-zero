@@ -13,7 +13,11 @@ import {
 } from "@/config/arbitrum-governance";
 import { localChains } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
-import { APPKIT_NETWORKS, createGovernanceAppKit } from "@/lib/appkit";
+import {
+  APPKIT_NETWORKS,
+  createGovernanceAppKit,
+  governanceConnectors,
+} from "@/lib/appkit";
 import { env } from "../env";
 
 // Get project ID from environment
@@ -72,6 +76,7 @@ const wagmiAdapter = new WagmiAdapter({
   projectId,
   networks: APPKIT_NETWORKS,
   transports: customTransports,
+  connectors: governanceConnectors(),
   ssr: true,
 });
 

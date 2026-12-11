@@ -1,11 +1,29 @@
+import sharp from "sharp";
+
 import { DELEGATE_MIN_VOTING_POWER_ARB } from "@/config/delegates";
 import { indexerErrorResponse, indexerFetch } from "@/lib/indexer/server";
-import { commitAvatar } from "@/lib/profile/avatar";
+import { commitAvatar, removeAvatar } from "@/lib/profile/avatar";
 import type { MeResponse } from "@/lib/siwe/types";
 
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 2_000_000;
+const MAX_PIXELS = 16_777_216;
+const AVATAR_FORMATS = ["png", "jpeg", "gif", "webp"] as const;
+const PNG_RENDER_CHUNKS = new Set([
+  "IHDR",
+  "PLTE",
+  "IDAT",
+  "IEND",
+  "tRNS",
+  "gAMA",
+  "cHRM",
+  "sRGB",
+  "cICP",
+  "acTL",
+  "fcTL",
+  "fdAT",
+]);
 
 // Names the threshold, so a delegate below it can tell a cutoff from having no
 // voting power at all.
@@ -13,31 +31,6 @@ const BELOW_THRESHOLD_MESSAGE =
   `Uploading an avatar requires at least ` +
   `${DELEGATE_MIN_VOTING_POWER_ARB.toLocaleString("en-US")} ARB of voting ` +
   `power. Your delegated ARB is below that threshold.`;
-
-type ImageContentType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
-
-// Resolve the real image type from magic bytes rather than trusting the client
-// content-type header (which is spoofable). Covers the formats browsers upload.
-function sniffImage(bytes: Uint8Array): ImageContentType | null {
-  const b = bytes;
-  const png = b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
-  const jpeg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-  const gif = b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46;
-  const webp =
-    b[0] === 0x52 &&
-    b[1] === 0x49 &&
-    b[2] === 0x46 &&
-    b[3] === 0x46 &&
-    b[8] === 0x57 &&
-    b[9] === 0x45 &&
-    b[10] === 0x42 &&
-    b[11] === 0x50;
-  if (png) return "image/png";
-  if (jpeg) return "image/jpeg";
-  if (gif) return "image/gif";
-  if (webp) return "image/webp";
-  return null;
-}
 
 // Authenticated avatar upload. Auth + anti-spam are delegated to the indexer's
 // SIWE surface: POST /api/me/avatar-intent verifies the session, requires the
@@ -65,9 +58,11 @@ export async function POST(request: Request): Promise<Response> {
       return Response.json(
         {
           error:
-            commit.status === 401
-              ? "Not signed in."
-              : "Avatar profile update failed.",
+            commit.status === 409
+              ? "Your avatar changed. Refresh and try again."
+              : commit.status === 401
+                ? "Not signed in."
+                : "Avatar profile update failed.",
         },
         { status: commit.status < 500 ? commit.status : 502 }
       );
@@ -76,6 +71,51 @@ export async function POST(request: Request): Promise<Response> {
         { url: commit.url },
         { headers: { "cache-control": "no-store" } }
       );
+  }
+}
+
+export async function DELETE(request: Request): Promise<Response> {
+  const cookie = request.headers.get("cookie");
+  if (!cookie) {
+    return Response.json({ error: "Not signed in." }, { status: 401 });
+  }
+
+  const body: { picture?: unknown } | null = await request
+    .json()
+    .catch(() => null);
+  const picture = body?.picture;
+  if (
+    typeof picture !== "string" ||
+    !picture.trim() ||
+    picture.length > 2_000
+  ) {
+    return Response.json(
+      { error: "Select an avatar to remove." },
+      { status: 400 }
+    );
+  }
+
+  const removal = await removeAvatar(cookie, picture);
+  switch (removal.kind) {
+    case "removed":
+      return new Response(null, {
+        status: 204,
+        headers: { "cache-control": "no-store" },
+      });
+    case "changed":
+      return Response.json(
+        { error: "Your avatar changed. Refresh and try again." },
+        { status: 409 }
+      );
+    case "cleanup-failed":
+      return Response.json(
+        { error: "Could not remove the stored avatar. Please try again." },
+        { status: 502 }
+      );
+    case "upstream":
+      return removal.response;
+    case "unreachable":
+      return indexerErrorResponse(removal.error);
   }
 }
 
@@ -128,7 +168,7 @@ async function authorize(
 /** Read the uploaded file, or the error `Response` explaining why we can't. */
 async function readImage(
   request: Request
-): Promise<{ bytes: Uint8Array; contentType: ImageContentType } | Response> {
+): Promise<{ bytes: Uint8Array; contentType: string } | Response> {
   const form = await request.formData();
   const file = form.get("file");
   if (!(file instanceof File)) {
@@ -141,13 +181,69 @@ async function readImage(
     );
   }
 
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const contentType = sniffImage(bytes);
-  if (!contentType) {
-    return Response.json(
-      { error: "File is not a supported image (PNG, JPEG, GIF, WebP)." },
-      { status: 400 }
-    );
+  try {
+    const input = Buffer.from(await file.arrayBuffer());
+    const image = sharp(input, {
+      animated: true,
+      limitInputPixels: MAX_PIXELS,
+    });
+    const { format, width, height, pageHeight, pages } = await image.metadata();
+    const accepted = AVATAR_FORMATS.find((value) => value === format);
+    if (accepted) {
+      const pixels = width * (pageHeight ?? height) * (pages ?? 1);
+      if (pixels > MAX_PIXELS) return avatarTooLarge();
+
+      // Apply EXIF orientation to the pixels before re-encoding without metadata.
+      const { data } = await image
+        .autoOrient()
+        .toFormat(accepted)
+        .toUint8Array();
+      // Sharp decodes only the default PNG frame. Keep the animation chunks
+      // from APNGs after validating that the default image decodes.
+      const animation =
+        accepted === "png" ? stripAnimatedPng(input, width * height) : null;
+      const bytes = animation ?? data;
+      if (bytes.byteLength > MAX_BYTES) return avatarTooLarge();
+      return { bytes, contentType: `image/${accepted}` };
+    }
+  } catch {
+    // Decode errors should not publish the original input or log its metadata.
   }
-  return { bytes, contentType };
+  return Response.json(
+    { error: "File is not a decodable PNG, JPEG, GIF, or WebP image." },
+    { status: 400 }
+  );
+}
+
+/** Return only rendering chunks for APNGs. Static PNGs use the decoded image. */
+function stripAnimatedPng(input: Buffer, canvasPixels: number): Buffer | null {
+  const chunks = [input.subarray(0, 8)];
+  let animated = false;
+  for (let offset = 8; offset + 12 <= input.length; ) {
+    const length = input.readUInt32BE(offset);
+    const end = offset + length + 12;
+    if (end > input.length) break;
+
+    const kind = input.toString("latin1", offset + 4, offset + 8);
+    if (kind === "IEND" && length !== 0) break;
+    if (kind === "acTL") {
+      if (animated || length !== 8) break;
+      const frames = input.readUInt32BE(offset + 8);
+      if (!frames || canvasPixels * frames > MAX_PIXELS) {
+        throw new Error("Invalid animated PNG frame count");
+      }
+      animated = true;
+    }
+    if (PNG_RENDER_CHUNKS.has(kind)) chunks.push(input.subarray(offset, end));
+    if (kind === "IEND") return animated ? Buffer.concat(chunks) : null;
+    offset = end;
+  }
+  throw new Error("Invalid PNG chunk length");
+}
+
+function avatarTooLarge() {
+  return Response.json(
+    { error: "Avatar exceeds the 2MB or 16 megapixel limit." },
+    { status: 413 }
+  );
 }

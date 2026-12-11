@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const ORIGIN = "https://alt.gov.arbitrum.foundation";
+const ORIGIN = "https://gov.arbitrum.foundation";
 const PROPOSAL_PATH =
   "/proposal/101924107818180443784046677916233531742645798596604549673138282938475874935972";
 const PROPOSAL_TITLE =

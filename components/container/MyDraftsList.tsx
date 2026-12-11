@@ -36,8 +36,7 @@ const GOVERNOR_LABEL: Record<DraftGovernorType, string> = {
 /**
  * Draft lifecycle: draft (private and editable) → published (frozen and shared)
  * → submitted (an on-chain submission has been recorded).
- * Publishing and deleting are irreversible, so the second click stays on the
- * row to make it clear which draft is about to change.
+ * The second click stays on the row to identify which draft is about to change.
  */
 const STATUS_LABEL: Record<DraftStatus, string> = {
   draft: "Draft",
@@ -145,14 +144,40 @@ function DraftsContent() {
   );
 }
 
+const DRAFT_CONFIRMATION = {
+  publish: {
+    prompt:
+      "Publishing creates a public link. To edit the draft again before submission, revoke the link.",
+    success: "Draft published — the share link is ready.",
+    error: "publish draft",
+  },
+  delete: {
+    prompt: "Delete this draft permanently?",
+    success: "Draft deleted.",
+    error: "delete draft",
+  },
+  revoke: {
+    prompt: "Revoke this public link permanently?",
+    success: "Public link revoked.",
+    error: "revoke public link",
+  },
+};
+
 function DraftRow({ draft }: { draft: DraftSummary }) {
-  const { publishDraft, deleteDraft, isPublishing, isDeleting } =
-    useDraftMutations();
+  const {
+    publishDraft,
+    deleteDraft,
+    revokeDraftShare,
+    isPublishing,
+    isDeleting,
+    isRevokingShare,
+  } = useDraftMutations();
   const { copy, copied } = useCopyToClipboard();
-  const [confirming, setConfirming] = useState<"publish" | "delete" | null>(
-    null
-  );
+  const [confirming, setConfirming] = useState<
+    keyof typeof DRAFT_CONFIRMATION | null
+  >(null);
   const isEditable = draft.status === "draft";
+  const mutationPending = isPublishing || isDeleting || isRevokingShare;
 
   // Publishing mints the share link, which only a subject at or above the
   // governor's proposal threshold may do: the one the drafts belong to, so the
@@ -175,18 +200,17 @@ function DraftRow({ draft }: { draft: DraftSummary }) {
 
   async function confirm() {
     if (!confirming) return;
-    const isPublish = confirming === "publish";
+    const messages = DRAFT_CONFIRMATION[confirming];
     try {
-      await (isPublish ? publishDraft : deleteDraft)(draft.id);
-      toast.success(
-        isPublish
-          ? "Draft published — the share link is ready."
-          : "Draft deleted."
-      );
+      if (confirming === "revoke") {
+        if (!draft.shareSlug) return;
+        await revokeDraftShare({ id: draft.id, slug: draft.shareSlug });
+      } else {
+        await (confirming === "publish" ? publishDraft : deleteDraft)(draft.id);
+      }
+      toast.success(messages.success);
     } catch (cause) {
-      toast.error(
-        getErrorMessage(cause, isPublish ? "publish draft" : "delete draft")
-      );
+      toast.error(getErrorMessage(cause, messages.error));
     } finally {
       setConfirming(null);
     }
@@ -211,15 +235,13 @@ function DraftRow({ draft }: { draft: DraftSummary }) {
       {confirming ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-sm text-amber-400">
-            {confirming === "publish"
-              ? "Publishing freezes this draft against further edits and creates a public share link. This cannot be undone."
-              : "Delete this draft permanently?"}
+            {DRAFT_CONFIRMATION[confirming].prompt}
           </p>
           <Button
             size="sm"
-            variant={confirming === "delete" ? "destructive" : "default"}
+            variant={confirming === "publish" ? "default" : "destructive"}
             data-testid={`confirm-${confirming}`}
-            disabled={isPublishing || isDeleting}
+            disabled={mutationPending}
             onClick={confirm}
           >
             Yes, {confirming}
@@ -229,7 +251,7 @@ function DraftRow({ draft }: { draft: DraftSummary }) {
             variant="outline"
             // A request already sent cannot be cancelled; hiding the prompt
             // would only make it look as though it had been.
-            disabled={isPublishing || isDeleting}
+            disabled={mutationPending}
             onClick={() => setConfirming(null)}
           >
             Cancel
@@ -282,6 +304,13 @@ function DraftRow({ draft }: { draft: DraftSummary }) {
                   <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
                   View
                 </Link>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setConfirming("revoke")}
+              >
+                Revoke public link
               </Button>
             </>
           ) : null}

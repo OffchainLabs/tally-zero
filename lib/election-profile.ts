@@ -1,40 +1,6 @@
-// Merges a candidate's self-authored SIWE profile over the static Tally export.
-//
-// The static data (data/election-candidates.json, 154 records keyed by address)
-// was a one-off snapshot; SIWE lets a candidate keep it current. Nine of the ten
-// fields correspond exactly — both sides are `string | null` — so those merge
-// field by field with SIWE winning.
-//
-// `skills` does not merge, and pretending otherwise would lose information in
-// both directions: the static shape is a ratings object
-// (`{ canVerifySigning, golang, solidity, rust, javascript, cyberSecurity }`)
-// while SIWE stores a flat `string[]`. There is no mapping between a
-// self-reported "8/10 in Rust" and the word "Rust", so the two are surfaced
-// separately and `TallyElectionCandidate.skills` keeps the static value.
-
 import * as z from "zod";
 
-import type {
-  CandidateProfileVersion,
-  ElectionPhase,
-  ElectionSummary,
-} from "@/lib/siwe/types";
-import type { TallyElectionCandidate } from "@/lib/tally-data/types";
-
-/** Fields where the two sources genuinely describe the same thing. */
-const MERGEABLE = [
-  "name",
-  "title",
-  "twitter",
-  "type",
-  "representative",
-  "motivation",
-  "experience",
-  "projects",
-  "country",
-] as const;
-
-type MergeableField = (typeof MERGEABLE)[number];
+import type { ElectionPhase, ElectionSummary } from "@/lib/siwe/types";
 
 const TWITTER_HOSTS = new Set([
   "x.com",
@@ -140,76 +106,6 @@ export function toTwitterUrl(value: string | null): string | null {
   return handle ? `https://x.com/${handle}` : null;
 }
 
-export type CandidateFieldSource = "self" | "static";
-
-export type ResolvedCandidate = {
-  candidate: TallyElectionCandidate;
-  /** Which source won each merged field, for attribution in the UI. */
-  sources: Record<MergeableField, CandidateFieldSource>;
-  /** SIWE-only: a flat skill list, with no static equivalent. */
-  selfReportedSkills: string[];
-  /** Whether any field at all came from the candidate themselves. */
-  hasSelfAuthored: boolean;
-};
-
-/**
- * Resolve one candidate for display.
- *
- * `self` may be null (no SIWE profile) and `base` may be null (an address that
- * was never in the static export but has authored a profile) — the second case
- * is why this synthesizes a record rather than only patching one.
- */
-export function resolveCandidate(
-  address: string,
-  base: TallyElectionCandidate | null,
-  self: CandidateProfileVersion | null
-): ResolvedCandidate {
-  const candidate: TallyElectionCandidate = base
-    ? { ...base }
-    : {
-        address,
-        name: "",
-        title: null,
-        twitter: null,
-        type: null,
-        representative: null,
-        motivation: null,
-        experience: null,
-        skills: null,
-        projects: null,
-        country: null,
-        registeredAt: null,
-        message: null,
-        signatureHash: null,
-      };
-
-  const sources = {} as Record<MergeableField, CandidateFieldSource>;
-
-  for (const field of MERGEABLE) {
-    const own = self?.[field];
-    // An empty string is a cleared field, not a value — fall through to static
-    // so blanking a name does not render an untitled card.
-    // A Twitter value that holds no handle falls through the same way, so it
-    // neither erases the export's link nor gets credited to the candidate.
-    const useSelf =
-      typeof own === "string" &&
-      own.trim() !== "" &&
-      (field !== "twitter" || toTwitterHandle(own) !== null);
-    sources[field] = useSelf ? "self" : "static";
-    if (useSelf) candidate[field] = own;
-  }
-
-  candidate.twitter = toTwitterUrl(candidate.twitter);
-
-  return {
-    candidate,
-    sources,
-    // Deduped: the editor does not, and the UI keys a badge per skill.
-    selfReportedSkills: [...new Set(self?.skills ?? [])],
-    hasSelfAuthored: Object.values(sources).some((s) => s === "self"),
-  };
-}
-
 /**
  * The election a contender page should show a profile from: the most recently
  * started one. Candidate profiles are per-election, but a contender page is
@@ -258,26 +154,4 @@ export function contenderPath(
   return electionIndex == null
     ? `/security-council/contender/${lower}`
     : `/security-council/elections/${electionIndex}/contender/${lower}`;
-}
-
-/**
- * The election a Tally registration belongs to: the latest one started at or
- * before it. Registration is only open in the week after an election starts,
- * and elections are months apart, so this is unambiguous for real records.
- */
-export function electionIndexForRegistration(
-  registeredAt: string | null,
-  elections: { electionIndex: number | null; startedAt: string }[]
-): number | null {
-  if (!registeredAt) return null;
-  const at = Date.parse(registeredAt);
-  let match: { electionIndex: number; startedAt: number } | null = null;
-  for (const election of elections) {
-    if (election.electionIndex === null) continue;
-    const startedAt = Date.parse(election.startedAt);
-    if (startedAt <= at && (!match || startedAt > match.startedAt)) {
-      match = { electionIndex: election.electionIndex, startedAt };
-    }
-  }
-  return match?.electionIndex ?? null;
 }

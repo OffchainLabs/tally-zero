@@ -38,16 +38,16 @@ function makeProposal(description: string): ParsedProposal {
 describe("canonicalUrl", () => {
   it("builds absolute URLs on the site origin", () => {
     expect(canonicalUrl("/proposals")).toBe(
-      "https://alt.gov.arbitrum.foundation/proposals"
+      "https://gov.arbitrum.foundation/proposals"
     );
     expect(canonicalUrl("delegates")).toBe(
-      "https://alt.gov.arbitrum.foundation/delegates"
+      "https://gov.arbitrum.foundation/delegates"
     );
   });
 
   it("uses a trailing slash for the home page only", () => {
-    expect(canonicalUrl("/")).toBe("https://alt.gov.arbitrum.foundation/");
-    expect(canonicalUrl("")).toBe("https://alt.gov.arbitrum.foundation/");
+    expect(canonicalUrl("/")).toBe("https://gov.arbitrum.foundation/");
+    expect(canonicalUrl("")).toBe("https://gov.arbitrum.foundation/");
   });
 });
 
@@ -58,7 +58,7 @@ describe("pageMetadata", () => {
       description: "ArbitrumDAO delegates.",
       path: "/delegates",
     });
-    const canonical = "https://alt.gov.arbitrum.foundation/delegates";
+    const canonical = "https://gov.arbitrum.foundation/delegates";
 
     expect(meta.title).toBe("Delegates");
     expect(meta.alternates?.canonical).toBe(canonical);
@@ -116,10 +116,10 @@ describe("buildProposalMetadata", () => {
       "This AIP adjusts the quorum numerator and adds cancellation."
     );
     expect(meta.alternates?.canonical).toBe(
-      `https://alt.gov.arbitrum.foundation/proposal/${PROPOSAL_ID}`
+      `https://gov.arbitrum.foundation/proposal/${PROPOSAL_ID}`
     );
     expect(meta.openGraph).toMatchObject({
-      url: `https://alt.gov.arbitrum.foundation/proposal/${PROPOSAL_ID}`,
+      url: `https://gov.arbitrum.foundation/proposal/${PROPOSAL_ID}`,
       type: "article",
     });
   });
@@ -147,7 +147,7 @@ describe("JSON-LD", () => {
     const data = websiteJsonLd();
 
     expect(data["@type"]).toBe("WebSite");
-    expect(data.url).toBe("https://alt.gov.arbitrum.foundation/");
+    expect(data.url).toBe("https://gov.arbitrum.foundation/");
     expect(data.name).toBe("Arbitrum Governance");
   });
 

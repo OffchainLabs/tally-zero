@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { AnalyticsFooterControl } from "@/components/PostHogProvider";
 import { cn } from "@/lib/utils";
 
 export function SiteFooter({ className }: React.HTMLAttributes<HTMLElement>) {
@@ -28,6 +29,7 @@ export function SiteFooter({ className }: React.HTMLAttributes<HTMLElement>) {
           >
             Privacy Policy
           </Link>
+          <AnalyticsFooterControl />
         </div>
       </div>
     </footer>

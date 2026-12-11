@@ -6,8 +6,11 @@ import {
   type AppKitNetwork,
 } from "@reown/appkit/networks";
 import { createAppKit } from "@reown/appkit/react";
+import type { CreateConnectorFn } from "wagmi";
+import { baseAccount } from "wagmi/connectors";
 
 import { isL1VotingChainId, localChains } from "@/config/chains";
+import { siteConfig } from "@/config/site";
 
 // Single source of truth for the Reown AppKit modal config, shared by the
 // normal provider (Web3ModalProviderInner) and the test-wallet provider so the
@@ -26,9 +29,23 @@ export const APPKIT_NETWORKS: [AppKitNetwork, ...AppKitNetwork[]] = [
 export const APPKIT_METADATA = {
   name: "Arbitrum Governance",
   description: "Decentralized voting platform for onchain governance",
-  url: "https://alt.gov.arbitrum.foundation",
+  url: siteConfig.url,
   icons: ["/favicon/favicon.ico"],
 };
+
+/**
+ * Wallet connectors the Wagmi adapter starts with. AppKit adds a default Base
+ * Account connector, which loads Coinbase's telemetry script, unless one is
+ * configured. This one is the same connector with that telemetry off.
+ */
+export function governanceConnectors(): CreateConnectorFn[] {
+  return [
+    baseAccount({
+      appName: APPKIT_METADATA.name,
+      preference: { telemetry: false },
+    }),
+  ];
+}
 
 // AppKit 1.8's SafeLocalStorageKeys.ACTIVE_CAIP_NETWORK_ID (@reown/appkit-common,
 // not a direct dependency). AppKit restores this network on load and connects
@@ -79,8 +96,8 @@ export function createGovernanceAppKit(
     networks: APPKIT_NETWORKS,
     defaultNetwork: arbitrum,
     metadata: APPKIT_METADATA,
-    // Reown Cloud analytics would report wallet-modal activity (with device
-    // and network metadata) to a third party. Kept off for GDPR.
+    // The pinned controller patch makes this opt-out cover connection events,
+    // wallet impressions and error reports, too.
     features: { analytics: false },
   });
   created = true;

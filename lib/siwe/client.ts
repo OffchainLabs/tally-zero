@@ -1,6 +1,7 @@
 // Same-origin SIWE client — all calls go through the /api/governance-indexer
 // proxy (which relays cookies + body). Cookies flow automatically for
 // same-origin requests, so the session is carried without extra config.
+import type { TallyElectionCandidate } from "@/lib/tally-data/types";
 import type {
   ActAsResponse,
   CandidateProfileFields,
@@ -14,7 +15,7 @@ import type {
   KnownSafe,
   MeResponse,
   MyCandidateProfile,
-  ProfileFields,
+  ProfilePatch,
   ProfilePatchResult,
 } from "./types";
 
@@ -111,7 +112,28 @@ export const siweApi = {
     return parse<MeResponse>(res);
   },
 
-  patchProfile(patch: Partial<ProfileFields>): Promise<ProfilePatchResult> {
+  async exportAccountData(address: string, signal: AbortSignal): Promise<Blob> {
+    const response = await fetch(`${BASE}/api/me/export`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ address }),
+      signal,
+      cache: "no-store",
+    });
+    if (!response.ok) return parse<never>(response);
+    if (
+      response.headers.get("content-type")?.split(";")[0] !== "application/json"
+    ) {
+      throw new SiweApiError(
+        502,
+        "invalid_export",
+        "The account export was not available."
+      );
+    }
+    return response.blob();
+  },
+
+  patchProfile(patch: ProfilePatch): Promise<ProfilePatchResult> {
     return send<ProfilePatchResult>("/api/me/profile", "PATCH", patch);
   },
 
@@ -125,6 +147,15 @@ export const siweApi = {
     body.set("file", file);
     const res = await fetch("/api/profile/avatar", { method: "POST", body });
     return parse<{ url: string }>(res);
+  },
+
+  async removeAvatar(picture: string): Promise<void> {
+    const res = await fetch("/api/profile/avatar", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ picture }),
+    });
+    await parse<null>(res);
   },
 
   // 401 is the second intentional exception to "non-2xx throws": a server with
@@ -191,7 +222,11 @@ export const siweApi = {
     await send<null>(`/api/me/drafts/${seg(id)}`, "DELETE");
   },
 
-  // Irreversible: freezes the draft to its author and mints the share slug.
+  async revokeDraftShare(id: string, slug: string): Promise<void> {
+    await send<null>(`/api/me/drafts/${seg(id)}/share`, "DELETE", { slug });
+  },
+
+  // Publishing freezes edits and mints a public link.
   publishDraft(id: string): Promise<Draft> {
     return send<Draft>(`/api/me/drafts/${seg(id)}/publish`, "POST");
   },
@@ -244,32 +279,48 @@ export const siweApi = {
   // and 409 contender_submission_closed for a first profile after registration closes.
   putCandidateProfile(
     electionId: string,
-    fields: CandidateProfileFields
+    fields: CandidateProfileFields,
+    address: string
   ): Promise<CandidateProfileVersion> {
     return send<CandidateProfileVersion>(
       `/api/me/candidate-profile/${seg(electionId)}`,
       "PUT",
-      fields
+      { ...fields, address }
     );
   },
 
-  // Public. Returns the bare version, not a wrapper object. For a completed
-  // election this is frozen to the last version before closedAt.
-  //
-  // 404 is the third intentional exception to "non-2xx throws": the indexer
-  // 404s a candidate who has never filed a profile, and on a public candidate
-  // page that is the ordinary case rather than an error. Without this the
-  // `| null` in the return type is unreachable and every caller writing
-  // `if (!profile)` gets a rejection on the common path. Everything else throws.
-  async getPublicCandidateProfile(
+  async removeCandidateProfile(
     electionId: string,
     address: string
+  ): Promise<void> {
+    await send<null>(`/api/me/candidate-profile/${seg(electionId)}`, "DELETE", {
+      address,
+    });
+  },
+
+  // Read the selected public version. A withdrawn profile returns null.
+  async getPublicCandidateProfile(
+    electionId: string,
+    address: string,
+    version = 1
   ): Promise<CandidateProfileVersion | null> {
     const res = await fetch(
-      `${BASE}/api/elections/${seg(electionId)}/candidate-profiles/${seg(address)}`
+      `${BASE}/api/elections/${seg(electionId)}/candidate-profiles/${seg(address)}?version=${version}`
     );
     if (res.status === 404) return null;
     return parse<CandidateProfileVersion>(res);
+  },
+
+  async getLegacyCandidate(
+    address: string
+  ): Promise<TallyElectionCandidate | null> {
+    const res = await fetch(`${BASE}/api/tally/candidates/${seg(address)}`, {
+      cache: "no-store",
+    });
+    const candidate = await parse<TallyElectionCandidate | null>(res);
+    return candidate && !candidate.electionId && candidate.version == null
+      ? candidate
+      : null;
   },
 };
 

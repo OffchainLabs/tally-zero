@@ -2,8 +2,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import registrationSnapshots from "@/data/election-candidate-registration-snapshots.json";
-import electionCandidates from "@/data/election-candidates.json";
 import type { TallyElectionCandidate } from "@/lib/tally-data/types";
 
 import { ContenderProfile } from "./ContenderProfile";
@@ -13,30 +11,64 @@ vi.mock("next/dynamic", () => ({
   default: () => () => <div data-testid="voting-widget" />,
 }));
 
-const source = electionCandidates["0x0cd9e52891A0a48d45b0C61A31086be8361Ef157"];
+const ADDRESS = "0x0cd9e52891A0a48d45b0C61A31086be8361Ef157";
+const source = {
+  name: "Synthetic Individual",
+  motivation: "Synthetic individual motivation",
+  skills: {
+    canVerifySigning: true,
+    cyberSecurity: "Synthetic security research",
+  },
+};
 const candidate: TallyElectionCandidate = {
-  ...source,
+  address: ADDRESS,
+  name: source.name,
+  title: null,
   twitter: null,
+  type: "individual",
   representative: null,
-  registeredAt: source.registered_at,
+  motivation: source.motivation,
+  experience: "Synthetic individual experience",
+  skills: source.skills,
+  projects: null,
+  country: "Synthetic Country",
+  registeredAt: "2025-09-15T00:00:00Z",
   message: null,
   signatureHash: null,
+};
+const original = {
+  address: ADDRESS,
+  name: "Synthetic Org",
+  title: "Synthetic Org",
+  type: "organization",
+  motivation: "Synthetic organization motivation",
+  experience: "Synthetic organization experience",
+  skills: {
+    canVerifySigning: true,
+    golang: 10,
+    solidity: 10,
+    rust: 10,
+    javascript: 10,
+    cyberSecurity: "Synthetic organization security",
+  },
+  projects: "Synthetic projects",
+  country: "Company: Global",
 };
 
 afterEach(cleanup);
 
 describe("ContenderProfile skills", () => {
-  it("shows Alejandro's personal profile without inherited company ratings", () => {
+  it("shows an individual profile without inherited company ratings", () => {
     render(
       <ContenderProfile address={candidate.address} candidate={candidate} />
     );
 
-    expect(screen.getByText("Alejandro Munoz-McDonald")).toBeTruthy();
+    expect(screen.getByText("Synthetic Individual")).toBeTruthy();
     expect(screen.getByText("Individual")).toBeTruthy();
     expect(screen.getAllByTestId("voting-widget")).toHaveLength(2);
     expect(screen.getByText(source.motivation)).toBeTruthy();
     expect(screen.getByText(source.skills.cyberSecurity)).toBeTruthy();
-    expect(screen.queryByText(/immunefi/i)).toBeNull();
+    expect(screen.queryByText(/synthetic org/i)).toBeNull();
     expect(screen.queryByText(/^\d+\/10$/)).toBeNull();
     expect(screen.queryByText("Projects")).toBeNull();
     expect(
@@ -45,8 +77,6 @@ describe("ContenderProfile skills", () => {
   });
 
   it("renders the original organization submission without duplicate voting widgets", () => {
-    const original =
-      registrationSnapshots["0x0cd9e52891A0a48d45b0C61A31086be8361Ef157"];
     render(
       <ContenderProfile
         address={original.address}
@@ -55,7 +85,7 @@ describe("ContenderProfile skills", () => {
       />
     );
 
-    expect(screen.getAllByText("Immunefi")).toHaveLength(2);
+    expect(screen.getAllByText("Synthetic Org")).toHaveLength(2);
     expect(screen.getByText("Organization")).toBeTruthy();
     expect(screen.getByText(original.motivation)).toBeTruthy();
     expect(screen.getByText(original.country)).toBeTruthy();

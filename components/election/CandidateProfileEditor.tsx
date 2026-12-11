@@ -87,12 +87,15 @@ export function CandidateProfileEditor({
     current,
     versions,
     canWrite,
+    canRemove,
     writeBlockedReason,
     isLoading,
     error,
     save,
     isSaving,
     saveError,
+    remove,
+    isRemoving,
   } = useCandidateProfile(election.id);
   const latest = useLatestCandidateProfile();
 
@@ -116,13 +119,32 @@ export function CandidateProfileEditor({
       ? (latest.data ?? null)
       : null;
 
+  async function removeSubmittedProfile() {
+    if (
+      !effectiveAddress ||
+      !window.confirm(
+        "Permanently remove all saved candidate profile versions for this election?"
+      )
+    ) {
+      return;
+    }
+    try {
+      await remove(effectiveAddress);
+      toast.success("Submitted profile removed.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not remove profile."
+      );
+    }
+  }
+
   // Mount the form only once the stored profile has arrived, so its state can be
   // seeded directly. Hydrating from an effect instead would let a background
   // refetch overwrite edits already in progress. Remount when the subject or
   // election changes so cached data cannot carry edits across identities.
   return (
     <ProfileForm
-      key={`${effectiveAddress?.toLowerCase()}:${election.id}`}
+      key={`${effectiveAddress?.toLowerCase()}:${election.id}:${current !== null}`}
       election={election}
       initial={toForm(current ?? carried)}
       carried={carried !== null}
@@ -132,6 +154,8 @@ export function CandidateProfileEditor({
       save={save}
       isSaving={isSaving}
       saveError={saveError}
+      remove={current && canRemove ? removeSubmittedProfile : undefined}
+      isRemoving={isRemoving}
     />
   );
 }
@@ -146,6 +170,8 @@ function ProfileForm({
   save,
   isSaving,
   saveError,
+  remove,
+  isRemoving,
 }: {
   election: ElectionSummary;
   initial: FormState;
@@ -156,11 +182,14 @@ function ProfileForm({
   save: (fields: CandidateProfileFields) => Promise<CandidateProfileVersion>;
   isSaving: boolean;
   saveError: Error | null;
+  remove?: () => Promise<void>;
+  isRemoving: boolean;
 }) {
   const { actingAs, effectiveAddress } = useSiwe();
   const [form, setForm] = useState<FormState>(initial);
 
   const isWritable = canWrite;
+  const busy = isSaving || isRemoving;
 
   async function submit() {
     const parsed = candidateProfileFormSchema.safeParse(form);
@@ -181,7 +210,7 @@ function ProfileForm({
     onChange: (
       event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
     ) => setForm((prev) => ({ ...prev, [key]: event.target.value })),
-    disabled: !isWritable || isSaving,
+    disabled: !isWritable || busy,
   });
 
   return (
@@ -285,7 +314,7 @@ function ProfileForm({
           </p>
         ) : null}
 
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">
             {versions.length > 0
               ? `${versions.length} version${versions.length === 1 ? "" : "s"} saved · latest ${new Date(
@@ -293,13 +322,20 @@ function ProfileForm({
                 ).toLocaleString()}`
               : "No versions saved yet."}
           </p>
-          <Button
-            data-testid="candidate-save"
-            onClick={submit}
-            disabled={!isWritable || isSaving}
-          >
-            {isSaving ? "Saving…" : "Save new version"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {remove && (
+              <Button variant="outline" onClick={remove} disabled={busy}>
+                {isRemoving ? "Removing…" : "Remove submitted profile"}
+              </Button>
+            )}
+            <Button
+              data-testid="candidate-save"
+              onClick={submit}
+              disabled={!isWritable || busy}
+            >
+              {isSaving ? "Saving…" : "Save new version"}
+            </Button>
+          </div>
         </div>
       </CardContent>
     </Card>

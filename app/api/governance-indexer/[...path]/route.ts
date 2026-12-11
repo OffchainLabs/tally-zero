@@ -34,7 +34,24 @@ async function proxy(
   const hasBody = method !== "GET" && method !== "HEAD";
   const cookie = request.headers.get("cookie");
   const contentType = request.headers.get("content-type");
-  const ip = callerIp(request);
+  const authRoute = path[0] === "api" && path[1] === "auth";
+  const accountRoute = path[0] === "api" && path[1] === "me";
+  const sharedDraftRoute =
+    path[0] === "api" && path[1] === "drafts" && path[2] === "shared";
+  const candidateProfileRoute =
+    path[0] === "api" &&
+    (path[1] === "candidate-profiles" ||
+      (path[1] === "elections" && path[3] === "candidate-profiles") ||
+      (path[1] === "tally" &&
+        [
+          "candidates",
+          "candidate-summaries",
+          "address-display-records",
+        ].includes(path[2])));
+  const ip =
+    authRoute && (path[2] === "nonce" || path[2] === "verify")
+      ? callerIp(request)
+      : null;
 
   try {
     const upstream = await indexerFetch(`/${encodedPath}${inboundUrl.search}`, {
@@ -57,6 +74,11 @@ async function proxy(
     for (const value of upstream.headers.getSetCookie()) {
       headers.append("set-cookie", value);
     }
+    if (upstream.ok && method === "POST" && encodedPath === "api/me/export") {
+      const disposition = upstream.headers.get("content-disposition");
+      if (disposition) headers.set("content-disposition", disposition);
+      headers.set("x-content-type-options", "nosniff");
+    }
     // Only shared-cache anonymous GETs; anything with credentials is per-user.
     // An upstream `no-store` (a vote plan, read live from the chain) wins.
     const upstreamNoStore = /no-store/.test(
@@ -64,7 +86,13 @@ async function proxy(
     );
     headers.set(
       "cache-control",
-      method === "GET" && !cookie && !upstreamNoStore
+      method === "GET" &&
+        !cookie &&
+        !authRoute &&
+        !accountRoute &&
+        !sharedDraftRoute &&
+        !candidateProfileRoute &&
+        !upstreamNoStore
         ? "public, s-maxage=30, stale-while-revalidate=300"
         : "no-store"
     );

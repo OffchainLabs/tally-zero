@@ -58,6 +58,31 @@ yarn lint       # ESLint with auto-fix
 yarn test       # Lint + typecheck + Vitest
 ```
 
+## Avatar storage
+
+Run `pnpm avatars:reconcile` with the frontend's Blob token and live indexer URL
+to count unreferenced managed uploads. After checking the preview, use
+`pnpm avatars:reconcile --apply` to remove them. The job collects dated upload
+keys only after the indexer has stopped accepting new references to them. It
+keeps live images, recent uploads and legacy keys. Verify any uploads reported
+as `unverified` after the indexer recovers. Run reconciliation regularly so an
+abandoned upload is collected even if its owner never uploads again.
+
+Use the pending cleanup queue for confirmed profile removals or replacements,
+including legacy keys. After all serving frontend deployments use the current
+avatar writer, run these from the respective repositories using approved
+indexer database and Blob credentials. Keep the files outside the checkouts in
+a private directory with `umask 077`.
+
+1. In the indexer package, run `pnpm exec tsx scripts/avatar-cleanup.ts list > pending.json`.
+   For the next page, pass the last ID as a second argument after `list`.
+2. In Tally Zero, preview with `pnpm avatars:reconcile --pending pending.json`.
+   After checking the preview, add `--receipt receipt.json` to apply.
+3. In the indexer package, run
+   `pnpm exec tsx scripts/avatar-cleanup.ts acknowledge receipt.json`.
+   The receipt contains only successfully deleted records. Retry any
+   unverified items. Dispose of both private files after use.
+
 ## License
 
 See upstream [TallyZero](https://github.com/withtally/tally-zero) repository.

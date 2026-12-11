@@ -17,7 +17,11 @@ import {
 import { WalletSessionReconciler } from "@/components/siwe/WalletSessionReconciler";
 import { ARBITRUM_RPC_URL } from "@/config/arbitrum-governance";
 import { STORAGE_KEYS } from "@/config/storage-keys";
-import { APPKIT_NETWORKS, createGovernanceAppKit } from "@/lib/appkit";
+import {
+  APPKIT_NETWORKS,
+  createGovernanceAppKit,
+  governanceConnectors,
+} from "@/lib/appkit";
 import {
   defaultTestWalletChain,
   TEST_WALLET_CHAINS,
@@ -34,7 +38,11 @@ function ensureAppKit() {
   const projectId = process.env.NEXT_PUBLIC_REOWN_PROJECT_ID || "test";
   createGovernanceAppKit(
     projectId,
-    new WagmiAdapter({ projectId, networks: APPKIT_NETWORKS })
+    new WagmiAdapter({
+      projectId,
+      networks: APPKIT_NETWORKS,
+      connectors: governanceConnectors(),
+    })
   );
 }
 

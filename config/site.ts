@@ -6,7 +6,7 @@
 import type { SiteConfig } from "@types";
 
 /** Base URL for the site */
-const url = "https://alt.gov.arbitrum.foundation";
+const url = "https://gov.arbitrum.foundation";
 
 /** Site-wide configuration for metadata and links */
 export const siteConfig = {
