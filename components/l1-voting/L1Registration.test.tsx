@@ -1048,14 +1048,31 @@ describe("Safe approvals", () => {
     expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
   });
 
-  it("tells a non-owner to connect an owner", async () => {
+  it("offers a non-owner the Safe itself or an owner wallet", async () => {
     connect(VOTER);
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
     expect(
       (await screen.findByTestId("l1-reg-switch-arbitrum")).textContent
-    ).toMatch(/is a Safe, so connect one of its owners/);
+    ).toMatch(/as your wallet or use one of its owners/);
+  });
+
+  it("sends a pairing from the connected Safe", async () => {
+    connect(SAFE);
+    renderPage();
+    await type("l1-reg-l1-voter", VOTER);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    });
+    expect(mocks.writeContractAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: L2_MAPPING,
+        functionName: "claim",
+        args: [VOTER],
+      })
+    );
+    expect(screen.queryByTestId("l1-reg-safe-prepare")).toBeNull();
   });
 
   it("keeps the on-chain approval path alone on the local chains", async () => {

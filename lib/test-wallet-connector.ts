@@ -1,4 +1,11 @@
-import { custom, http, numberToHex, type Chain, type Hex } from "viem";
+import {
+  custom,
+  http,
+  numberToHex,
+  type Address,
+  type Chain,
+  type Hex,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { arbitrumSepolia } from "viem/chains";
 import { createConnector } from "wagmi";
@@ -12,6 +19,15 @@ export type RpcRequest = (
   method: string,
   params?: unknown[]
 ) => Promise<unknown>;
+
+export interface TestContractWallet {
+  address: Address;
+  signMessage?: (chainId: number, message: Hex) => Promise<Hex>;
+  sendTransaction: (
+    chainId: number,
+    tx: { from: Address; to: Address; data?: Hex; value?: Hex }
+  ) => Promise<Hex>;
+}
 
 /** Chains the signing test wallet can sign and send on */
 export const TEST_WALLET_CHAINS: readonly [Chain, ...Chain[]] = [
@@ -70,16 +86,19 @@ function takeRejection(): boolean {
  */
 export function createTestWalletProvider({
   account,
+  contractWallet,
   initialChainId,
   onChainChanged,
   rpcRequest = defaultRpcRequest,
 }: {
   account: TestAccount;
+  contractWallet?: TestContractWallet;
   initialChainId: number;
   onChainChanged?: (chainId: number) => void;
   rpcRequest?: RpcRequest;
 }) {
   let chain = findTestWalletChain(initialChainId);
+  const address = contractWallet?.address ?? account.address;
 
   const rpc = (method: string, params?: unknown[]) =>
     rpcRequest(chain, method, params);
@@ -110,13 +129,15 @@ export function createTestWalletProvider({
         return numberToHex(chain.id);
       case "eth_requestAccounts":
       case "eth_accounts":
-        return [account.address];
+        return [address];
       case "wallet_switchEthereumChain": {
         const [{ chainId }] = params as [{ chainId: Hex }];
         switchChain(Number(chainId));
         return null;
       }
       case "eth_signTypedData_v4": {
+        if (contractWallet)
+          throw new Error("Test contract wallet cannot sign as an EOA");
         const [, dataString] = params as [string, string];
         const typedData = JSON.parse(dataString);
         return account.signTypedData({
@@ -128,9 +149,20 @@ export function createTestWalletProvider({
       }
       case "personal_sign": {
         const [data] = params as [Hex];
+        if (contractWallet) {
+          if (!contractWallet.signMessage)
+            throw new Error("Test contract wallet cannot sign messages");
+          return contractWallet.signMessage(chain.id, data);
+        }
         return account.signMessage({ message: { raw: data } });
       }
       case "eth_sendTransaction": {
+        if (contractWallet) {
+          const [tx] = params as [
+            Parameters<TestContractWallet["sendTransaction"]>[1],
+          ];
+          return contractWallet.sendTransaction(chain.id, tx);
+        }
         const [txParams] = params as [Record<string, unknown>];
         const nonce = (await rpc("eth_getTransactionCount", [
           account.address,
@@ -171,15 +203,21 @@ export function createTestWalletProvider({
 /** wagmi connector for the signing test wallet (e2e only) */
 export function testWalletConnector(
   account: TestAccount,
-  { initialChainId = defaultTestWalletChain().id, rpcRequest } = {} as {
+  {
+    initialChainId = defaultTestWalletChain().id,
+    rpcRequest,
+    contractWallet,
+  } = {} as {
     initialChainId?: number;
     rpcRequest?: RpcRequest;
+    contractWallet?: TestContractWallet;
   }
 ) {
   // @ts-expect-error -- wagmi withCapabilities conditional type not satisfiable from plain objects
   return createConnector((config) => {
     const wallet = createTestWalletProvider({
       account,
+      contractWallet,
       initialChainId,
       rpcRequest,
       onChainChanged: (chainId) => config.emitter.emit("change", { chainId }),
@@ -188,6 +226,7 @@ export function testWalletConnector(
     const provider = custom({ request: wallet.request } as Parameters<
       typeof custom
     >[0])({ retryCount: 0 });
+    const address = contractWallet?.address ?? account.address;
 
     return {
       id: "test-wallet",
@@ -195,7 +234,7 @@ export function testWalletConnector(
       type: "mock" as const,
       async connect() {
         const chainId = wallet.getChainId();
-        const accounts = [account.address] as readonly [`0x${string}`];
+        const accounts = [address] as const;
         config.emitter.emit("connect", { accounts, chainId });
         return { accounts, chainId };
       },
@@ -203,7 +242,7 @@ export function testWalletConnector(
         config.emitter.emit("disconnect");
       },
       async getAccounts() {
-        return [account.address];
+        return [address];
       },
       async getChainId() {
         return wallet.getChainId();

@@ -6,20 +6,20 @@
  * never auto-redeemed. The DAO still recovers through L1 voting, with this frontend and the indexer
  * in use the whole time.
  *
- * Users do what users do through the UI (a Safe registering its L1 voter, then voting). The first
- * vote is always cast by script, so it runs with the other scripted steps (core proposals, rollup
- * admin, mining, timelocks) in the indexer repo (e2e/l1-voting/scenario.ts). The vote panel proves
- * against an Arbitrum RPC, so the Safe votes once Arbitrum is back, against the same stalled
- * assertion. Every step is checked on chain by the scenario, through the indexer API, and here in
- * the browser.
+ * EOAs and Safes pair their addresses and vote through the UI. The first vote is scripted
+ * alongside the core proposals, rollup administration, mining, and timelocks. After the Arbitrum
+ * RPC comes back, the browser proves votes against the assertion locked during the stall. The
+ * scenario checks both chains and the spec checks the indexer API and browser.
  *
  * Run it with e2e/l1-voting/run-worst-case.sh, which boots the whole stack.
  */
 import { type Page, expect, test } from "@playwright/test";
+import type { Address } from "viem";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
 import { chooseSide } from "./registration-page";
+import { useSafeWallet } from "./safe-wallet";
 import {
   INDEXER_REPO,
   scenario,
@@ -62,6 +62,14 @@ async function eventually<T>(
 let deployment: { governor: string; l2DelegateMapping: string };
 const safe = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B"; // baked test Safe (owners dev1, dev2)
 const safeVoter = DEV_WALLETS.candidates; // the L1 address the Safe registers in this run
+const ownerWallet = DEV_WALLETS.profile;
+const eoaDelegate = DEV_WALLETS.drafts;
+const registrationPath = "/delegates/l1-registration";
+const pairingPath = (delegate: Address, voter: Address) =>
+  `${registrationPath}?arbitrum=${delegate}&ethereum=${voter}`;
+let l2Safe: Address;
+let l1SafeForEoa: Address;
+let l1SafeForSafe: Address;
 
 const proposalPath = (id: string, tab?: string) =>
   `/proposal/${id}?govId=eip155:${L1_CHAIN}:${deployment.governor}${tab ? `&tab=${tab}` : ""}`;
@@ -90,74 +98,168 @@ test("0. the stack is up and governance works", async ({ browser }) => {
   });
 });
 
-test("1. a Safe delegate registers its L1 voter through the UI", async ({
+async function newSafe(layer: "l1" | "l2") {
+  const { checks } = await scenario("new-safe", layer);
+  return (checks as unknown as { address: Address }).address;
+}
+
+async function expectL2Claim(page: Page, voter: Address) {
+  await expect(page.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
+    "data-names",
+    new RegExp(voter, "i"),
+    { timeout: 120_000 }
+  );
+}
+
+async function acceptOnL1(page: Page) {
+  await page.getByTestId("l1-reg-l1-submit").click();
+  await expect(page.getByTestId("l1-reg-status")).toHaveAttribute(
+    "data-status",
+    "paired",
+    { timeout: 120_000 }
+  );
+}
+
+test("1. Safe owners keep the selected pairing and connected Safes pair and sign in", async ({
   browser,
 }) => {
   test.setTimeout(30 * 60_000);
-  deployment ??= await api("/api/l1-voting/deployment");
-  // A real multisig: the baked Safe is 1-of-2, so make it 2-of-2 first. Owner #1 builds the
-  // Safe transaction; owner #2 approves it (scripted); owner #1 executes.
+  // One EOA has a mapping of its own and is an owner of both Arbitrum Safes.
+  await scenario("l2-claim", ownerWallet.key, ownerWallet.address);
   await scenario("safe-threshold", safe, 2);
+  l2Safe = await newSafe("l2");
+  l1SafeForEoa = await newSafe("l1");
+  l1SafeForSafe = await newSafe("l1");
+
   const owner = await recordedPage(
     browser,
-    DEV_WALLETS.profile,
-    "/delegates/l1-registration"
+    null,
+    pairingPath(safe, safeVoter.address),
+    (page) =>
+      page.addInitScript((key) => {
+        window.__TEST_WALLET_KEY__ =
+          sessionStorage.getItem("test-pairing-wallet") ?? key;
+      }, ownerWallet.key)
   );
-  await chooseSide(owner, "l1-reg-delegate", safe);
-  await chooseSide(owner, "l1-reg-l1-voter", safeVoter.address);
-  await owner.getByTestId("l1-reg-safe-prepare").click();
+  const approver = await recordedPage(
+    browser,
+    DEV_WALLETS.second,
+    pairingPath(safe, safeVoter.address)
+  );
+  for (const page of [owner, approver]) {
+    await expect(page.getByTestId("l1-reg-delegate")).toHaveAttribute(
+      "data-value",
+      safe
+    );
+    await page.getByTestId("l1-reg-arbitrum-replace-confirm").click();
+    await page.getByTestId("l1-reg-safe-prepare").click();
+  }
   const safeTxHash = (await owner
     .getByTestId("safe-tx-hash")
     .textContent())!.trim();
   await expect(owner.getByTestId("safe-approvals")).toContainText("0 of 2");
-  await scenario("safe-approve", safe, safeTxHash);
-  // The page re-reads approvals every few seconds.
+  await expect(owner.getByTestId("safe-execute")).toBeDisabled();
+  await expect(approver.getByTestId("safe-tx-hash")).toHaveText(safeTxHash);
+  await approver.getByTestId("safe-approve").click();
   await expect(owner.getByTestId("safe-approvals")).toContainText("1 of 2", {
     timeout: 60_000,
   });
   await owner.getByTestId("safe-execute").click();
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
-    "data-names",
-    new RegExp(safeVoter.address, "i"),
-    { timeout: 120_000 }
-  );
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Not yet");
+  await expectL2Claim(owner, safeVoter.address);
 
-  // The Safe's new voter accepts the Safe on Ethereum.
-  const voter = await recordedPage(
-    browser,
-    safeVoter,
-    "/delegates/l1-registration"
-  );
-  await voter
-    .locator(`[data-testid="l1-reg-use-suggested"][data-arbitrum="${safe}" i]`)
-    .click({ timeout: 120_000 });
-  await voter.getByTestId("l1-reg-l1-submit").click();
-  await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
-    "data-status",
-    "paired",
-    { timeout: 120_000 }
-  );
-
-  // Once Arbitrum confirms the block, Ethereum can see the claim.
-  await scenario("settle");
-  // The reloaded page restores the pair from the session: now paired, so read-only.
+  // An owner opens on their own votes and can resume the saved Safe pairing.
+  await expect(owner).toHaveURL(/\/delegates\/l1-registration$/);
   await owner.reload();
-  await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
-    "data-status",
-    "paired",
-    { timeout: 120_000 }
+  const ownerChoice = owner.getByTestId(
+    `l1-reg-whose-${ownerWallet.address.toLowerCase()}`
   );
-  await expect(owner.getByTestId("l1-reg-provable")).toContainText("Yes", {
+  const safeChoice = owner.getByTestId(`l1-reg-whose-${safe.toLowerCase()}`);
+  await expect(ownerChoice).toHaveAttribute("aria-checked", "true");
+  await expect(safeChoice).toContainText("5M ARB");
+  await safeChoice.click();
+  await expect(safeChoice).toHaveAttribute("aria-checked", "true");
+  await expect(owner.getByTestId("l1-reg-delegate")).toHaveAttribute(
+    "data-value",
+    safe
+  );
+  await expect(owner.getByTestId("l1-reg-l1-voter")).toHaveAttribute(
+    "data-value",
+    safeVoter.address
+  );
+
+  // Switch the connected wallet in the same browser session. The URL's pair
+  // has already been saved, so the EOA must still be acting on the Safe's pair.
+  await expect(owner).toHaveURL(/\/delegates\/l1-registration$/);
+  await owner.evaluate(
+    (key) => sessionStorage.setItem("test-pairing-wallet", key),
+    safeVoter.key
+  );
+  await owner.reload();
+  await expect(owner.getByTestId("l1-reg-delegate")).toHaveAttribute(
+    "data-value",
+    safe
+  );
+  await acceptOnL1(owner);
+
+  await owner.evaluate(() => sessionStorage.removeItem("test-pairing-wallet"));
+  await owner.goto(pairingPath(l2Safe, l1SafeForSafe));
+  await expect(owner.getByTestId("l1-reg-delegate")).toHaveAttribute(
+    "data-value",
+    l2Safe
+  );
+  await expect(owner.getByTestId("l1-reg-safe-prepare")).toBeVisible();
+
+  const directSafe = await recordedPage(
+    browser,
+    null,
+    "/delegates/register",
+    (page) => useSafeWallet(page, l2Safe, "l2")
+  );
+  await directSafe.getByTestId("siwe-sign-in").click({ timeout: 120_000 });
+  await expect(directSafe.getByTestId("siwe-address")).toContainText(l2Safe, {
+    ignoreCase: true,
     timeout: 120_000,
   });
-  const reg = await api(`/api/l1-voting/registrations/${safe}`);
-  expect(reg.l2Claim.l1Address.toLowerCase()).toBe(
-    safeVoter.address.toLowerCase()
-  );
-  expect(reg.l1Claimers.map((c: any) => c.l1Address.toLowerCase())).toContain(
-    safeVoter.address.toLowerCase()
-  );
+  await directSafe.goto(registrationPath);
+  await chooseSide(directSafe, "l1-reg-l1-voter", l1SafeForSafe);
+  await directSafe.getByTestId("l1-reg-l2-submit").click();
+  await expectL2Claim(directSafe, l1SafeForSafe);
+  await expect(directSafe.getByTestId("l1-reg-safe-prepare")).toHaveCount(0);
+
+  const eoa = await recordedPage(browser, eoaDelegate, registrationPath);
+  await chooseSide(eoa, "l1-reg-l1-voter", l1SafeForEoa);
+  await eoa.getByTestId("l1-reg-l2-submit").click();
+  await expectL2Claim(eoa, l1SafeForEoa);
+
+  for (const [delegate, voter] of [
+    [l2Safe, l1SafeForSafe],
+    [eoaDelegate.address, l1SafeForEoa],
+  ] as const) {
+    const page = await recordedPage(
+      browser,
+      null,
+      pairingPath(delegate, voter),
+      (p) => useSafeWallet(p, voter, "l1")
+    );
+    await acceptOnL1(page);
+  }
+
+  await scenario("settle");
+  for (const [delegate, voter] of [
+    [safe, safeVoter.address],
+    [l2Safe, l1SafeForSafe],
+    [eoaDelegate.address, l1SafeForEoa],
+    [ownerWallet.address, ownerWallet.address],
+  ] as const) {
+    const reg = await api(`/api/l1-voting/registrations/${delegate}`);
+    expect(reg.l2Claim.l1Address.toLowerCase()).toBe(voter.toLowerCase());
+    expect(reg.l2ClaimProvable).toBe(true);
+    if (delegate !== ownerWallet.address) {
+      expect(
+        reg.l1Claimers.map((c: any) => c.l1Address.toLowerCase())
+      ).toContain(voter.toLowerCase());
+    }
+  }
 });
 
 test("2. a bad upgrade bricks the core governor", async ({ browser }) => {
@@ -206,7 +308,7 @@ test("5. Arbitrum goes down completely: no blocks, no batches, no RPC", async ()
   test.setTimeout(30 * 60_000);
   // The sequencer and validator are frozen (not killed): nothing is produced and the L2 RPC never
   // answers, and the indexer, this frontend and L1 voting have to carry on without it.
-  await scenario("halt-l2");
+  await scenario("halt-l2", safe, l2Safe, eoaDelegate.address);
   const health = await fetch(`${INDEXER}/health`).catch(() => null);
   expect(health?.ok, "indexer still serving").toBe(true);
 });
@@ -248,43 +350,97 @@ test("7. Arbitrum comes back with its history intact, and the indexer catches up
   await scenario("resume-l2");
 });
 
-test("8. the Safe votes through its L1 voter in the UI, the rollup still stalled", async ({
-  browser,
-}) => {
-  test.setTimeout(30 * 60_000);
-  const id = await recoveryId();
-  const page = await recordedPage(browser, safeVoter, proposalPath(id));
-  const panel = page.getByTestId("l1-vote-panel");
-  // Step 1 linked this address to the Safe on Ethereum, so the panel votes for the Safe and offers
-  // no other delegate.
-  await expect(panel.getByTestId("l1-vote-as")).toHaveAttribute(
-    "data-linked",
-    "true",
-    { timeout: 120_000 }
-  );
-  await expect(panel.getByTestId("l1-vote-as")).toContainText(
-    safe.slice(0, 6),
-    { ignoreCase: true }
-  );
-  await expect(panel.getByTestId("l1-vote-power")).toContainText("5,000,000", {
-    timeout: 120_000,
-  });
-  await panel.getByTestId("l1-vote-support-for").click();
-  await panel.getByTestId("l1-vote-submit").click();
-  await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
-    timeout: 15 * 60_000,
-  });
-  await eventually("the Safe's vote is indexed", async () => {
-    const votes = await api<any[]>(
-      `/api/tally/proposals/${deployment.governor.toLowerCase()}/${id}/votes`
+const browserVoters = [
+  {
+    name: "EOA to EOA",
+    delegate: () => ownerWallet.address,
+    wallet: ownerWallet,
+  },
+  { name: "Safe to EOA", delegate: () => safe, wallet: safeVoter },
+  {
+    name: "EOA to Safe",
+    delegate: () => eoaDelegate.address,
+    safeVoter: () => l1SafeForEoa,
+  },
+  {
+    name: "Safe to Safe",
+    delegate: () => l2Safe,
+    safeVoter: () => l1SafeForSafe,
+  },
+];
+
+for (const entry of browserVoters) {
+  test(`8. ${entry.name} votes in the UI while rollup confirmations are stalled`, async ({
+    browser,
+  }) => {
+    test.setTimeout(30 * 60_000);
+    const id = await recoveryId();
+    const delegate = entry.delegate();
+    const voter = entry.safeVoter?.() ?? entry.wallet!.address;
+    const queued: (() => Promise<void>)[] = [];
+    const page = await recordedPage(
+      browser,
+      entry.wallet ?? null,
+      proposalPath(id),
+      entry.safeVoter
+        ? (p) =>
+            useSafeWallet(p, voter, "l1", (execute) => queued.push(execute))
+        : undefined
     );
-    return votes.some(
-      (v) =>
-        v.voter === safeVoter.address.toLowerCase() &&
-        v.delegate === safe.toLowerCase()
+    const panel = page.getByTestId("l1-vote-panel");
+    await expect(panel.getByTestId("l1-vote-as")).toContainText(
+      delegate.slice(0, 6),
+      { timeout: 120_000, ignoreCase: true }
     );
+    const steps = panel.getByTestId("l1-vote-steps");
+    for (const kind of ["votes", "address", "claim", "vote"]) {
+      await expect(steps.locator(`[data-kind="${kind}"]`)).toBeVisible();
+    }
+    await panel.getByTestId("l1-vote-support-for").click();
+    const submit = panel.getByTestId("l1-vote-submit");
+    if (entry.safeVoter) {
+      for (const kind of ["votes", "vote"]) {
+        await submit.click();
+        await expect(panel.getByTestId("l1-vote-queued")).toBeVisible();
+        await expect(steps.locator(`[data-kind="${kind}"]`)).toHaveAttribute(
+          "data-status",
+          "queued"
+        );
+        expect(queued).toHaveLength(1);
+        await queued.shift()!();
+        if (kind === "votes") {
+          await expect(steps.locator('[data-kind="votes"]')).toHaveAttribute(
+            "data-status",
+            "before",
+            { timeout: 120_000 }
+          );
+        }
+      }
+      await expect(panel.getByTestId("l1-vote-blocked")).toContainText(
+        "This address has already voted",
+        { timeout: 120_000 }
+      );
+    } else {
+      await submit.click();
+    }
+    if (!entry.safeVoter) {
+      await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
+        timeout: 15 * 60_000,
+      });
+    }
+    await eventually(`the ${entry.name} vote is indexed`, async () => {
+      const votes = await api<any[]>(
+        `/api/tally/proposals/${deployment.governor.toLowerCase()}/${id}/votes`
+      );
+      return votes.some(
+        (v) =>
+          v.voter === voter.toLowerCase() &&
+          v.delegate === delegate.toLowerCase() &&
+          BigInt(v.weight) > BigInt(0)
+      );
+    });
   });
-});
+}
 
 test("9. the indexer loses Ethereum; a vote lands anyway and is indexed on recovery", async () => {
   test.setTimeout(30 * 60_000);

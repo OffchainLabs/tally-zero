@@ -16,12 +16,14 @@ import {
 
 import { WalletSessionReconciler } from "@/components/siwe/WalletSessionReconciler";
 import { ARBITRUM_RPC_URL } from "@/config/arbitrum-governance";
+import { isLocalChainsEnabled } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { APPKIT_NETWORKS, createGovernanceAppKit } from "@/lib/appkit";
 import {
   defaultTestWalletChain,
   TEST_WALLET_CHAINS,
   testWalletConnector,
+  type TestContractWallet,
 } from "@/lib/test-wallet-connector";
 
 // Shared components (e.g. the nav) call useAppKit(), which throws unless
@@ -42,6 +44,7 @@ declare global {
   interface Window {
     __TEST_WALLET_KEY__?: string;
     __TEST_WALLET_ADDRESS__?: string;
+    __TEST_CONTRACT_WALLET__?: TestContractWallet;
   }
 }
 
@@ -60,7 +63,10 @@ function getStoredL2Rpc(): string {
 
 const testQueryClient = new QueryClient();
 
-function createTestConfig(privateKey: `0x${string}`): Config {
+function createTestConfig(
+  privateKey: `0x${string}`,
+  contractWallet?: TestContractWallet
+): Config {
   const account = privateKeyToAccount(privateKey);
   const defaultChain = defaultTestWalletChain();
   // The connect chain goes first: wagmi treats chains[0] as the default.
@@ -72,11 +78,14 @@ function createTestConfig(privateKey: `0x${string}`): Config {
     ssr: true,
     chains,
     connectors: [
-      testWalletConnector(account, { initialChainId: defaultChain.id }),
+      testWalletConnector(account, {
+        initialChainId: defaultChain.id,
+        contractWallet,
+      }),
     ],
     client({ chain }) {
       return createClient({
-        account,
+        account: contractWallet?.address ?? account,
         chain,
         transport: http(),
       });
@@ -197,7 +206,10 @@ export default function TestWalletProvider({
       ensureAppKit();
       return {
         mode: "test",
-        config: createTestConfig(window.__TEST_WALLET_KEY__ as `0x${string}`),
+        config: createTestConfig(
+          window.__TEST_WALLET_KEY__ as `0x${string}`,
+          isLocalChainsEnabled() ? window.__TEST_CONTRACT_WALLET__ : undefined
+        ),
         connectorId: "test-wallet",
       };
     }
