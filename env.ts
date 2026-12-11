@@ -3,7 +3,10 @@ import { createEnv } from "@t3-oss/env-nextjs";
 import { z } from "zod";
 
 export const env = createEnv({
-  server: {},
+  server: {
+    // Set by Vercel on its builds. Dev-only pages (app/dev) return 404 in "production".
+    VERCEL_ENV: z.enum(["production", "preview", "development"]).optional(),
+  },
   client: {
     NEXT_PUBLIC_REOWN_PROJECT_ID: z.string().min(1),
     NEXT_PUBLIC_POSTHOG_TOKEN: z.string().min(1).optional(),
@@ -39,6 +42,7 @@ export const env = createEnv({
       .optional(),
   },
   runtimeEnv: {
+    VERCEL_ENV: process.env.VERCEL_ENV,
     NEXT_PUBLIC_REOWN_PROJECT_ID: process.env.NEXT_PUBLIC_REOWN_PROJECT_ID,
     NEXT_PUBLIC_POSTHOG_TOKEN: process.env.NEXT_PUBLIC_POSTHOG_TOKEN,
     NEXT_PUBLIC_POSTHOG_HOST: process.env.NEXT_PUBLIC_POSTHOG_HOST,
