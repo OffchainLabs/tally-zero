@@ -468,6 +468,36 @@ describe("ready to vote", () => {
     });
   });
 
+  it("hides the power line once the vote is sent, even while the RPC still reads it as ready", async () => {
+    // An RPC that hasn't seen the vote yet: every read still says ready.
+    mocks.readLaterVote.mockImplementation(
+      async (
+        _deps: unknown,
+        input: { delegate: Address; l1Voter: Address }
+      ) => {
+        const v = voterState(input.l1Voter);
+        const voted = v.voted;
+        v.voted = false;
+        try {
+          return readVote(input.delegate, input.l1Voter);
+        } finally {
+          v.voted = voted;
+        }
+      }
+    );
+    renderPanel();
+    expect((await screen.findByTestId("l1-vote-power")).textContent).toBe(
+      "1,000 ARB"
+    );
+    await voteWhenReady();
+    await screen.findByTestId("l1-vote-done");
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.readLaterVote).toHaveLastResolvedWith(
+      expect.objectContaining({ status: "ready" })
+    );
+    expect(screen.queryByTestId("l1-vote-power")).toBeNull();
+  });
+
   it("shows no contract-call info unless its feature flag is on", async () => {
     for (const value of [undefined, "false"]) {
       mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = value;
@@ -864,6 +894,11 @@ describe("which delegate", () => {
 describe("when voting can't go ahead", () => {
   it.each([
     [{ code: "NOT_LOCKED" }, /Waiting for the first vote/, /cast by script/],
+    [
+      { code: "ALREADY_VOTED" },
+      /You've voted/,
+      /This address has already voted on this proposal\./,
+    ],
     [{ code: "CLOSED", state: "Defeated" }, /Voting has closed/, /defeated/],
     [
       { code: "NO_VOTING_POWER", l2Block: BigInt(5000) },
@@ -1186,6 +1221,15 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       "1 signature and 1 transaction"
     );
     expect(screen.queryByTestId("l1-vote-support-for")).toBeNull();
+    // With no header on this screen, this line is the only power figure.
+    const power = screen.getByTestId("l1-vote-power");
+    expect(power.textContent).toBe("1,000 ARB");
+    expect(power.parentElement!.textContent).toBe(
+      "Your voting power: 1,000 ARB"
+    );
+    expect(screen.getByTestId("l1-vote-power-at").textContent).toMatch(
+      /^Counted at Arbitrum One block 5,000( \(.+\))?, this proposal's snapshot$/
+    );
 
     await voteWhenReady();
     expect(
@@ -1199,6 +1243,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
         ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
       ].map((li) => li.getAttribute("data-state"))
     ).toEqual(["done", "done", "now"]);
+    expect(screen.queryByTestId("l1-vote-power")).toBeNull();
     // Signed by the connected delegate, naming the other address.
     expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
     const [signArgs] = mocks.signTypedDataAsync.mock.calls[0]!;
