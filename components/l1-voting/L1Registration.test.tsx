@@ -1166,7 +1166,9 @@ describe("pairing states", () => {
     await waitFor(async () =>
       expect((await source(ALICE)).textContent).toMatch(/601M ARB$/)
     );
-    expect((await source(SAFE)).textContent).toMatch(/You own it5M ARB$/);
+    expect((await source(SAFE)).textContent).toMatch(
+      /You are 1 of 2 signers5M ARB$/
+    );
 
     fireEvent.click(safe);
     await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
@@ -1242,6 +1244,25 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-safes-more")).toBeNull();
   });
 
+  it("tags each Safe found with how many signers it has", async () => {
+    const solo = getAddress("0x5afe00000000000000000000000000000000501e");
+    chain.code.set(solo.toLowerCase(), "0x6080");
+    chain.owners.set(solo.toLowerCase(), [ALICE]);
+    chain.owners.set(SAFE.toLowerCase(), [BOB, ALICE, OTHER]);
+    mocks.sessionSafes = [SAFE.toLowerCase(), solo.toLowerCase()];
+    renderPage();
+    expect(await status()).toBe("same");
+    await waitFor(async () =>
+      expect((await source(SAFE)).textContent).toMatch(
+        /You are 1 of 3 signers5M ARB$/
+      )
+    );
+    expect((await source(solo)).textContent).toMatch(
+      /You are its only signer5M ARB$/
+    );
+    expect(screen.queryByText(/You own/)).toBeNull();
+  });
+
   it("on the local chains, finds a Safe that has paired from the indexer's registrations", async () => {
     mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
     mocks.registrations.mockResolvedValue([
@@ -1305,7 +1326,7 @@ describe("pairing states", () => {
       )
     );
     const safe = await source(SAFE);
-    expect(safe.textContent).toMatch(/You own it5M ARB$/);
+    expect(safe.textContent).toMatch(/You are 1 of 2 signers5M ARB$/);
 
     fireEvent.click(safe);
     expect(await status()).toBe("half");
@@ -1999,7 +2020,7 @@ describe("pairing states", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull()
     );
-    expect(screen.getByText(/You own this Safe/)).toBeTruthy();
+    expect(screen.getByText("You are 1 of 2 signers")).toBeTruthy();
     expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
   });
 

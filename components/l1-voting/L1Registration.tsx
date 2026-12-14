@@ -112,6 +112,13 @@ const SAFE_CHECK_BATCH = 5;
 /** Safes listed before "Show more". */
 const SAFES_SHOWN = 10;
 
+/** The tag on a Safe this wallet signs for, given how many signers it has. */
+function signersText(signers: number): string {
+  return signers === 1
+    ? "You are its only signer"
+    : `You are 1 of ${signers} signers`;
+}
+
 const asAddress = (value: string | null | undefined): Address | null =>
   value && isAddress(value) ? getAddress(value) : null;
 const nonZero = (value: Address | undefined | null): Address | null =>
@@ -353,31 +360,33 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ownedSafes = useQuery({
     queryKey: ["l1-voting", "owned-safes", address, safeCandidates],
     queryFn: async () => {
-      const owns = async (safe: Address) => {
+      // How many signers the Safe has, if this wallet is one of them.
+      const signersIfOwned = async (safe: Address) => {
         try {
           if (signsWithOwnKey(await l2!.getCode({ address: safe })))
-            return false;
+            return null;
           const value = await l2!.readContract({
             address: safe,
             abi: SAFE_ABI,
             functionName: "getOwners",
           });
-          return (
-            Array.isArray(value) &&
+          return Array.isArray(value) &&
             value.some((o) => isAddress(o) && isAddressEqual(o, address))
-          );
+            ? value.length
+            : null;
         } catch {
           // A Safe that can't be read isn't offered.
-          return false;
+          return null;
         }
       };
       // A few at a time: the service's list for an owner has no cap.
-      const owned: Address[] = [];
+      const owned: { safe: Address; signers: number }[] = [];
       for (let i = 0; i < safeCandidates.length; i += SAFE_CHECK_BATCH) {
         const batch = safeCandidates.slice(i, i + SAFE_CHECK_BATCH);
-        const results = await Promise.all(batch.map(owns));
+        const results = await Promise.all(batch.map(signersIfOwned));
         batch.forEach((safe, j) => {
-          if (results[j]) owned.push(safe);
+          const signers = results[j];
+          if (signers) owned.push({ safe, signers });
         });
       }
       return owned;
@@ -385,7 +394,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     enabled: !!l2 && safeCandidates.length > 0,
     retry: false,
   });
-  const safes = useMemo(() => ownedSafes.data ?? [], [ownedSafes.data]);
+  const safes = useMemo(
+    () => (ownedSafes.data ?? []).map((o) => o.safe),
+    [ownedSafes.data]
+  );
+  const signersOf = (safe: Address) =>
+    ownedSafes.data?.find((o) => isAddressEqual(o.safe, safe))?.signers;
   const [safesShown, setSafesShown] = useState(SAFES_SHOWN);
   // "Also delegate the ARB you hold": ticked for this Arbitrum One address, so picking another
   // source unticks it.
@@ -902,6 +916,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       (!!forSafe && isAddressEqual(forSafe, arbitrum)) ||
       (isOwner && !ethereumIsWallet));
   const sameWallet = arbitrumIsWallet && ethereumIsWallet;
+  // Signers of the Safe on screen this wallet acts for, from its owners read or the Safes found.
+  const arbitrumSigners =
+    (isOwner ? owners!.length : undefined) ??
+    (arbitrum ? signersOf(arbitrum) : undefined);
   // Who the page sets up. "voter": the wallet votes on Ethereum and picks whose voting power.
   // "holder": the wallet, or a Safe it owns, holds the voting power and picks the wallet that votes
   // with it. "other": a linked pair with neither side this wallet; both sides show, with Change.
@@ -1228,7 +1246,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       );
     for (const a of namedBy)
       addSource(a, nameOf(a), { text: "Named this wallet" });
-    for (const a of shownSafes) addSource(a, nameOf(a), { text: "You own it" });
+    for (const a of shownSafes) {
+      const signers = signersOf(a);
+      addSource(
+        a,
+        nameOf(a),
+        signers ? { text: signersText(signers) } : undefined
+      );
+    }
     if (arbitrum && !arbitrumIsWallet) {
       addSource(arbitrum, nameOf(arbitrum));
       if (
@@ -2056,7 +2081,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       (pairing ? !pairing.arbitrumSigns : !!owners?.length) && (
                         <Tag>Safe</Tag>
                       )}
-                    {actsForArbitrum && <Tag>You own this Safe</Tag>}
+                    {actsForArbitrum && !!arbitrumSigners && (
+                      <Tag>{signersText(arbitrumSigners)}</Tag>
+                    )}
                     <span className="ml-auto font-semibold">
                       {fmt(votingPower)}
                     </span>
