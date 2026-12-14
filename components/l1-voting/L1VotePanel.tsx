@@ -1034,7 +1034,15 @@ function VotePanel({
           atSnapshot={
             vote?.status === "blocked" && vote.blocker.code === "NEEDS_L2_CLAIM"
               ? { claimed: vote.blocker.claimed }
-              : null
+              : vote?.status === "blocked" &&
+                  vote.blocker.code === "OTHER_L1_ADDRESS"
+                ? { claimed: vote.blocker.registered }
+                : null
+          }
+          noVote={
+            vote?.status === "blocked" &&
+            (vote.blocker.code === "CLOSED" ||
+              vote.blocker.code === "NO_VOTING_POWER")
           }
           power={shownPower}
         />
@@ -1322,6 +1330,7 @@ function ArbitrumContractSelf({
   address,
   names,
   atSnapshot,
+  noVote,
   power,
 }: {
   address: Address;
@@ -1329,6 +1338,8 @@ function ArbitrumContractSelf({
   names: Address | null;
   /** Once the snapshot is locked: the Ethereum address it named there, if any. */
   atSnapshot: { claimed: Address | null } | null;
+  /** No wallet can vote with it on this proposal (closed, or no voting power): nothing to do. */
+  noVote: boolean;
   power: ShownPower | null;
 }) {
   // No query: for a connected contract the page leaves the Ethereum side empty.
@@ -1368,7 +1379,7 @@ function ArbitrumContractSelf({
           )
         }
       />
-      {voting ? (
+      {noVote ? null : voting ? (
         <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2">
           <p className="font-medium">
             Connect <Addr value={voting} on="ethereum" /> to vote

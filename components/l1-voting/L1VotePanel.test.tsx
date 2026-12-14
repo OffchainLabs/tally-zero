@@ -1824,6 +1824,47 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     );
   });
 
+  it("names the wallet that proved its pairing for a locked proposal, not the one named since", async () => {
+    // The wallet paired at the snapshot has proven it: the read is OTHER_L1_ADDRESS from then on.
+    chain.blocker = { code: "OTHER_L1_ADDRESS", registered: DELEGATE };
+    mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
+    renderPanel();
+    const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
+    await screen.findByTestId("l1-vote-blocked");
+    expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
+      /^Voting walletEthereum0x0000\.\.\.00d1Voting power fromArbitrum One/i
+    );
+    expect(notice.textContent).toMatch(/Connect 0x0000\.\.\.00d1 to vote/i);
+    expect(notice.textContent).not.toMatch(/Connect 0x0000\.\.\.00b2/i);
+    expect(
+      screen.getByTestId("l1-vote-arbitrum-contract-since").textContent
+    ).toMatch(/^It names 0x0000\.\.\.00b2 now\./);
+    expect(screen.getByTestId("l1-vote-blocked").textContent).toMatch(
+      /votes from 0x0000\.\.\.00D1/
+    );
+  });
+
+  it.each([
+    ["has closed", { code: "CLOSED", state: "Defeated" }, /Voting has closed/],
+    [
+      "had no voting power at the snapshot",
+      { code: "NO_VOTING_POWER", l2Block: BigInt(5000) },
+      /No voting power for this proposal/,
+    ],
+  ] as const)(
+    "asks no wallet to connect when the proposal %s",
+    async (_, blocker, shown) => {
+      chain.blocker = blocker;
+      mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
+      renderPanel();
+      const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
+      expect(
+        (await screen.findByTestId("l1-vote-blocked")).textContent
+      ).toMatch(shown);
+      expect(notice.textContent).not.toMatch(/to vote/);
+    }
+  );
+
   it("before the snapshot, previews the Safe's power and says nothing about pairing this address", async () => {
     chain.blocker = { code: "NOT_LOCKED" };
     mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
