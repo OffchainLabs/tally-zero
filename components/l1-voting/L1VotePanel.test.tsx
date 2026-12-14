@@ -918,12 +918,19 @@ describe("when voting can't go ahead", () => {
       claimedNow: null,
       delegateIsContract: true,
     };
+    mocks.l2Code.mockImplementation(async (a: Address) =>
+      isAddressEqual(a, DELEGATE) ? CONTRACT_CODE : "0x"
+    );
     renderPanel();
+    fireEvent.click(await screen.findByTestId("l1-vote-change"));
+    fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
+      target: { value: DELEGATE },
+    });
     const link = (await screen.findByText(
       "Finish pairing"
     )) as HTMLAnchorElement;
-    expect(link.getAttribute("href")).toMatch(
-      /^\/delegates\/l1-registration\?arbitrum=0x[0-9a-fA-F]{40}&ethereum=0x[0-9a-fA-F]{40}$/
+    expect(link.getAttribute("href")).toBe(
+      `/delegates/l1-registration?arbitrum=${DELEGATE}&ethereum=${VOTER}`
     );
     expect(screen.getByTestId("l1-vote-blocked").textContent).toMatch(
       /by this proposal's snapshot counts for it\. A pairing takes about 7 days to count on Ethereum, so one made now applies to later proposals\./
@@ -1567,6 +1574,66 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
       /the same address/
     );
     expect(screen.queryByTestId("l1-vote-arbitrum-contract")).toBeNull();
+  });
+
+  describe("while its pairing on Arbitrum One isn't read", () => {
+    const pairThis = `/delegates/l1-registration?arbitrum=${VOTER}&ethereum=${VOTER}`;
+    const pairLinks = () =>
+      [...document.querySelectorAll("a")].filter(
+        (a) => a.getAttribute("href") === pairThis
+      );
+    beforeEach(() => {
+      chain.blocker = {
+        code: "NEEDS_L2_CLAIM",
+        claimed: null,
+        claimedNow: null,
+        delegateIsContract: true,
+      };
+    });
+
+    it("waits for the read instead of asking it to name itself", async () => {
+      let answer!: (named: Address) => void;
+      mocks.l2Claimed.mockReturnValue(
+        new Promise<Address>((r) => (answer = r))
+      );
+      renderPanel();
+      expect(
+        (await screen.findByTestId("l1-vote-pairing-loading")).textContent
+      ).toMatch(/Checking this address on Arbitrum One/);
+      expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
+      expect(pairLinks()).toEqual([]);
+      await act(async () => answer(zeroAddress));
+      await screen.findByTestId("l1-vote-arbitrum-contract");
+      expect(screen.queryByTestId("l1-vote-pairing-loading")).toBeNull();
+      expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
+    });
+
+    it("says so when the read fails, and tries again", async () => {
+      mocks.l2Claimed.mockRejectedValueOnce(new Error("rate limited"));
+      renderPanel();
+      expect(
+        (await screen.findByTestId("l1-vote-pairing-error")).textContent
+      ).toMatch(
+        /Couldn't read this address's pairing on Arbitrum One: rate limited/
+      );
+      expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
+      expect(pairLinks()).toEqual([]);
+      fireEvent.click(screen.getByText("Try again"));
+      await screen.findByTestId("l1-vote-arbitrum-contract");
+      expect(screen.queryByTestId("l1-vote-pairing-error")).toBeNull();
+    });
+
+    it("never links to a pair with this contract on both sides", async () => {
+      // The pairing read is newer than the vote read: it names this address, the snapshot didn't.
+      mocks.l2Claimed.mockResolvedValue(VOTER);
+      renderPanel();
+      const blocked = await screen.findByTestId("l1-vote-blocked");
+      expect(blocked.textContent).toMatch(/is a contract/);
+      expect(screen.getByText("Finish pairing").getAttribute("href")).toBe(
+        "/delegates/l1-registration"
+      );
+      expect(pairLinks()).toEqual([]);
+    });
   });
 });
 

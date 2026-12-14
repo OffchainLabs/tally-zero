@@ -396,7 +396,12 @@ function VotePanel({
   }
   // Both sides of the pairing, read now: for a linked delegate, on Arbitrum One it has to name
   // this address too (or sign for it); before the snapshot locks, what voting will need.
-  const { data: pairing, isLoading: pairingLoading } = useL1Pairing({
+  const {
+    data: pairing,
+    isLoading: pairingLoading,
+    error: pairingError,
+    refetch: refetchPairing,
+  } = useL1Pairing({
     l1,
     l2,
     deployment,
@@ -416,6 +421,9 @@ function VotePanel({
     !!pairing &&
     !pairing.arbitrumSigns &&
     !(pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, voter));
+  // Until the pairing read answers, that is unknown: a contract's pairing blocker waits for it
+  // instead of asking this address to name itself.
+  const ownPairingUnknown = ownVotes && !pairing;
   // A contract on Ethereum (a Safe, not an EIP-7702 account) queues each transaction for its
   // owners instead of sending it, so the run sends one step and waits for the chain.
   // Unknown until it settles: the vote button waits, and a failed read is shown, not guessed.
@@ -1054,6 +1062,29 @@ function VotePanel({
         </p>
       ) : vote.status === "blocked" &&
         vote.blocker.code === "NEEDS_L2_CLAIM" &&
+        vote.blocker.delegateIsContract &&
+        ownPairingUnknown ? (
+        pairingError ? (
+          <div data-testid="l1-vote-pairing-error" className="space-y-2">
+            <p className="text-sm text-destructive">
+              Couldn&apos;t read this address&apos;s pairing on Arbitrum One:{" "}
+              {pairingError.message}
+            </p>
+            <Button variant="outline" onClick={() => void refetchPairing()}>
+              Try again
+            </Button>
+          </div>
+        ) : (
+          <p
+            data-testid="l1-vote-pairing-loading"
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+          >
+            <Loader2 className="h-4 w-4 animate-spin" /> Checking this address
+            on Arbitrum One…
+          </p>
+        )
+      ) : vote.status === "blocked" &&
+        vote.blocker.code === "NEEDS_L2_CLAIM" &&
         arbitrumContractSelf ? null : vote.status === "blocked" && !running ? (
         <Blocked
           blocker={vote.blocker}
@@ -1628,6 +1659,15 @@ function Blocked({
   const copy = blockerCopy(blocker, ctx);
   const early = blocker.code === "NOT_STARTED" || blocker.code === "NOT_LOCKED";
   const readiness = early && pairing ? readinessCopy(pairing, ctx) : null;
+  // A contract on Arbitrum One voting as itself is never sent to a pair with itself on both
+  // sides. Opened with no pair, the page starts from the connected contract and asks for the
+  // Ethereum side.
+  const pairHref =
+    isAddressEqual(ctx.delegate, ctx.voter) &&
+    ((blocker.code === "NEEDS_L2_CLAIM" && blocker.delegateIsContract) ||
+      (!!pairing && !pairing.arbitrumSigns))
+      ? REGISTRATION_PATH
+      : registrationHref({ arbitrum: ctx.delegate, ethereum: ctx.voter });
   return (
     <div
       data-testid="l1-vote-blocked"
@@ -1649,28 +1689,14 @@ function Blocked({
           <p>{readiness.text}</p>
           {readiness.tone === "warn" && (
             <Button asChild size="sm" variant="outline">
-              <Link
-                href={registrationHref({
-                  arbitrum: ctx.delegate,
-                  ethereum: ctx.voter,
-                })}
-              >
-                Pair on Arbitrum One
-              </Link>
+              <Link href={pairHref}>Pair on Arbitrum One</Link>
             </Button>
           )}
         </div>
       )}
       {copy.registration && (
         <Button asChild variant="outline">
-          <Link
-            href={registrationHref({
-              arbitrum: ctx.delegate,
-              ethereum: ctx.voter,
-            })}
-          >
-            Finish pairing
-          </Link>
+          <Link href={pairHref}>Finish pairing</Link>
         </Button>
       )}
       {copy.rpc && (
