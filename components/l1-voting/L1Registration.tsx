@@ -3,6 +3,7 @@
 import { useAppKit } from "@reown/appkit/react";
 import {
   keepPreviousData,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -115,6 +116,8 @@ type Pair = { arbitrum: string; ethereum: string };
 const SAFE_CHECK_BATCH = 5;
 /** Safes listed before "Show more". */
 const SAFES_SHOWN = 10;
+/** Addresses that named this wallet listed before "Show more": anyone can name any address. */
+const NAMED_BY_SHOWN = 10;
 
 /** The tag on a Safe this wallet signs for, given how many signers it has. */
 function signersText(signers: number): string {
@@ -411,6 +414,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const signersOf = (safe: Address) =>
     ownedSafes.data?.find((o) => isAddressEqual(o.safe, safe))?.signers;
   const [safesShown, setSafesShown] = useState(SAFES_SHOWN);
+  const [namedByShown, setNamedByShown] = useState(NAMED_BY_SHOWN);
   // "Also delegate the ARB you hold": ticked for this Arbitrum One address, so picking another
   // source unticks it.
   const [combineFor, setCombineFor] = useState<Address | null>(null);
@@ -784,30 +788,38 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     [safes, safesShown, arbitrum, forSafe]
   );
   const hiddenSafes = safes.length - shownSafes.length;
+  // The addresses that named this wallet listed: the first ones, and always the one on screen.
+  const shownNamedBy = useMemo(
+    () =>
+      namedBy.filter(
+        (a, i) =>
+          i < namedByShown || (!!arbitrum && isAddressEqual(a, arbitrum))
+      ),
+    [namedBy, namedByShown, arbitrum]
+  );
   // Voting power now of every address the page lists: the Safes this wallet owns and the addresses
   // that named it.
   const listed = useMemo(() => {
     const out: Address[] = [];
-    for (const a of [...shownSafes, ...namedBy])
+    for (const a of [...shownSafes, ...shownNamedBy])
       if (!out.some((b) => isAddressEqual(a, b))) out.push(a);
     return out;
-  }, [shownSafes, namedBy]);
-  const { data: listedVotes } = useQuery({
-    queryKey: ["l1-voting", "votes-now-listed", token, listed],
-    queryFn: async () => {
-      const votes = await Promise.all(
-        listed.map((a) =>
-          l2!.readContract({
-            address: token!,
-            abi: GET_VOTES_ABI,
-            functionName: "getVotes",
-            args: [a],
-          })
-        )
-      );
-      return new Map(listed.map((a, i) => [a.toLowerCase(), votes[i]]));
-    },
-    enabled: !!l2 && !!token && listed.length > 0,
+  }, [shownSafes, shownNamedBy]);
+  // One read per address: one that fails leaves only its own amount blank.
+  const listedVotes = useQueries({
+    queries: listed.map((a) => ({
+      queryKey: ["l1-voting", "votes-now-listed", token, a],
+      queryFn: () =>
+        l2!.readContract({
+          address: token!,
+          abi: GET_VOTES_ABI,
+          functionName: "getVotes",
+          args: [a],
+        }),
+      enabled: !!l2 && !!token,
+    })),
+    combine: (results) =>
+      new Map(listed.map((a, i) => [a.toLowerCase(), results[i]?.data])),
   });
 
   const onSettled = useCallback(() => {
@@ -1408,7 +1420,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             }
           : undefined
       );
-    for (const a of namedBy)
+    for (const a of shownNamedBy)
       addSource(a, nameOf(a), { text: "Named this wallet" });
     for (const a of shownSafes) {
       const signers = signersOf(a);
@@ -1434,7 +1446,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         ? votingPower
         : ethereumToday && isAddressEqual(a, ethereumToday.source)
           ? todayVotes
-          : listedVotes?.get(a.toLowerCase());
+          : listedVotes.get(a.toLowerCase());
+  // Addresses that named this wallet and aren't listed yet.
+  const hiddenNamedBy = namedBy.filter(
+    (a) => !sources.some((o) => isAddressEqual(o.address, a))
+  ).length;
 
   // Under a picked source other than the wallet: adding the ARB the wallet holds to it.
   const combineSection =
@@ -2277,6 +2293,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       {choosing === "arbitrum" && chooser("arbitrum")}
                     </Choice>
                   </ChoiceList>
+                  {hiddenNamedBy > 0 && (
+                    <button
+                      type="button"
+                      data-testid="l1-reg-named-by-more"
+                      className="mt-1.5 text-xs text-muted-foreground underline"
+                      onClick={() => setNamedByShown((n) => n + NAMED_BY_SHOWN)}
+                    >
+                      Show more ({hiddenNamedBy} not shown)
+                    </button>
+                  )}
                 </ChoiceRow>
               </>
             ) : mode === "holder" ? (

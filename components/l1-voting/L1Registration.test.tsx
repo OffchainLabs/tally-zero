@@ -113,6 +113,8 @@ const mocks = vi.hoisted(() => ({
   failClaimed: null as ((n: number, who: string) => boolean) | null,
   /** While it returns a promise for `who`, DelegateMapping.claimed reads for `who` wait for it. */
   claimedGate: null as ((who: string) => Promise<void> | null) | null,
+  /** While it returns true for `who`, ARB getVotes for `who` rejects. */
+  failVotes: null as ((who: string) => boolean) | null,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
@@ -236,6 +238,8 @@ vi.mock("wagmi", () => ({
         return chain.balances.get(args![0]!.toLowerCase()) ?? BigInt(0);
       if (functionName === "delegates")
         return chain.delegatesTo.get(args![0]!.toLowerCase()) ?? zeroAddress;
+      if (functionName === "getVotes" && mocks.failVotes?.(args![0]!))
+        throw new Error("RPC rate limited");
       if (functionName === "getVotes")
         return (
           chain.votes.get(args![0]!.toLowerCase()) ??
@@ -371,6 +375,7 @@ beforeEach(() => {
   mocks.claimedReads = 0;
   mocks.failClaimed = null;
   mocks.claimedGate = null;
+  mocks.failVotes = null;
   mocks.ownersGate = null;
   mocks.failOwners = false;
   mocks.ownersReads = 0;
@@ -2372,6 +2377,37 @@ describe("pairing states", () => {
     ).toEqual([VOTER, SAFE, OTHER]);
     fireEvent.click(await source(OTHER));
     await waitFor(() => expect(shown("l1-reg-delegate")).toBe(OTHER));
+  });
+
+  it("lists the first ten addresses that named this wallet, each with its own voting power read", async () => {
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    const namers = Array.from({ length: 30 }, (_, i) => addr(0x10000 + i));
+    mocks.registrations.mockResolvedValue(
+      namers.map((n) => ({ l2Delegate: n, l1Address: ALICE }))
+    );
+    // One of them can't be read: only its row goes without an amount.
+    mocks.failVotes = (who) => who.toLowerCase() === namers[0]!.toLowerCase();
+    renderPage();
+    expect(await status()).toBe("same");
+    const rows = () =>
+      screen
+        .getAllByTestId("l1-reg-source")
+        .map((row) => row.getAttribute("data-arbitrum"));
+    await waitFor(() =>
+      expect(rows()).toEqual([ALICE, ...namers.slice(0, 10), SAFE])
+    );
+    await waitFor(async () =>
+      expect((await source(SAFE)).textContent).toMatch(/5M ARB$/)
+    );
+    expect((await source(namers[1]!)).textContent).toMatch(/5M ARB$/);
+    expect((await source(namers[0]!)).textContent).not.toMatch(/ARB/);
+    const more = screen.getByTestId("l1-reg-named-by-more");
+    expect(more.textContent).toBe("Show more (20 not shown)");
+    fireEvent.click(more);
+    await waitFor(() => expect(rows()).toHaveLength(22));
+    fireEvent.click(screen.getByTestId("l1-reg-named-by-more"));
+    await waitFor(() => expect(rows()).toHaveLength(32));
+    expect(screen.queryByTestId("l1-reg-named-by-more")).toBeNull();
   });
 
   it("says step 2 is optional, and why, until it's done", async () => {
