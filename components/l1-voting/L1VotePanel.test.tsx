@@ -1950,6 +1950,8 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
         claimed: null,
         claimedNow: null,
         delegateIsContract: true,
+        votingPower: POWER,
+        l2Block: BigInt(5000),
       };
     });
 
