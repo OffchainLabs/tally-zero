@@ -385,10 +385,18 @@ for (const entry of browserVoters) {
         : undefined
     );
     const panel = page.getByTestId("l1-vote-panel");
-    await expect(panel.getByTestId("l1-vote-as")).toContainText(
-      delegate.slice(0, 6),
-      { timeout: 120_000, ignoreCase: true }
-    );
+    const route = panel.getByTestId("l1-vote-as-route");
+    for (const [label, address] of [
+      ["Voting wallet", voter],
+      ["Voting power from", delegate],
+    ]) {
+      const row = route
+        .getByText(label, { exact: true })
+        .locator("xpath=following-sibling::dd");
+      await expect(row.locator(`a[title="${address}" i]`)).toBeVisible({
+        timeout: 120_000,
+      });
+    }
     const steps = panel.getByTestId("l1-vote-steps");
     for (const kind of ["votes", "address", "claim", "vote"]) {
       await expect(steps.locator(`[data-kind="${kind}"]`)).toBeVisible();
