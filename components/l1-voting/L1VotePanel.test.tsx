@@ -1357,6 +1357,34 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     }
   });
 
+  it("keeps the vote button disabled until it knows whether this address is a contract", async () => {
+    Object.assign(voterState(VOTER), { signs: false });
+    let settle!: (code: Hex) => void;
+    mocks.l1Code.mockReturnValue(new Promise<Hex>((r) => (settle = r)));
+    renderPanel();
+    await screen.findByTestId("l1-vote-count");
+    const button = screen.getByTestId("l1-vote-submit") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    settle(CONTRACT_CODE);
+    await waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  it("says so when the code read fails, and goes the Safe's way once it reads", async () => {
+    Object.assign(voterState(VOTER), { signs: false });
+    mocks.l1Code.mockRejectedValueOnce(new Error("rpc down"));
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-code-error")).textContent
+    ).toMatch(
+      /Couldn't read whether this address is a contract on Ethereum: rpc down/
+    );
+    expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
+    fireEvent.click(screen.getByText("Try again"));
+    await voteWhenReady();
+    await screen.findByTestId("l1-vote-queued");
+    expect(mocks.waitForTransactionReceipt).not.toHaveBeenCalled();
+  });
+
   it("can't sign for itself, so it's sent to pair on Arbitrum One", async () => {
     renderPanel();
     const notice = await screen.findByTestId("l1-vote-contract-cant-sign");

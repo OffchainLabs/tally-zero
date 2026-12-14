@@ -376,7 +376,13 @@ function VotePanel({
     !(pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, voter));
   // A contract on Ethereum (a Safe, not an EIP-7702 account) queues each transaction for its
   // owners instead of sending it, so the run sends one step and waits for the chain.
-  const { data: voterIsContract } = useQuery({
+  // Unknown until it settles: the vote button waits, and a failed read is shown, not guessed.
+  const {
+    data: voterIsContract,
+    status: codeStatus,
+    error: codeError,
+    refetch: refetchCode,
+  } = useQuery({
     queryKey: ["l1-voting", "l1-code", chainId, address],
     queryFn: async () =>
       !signsWithOwnKey(await l1!.getCode({ address: address! })),
@@ -486,6 +492,7 @@ function VotePanel({
 
   async function runVote() {
     if (!address || !voter || !forDelegate || !l1 || !l2 || !deployment) return;
+    if (voterIsContract === undefined) return;
     const delegate = forDelegate;
     // Proving for another address stops before pairing and voting, which only it can do.
     const authorizing = !!authorizeFor;
@@ -969,6 +976,16 @@ function VotePanel({
         />
       ) : needsOtherSigner && !running ? (
         <NeedsDelegateSignature ctx={ctx} />
+      ) : codeStatus === "error" && !running ? (
+        <div data-testid="l1-vote-code-error" className="space-y-2">
+          <p className="text-sm text-destructive">
+            Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
+            {codeError.message}
+          </p>
+          <Button variant="outline" onClick={() => void refetchCode()}>
+            Try again
+          </Button>
+        </div>
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"
@@ -999,6 +1016,7 @@ function VotePanel({
           rows={rows}
           running={running}
           authorize={!!authorizeFor}
+          codePending={codeStatus !== "success"}
           queued={queued}
           support={support}
           supportLabel={supportLabel}
@@ -1884,6 +1902,7 @@ function Ready({
   rows,
   running,
   authorize,
+  codePending,
   queued,
   support,
   supportLabel,
@@ -1899,6 +1918,8 @@ function Ready({
   running: boolean;
   /** Proving for another Ethereum address instead of voting. */
   authorize: boolean;
+  /** Whether this address is a contract on Ethereum isn't known yet; a Safe runs differently. */
+  codePending: boolean;
   /** A step went to a contract wallet's queue (a Safe) and hasn't run yet. */
   queued: boolean;
   support: number;
@@ -2034,7 +2055,7 @@ function Ready({
         <Button
           data-testid="l1-vote-submit"
           onClick={onVote}
-          disabled={running || !vote || prompts.length === 0}
+          disabled={running || codePending || !vote || prompts.length === 0}
         >
           {running
             ? authorize
