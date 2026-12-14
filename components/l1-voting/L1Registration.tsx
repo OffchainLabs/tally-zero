@@ -1159,7 +1159,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // A wallet that owns a Safe picks whose voting power it sets up: this wallet's, or a Safe's.
   const setUpFor = () => {
     if (safes.length === 0) return null;
-    const viewing = actsForArbitrum && arbitrum ? arbitrum : address;
+    // No option is picked for a pair whose Arbitrum One side is neither this wallet nor a Safe it
+    // signs for.
+    const thirdArbitrum =
+      !!arbitrum &&
+      !arbitrumIsWallet &&
+      !isOwner &&
+      !safes.some((safe) => isAddressEqual(safe, arbitrum));
+    const viewing =
+      actsForArbitrum && arbitrum ? arbitrum : thirdArbitrum ? null : address;
     const options = [
       { address, label: <>This wallet</> },
       ...shownSafes.map((safe) => ({
@@ -1181,7 +1189,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           className="inline-flex flex-wrap rounded-md border border-border p-0.5"
         >
           {options.map((option) => {
-            const selected = isAddressEqual(option.address, viewing);
+            const selected =
+              !!viewing && isAddressEqual(option.address, viewing);
             return (
               <button
                 key={option.address}

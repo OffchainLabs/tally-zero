@@ -1230,6 +1230,27 @@ describe("pairing states", () => {
     expect(shown("l1-reg-delegate")).toBe(ALICE);
   });
 
+  it('picks no one under "Set up voting for" for a pair whose Arbitrum One side is a third address', async () => {
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    mocks.params = new URLSearchParams({ arbitrum: OTHER, ethereum: ALICE });
+    renderPage();
+    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(OTHER));
+    const own = await screen.findByTestId(
+      `l1-reg-whose-${ALICE.toLowerCase()}`
+    );
+    const safe = screen.getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`);
+    expect(own.getAttribute("aria-checked")).toBe("false");
+    expect(safe.getAttribute("aria-checked")).toBe("false");
+    // Voting with its Safe's voting power, the wallet is still the one set up.
+    fireEvent.click(await source(SAFE));
+    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
+    expect(
+      screen
+        .getByTestId(`l1-reg-whose-${ALICE.toLowerCase()}`)
+        .getAttribute("aria-checked")
+    ).toBe("true");
+  });
+
   it("finds a Safe the owner hasn't signed in for through the Safe Transaction Service", async () => {
     mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async (url: string) =>
