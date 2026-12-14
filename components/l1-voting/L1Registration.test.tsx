@@ -92,9 +92,12 @@ const mocks = vi.hoisted(() => ({
   /** The Safe the SIWE session acts as, if any. */
   actingAs: null as string | null,
   sessionSafes: [] as string[],
-  /** DelegateMapping.claimed reads so far; failClaimed(n) makes the nth one (from 0) reject. */
+  /**
+   * DelegateMapping.claimed reads so far; failClaimed(n, who) makes the nth one (from 0), or one
+   * for `who`, reject.
+   */
   claimedReads: 0,
-  failClaimed: null as ((n: number) => boolean) | null,
+  failClaimed: null as ((n: number, who: string) => boolean) | null,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
@@ -177,7 +180,7 @@ vi.mock("wagmi", () => ({
       args?: string[];
     }) => {
       if (functionName === "claimed") {
-        if (mocks.failClaimed?.(mocks.claimedReads++))
+        if (mocks.failClaimed?.(mocks.claimedReads++, args![0]!))
           throw new Error("RPC rate limited");
         const map =
           address.toLowerCase() === L1_MAPPING.toLowerCase()
@@ -1152,6 +1155,33 @@ describe("pairing states", () => {
     await screen.findByTestId("l1-reg-l1-submit");
     expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
     expect(screen.queryByTestId("l1-reg-combine-unavailable")).toBeNull();
+  });
+
+  it("says so when a Safe's claim can't be read, instead of saying it names nobody", async () => {
+    mocks.actingAs = SAFE.toLowerCase();
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    mocks.failClaimed = (_, who) => who.toLowerCase() === SAFE.toLowerCase();
+    renderPage();
+    expect(
+      (await screen.findByTestId("l1-reg-arbitrum-claim-error")).textContent
+    ).toMatch(
+      /^Couldn't read what 0x5afe.* names on Arbitrum One: RPC rate limited/i
+    );
+    expect(screen.queryByTestId("l1-reg-today")).toBeNull();
+    expect(voters().some((v) => /Current/.test(v.text ?? ""))).toBe(false);
+
+    mocks.failClaimed = null;
+    fireEvent.click(
+      within(screen.getByTestId("l1-reg-arbitrum-claim-error")).getByText(
+        "Try again"
+      )
+    );
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /names 0x0000.*00e1 as its Ethereum wallet\./i
+      )
+    );
+    expect(screen.queryByTestId("l1-reg-arbitrum-claim-error")).toBeNull();
   });
 
   it("connected as a Safe that names nobody, leaves the Ethereum side empty", async () => {

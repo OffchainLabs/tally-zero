@@ -860,6 +860,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const arbitrumNamesNow =
     pairing?.arbitrumNames ??
     (arbitrumClaim.isSuccess ? nonZero(arbitrumClaim.data) : null);
+  // With no pairing to read it from, a failed read leaves what it names unknown, not none.
+  const arbitrumClaimFailed = !pairing && arbitrumClaim.isError;
   const replacesArbitrumSide =
     !!arbitrumNamesNow &&
     !!ethereum &&
@@ -1041,7 +1043,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         text: <EthereumTodayText today={ethereumToday} />,
       };
     }
-    if (mode !== "holder" || !arbitrum || arbitrumClaim.isPending) return null;
+    if (
+      mode !== "holder" ||
+      !arbitrum ||
+      arbitrumClaim.isPending ||
+      arbitrumClaimFailed
+    )
+      return null;
     const holder = arbitrumIsWallet ? "This wallet" : A;
     return {
       warn: false,
@@ -1235,7 +1243,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         label: "This wallet itself",
         tags:
           (!arbitrumNamesNow || isAddressEqual(arbitrumNamesNow, address)) &&
-          !ownNamesOtherOnEthereum
+          !ownNamesOtherOnEthereum &&
+          !arbitrumClaimFailed
             ? [current]
             : [],
         sub: "It votes on Ethereum from itself.",
@@ -1244,7 +1253,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       addVoter({
         address: null,
         label: "None yet",
-        tags: [current],
+        tags: arbitrumClaimFailed ? [] : [current],
         sub: "Its voting power isn't used on Ethereum.",
       });
     if (arbitrumNamesNow)
@@ -2019,6 +2028,24 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             )}
           </dl>
 
+          {mode === "holder" && arbitrumClaimFailed && (
+            <div
+              className="space-y-2"
+              data-testid="l1-reg-arbitrum-claim-error"
+            >
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read what {A} names on Arbitrum One:{" "}
+                {arbitrumClaim.error.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void arbitrumClaim.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          )}
           {!pairing && pairingError && (
             <div className="space-y-2" data-testid="l1-reg-pairing-error">
               <p className="text-sm text-destructive">
