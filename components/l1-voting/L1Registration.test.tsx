@@ -103,11 +103,15 @@ vi.mock("@/hooks/use-siwe", () => ({
 vi.mock("sonner", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: mocks.replace }),
-  usePathname: () => "/delegates/l1-registration",
-  useSearchParams: () => mocks.params,
-}));
+vi.mock("next/navigation", () => {
+  // Same identity on every render, like Next's router.
+  const router = { replace: mocks.replace };
+  return {
+    useRouter: () => router,
+    usePathname: () => "/delegates/l1-registration",
+    useSearchParams: () => mocks.params,
+  };
+});
 vi.mock("@reown/appkit/react", () => ({
   useAppKit: () => ({ open: vi.fn() }),
 }));
@@ -534,6 +538,29 @@ describe("pairing states", () => {
     expect(mocks.replace).toHaveBeenCalledWith("/delegates/l1-registration", {
       scroll: false,
     });
+  });
+
+  it("drops the draft for a linked pair that is already paired, after the link's query goes", async () => {
+    connect(VOTER);
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: VOTER });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const page = () => (
+      <QueryClientProvider client={client}>
+        <L1Registration />
+      </QueryClientProvider>
+    );
+    const view = render(page());
+    expect(await status()).toBe("paired");
+    expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+    // The router's replace lands: the link's params are gone from the URL.
+    mocks.params = new URLSearchParams();
+    view.rerender(page());
+    expect(await status()).toBe("paired");
+    expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
   });
 
   it("ignores a session draft that isn't a pair of addresses", async () => {

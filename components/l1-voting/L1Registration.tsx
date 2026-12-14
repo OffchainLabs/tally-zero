@@ -245,10 +245,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   );
 
   // A link's pair moves into the session, and the link's query goes, so a later wallet switch
-  // restores the pair as edited rather than as linked.
+  // restores the pair as edited rather than as linked. Saved once per mount: the URL change re-runs
+  // the effect below, and a pair already paired has cleared the draft by then.
+  useEffect(() => {
+    if (linkPair) saveDraft(linkPair);
+  }, [linkPair]);
   useEffect(() => {
     if (!linkPair) return;
-    saveDraft(linkPair);
     const rest = new URLSearchParams(params.toString());
     rest.delete("arbitrum");
     rest.delete("ethereum");
