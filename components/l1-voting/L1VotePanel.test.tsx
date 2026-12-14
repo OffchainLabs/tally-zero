@@ -925,6 +925,65 @@ describe("run lifetime and repeated sends", () => {
     ]);
   });
 
+  describe("a proofs bundle that reverts", () => {
+    beforeEach(() => {
+      // Two proofs left, so they go out as one Multicall3 aggregate3.
+      Object.assign(voterState(VOTER), {
+        votesProven: false,
+        registered: false,
+        signs: false,
+      });
+    });
+
+    it("sends the rest when another account proved part of it first", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(async () => {
+        voterState(VOTER).votesProven = true;
+        chain.head += BigInt(1);
+        return { status: "reverted" as const, blockNumber: chain.head };
+      });
+      renderPanel();
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-done");
+      expect(sends().map((s) => s.to)).toEqual([
+        deployment.multicall3,
+        deployment.stateMirror,
+        deployment.l1DelegateMapping,
+      ]);
+      expect(mocks.toast.error).not.toHaveBeenCalled();
+    });
+
+    it("stops with an error when the same proofs are still needed", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(async () => {
+        chain.head += BigInt(1);
+        return { status: "reverted" as const, blockNumber: chain.head };
+      });
+      renderPanel();
+      await voteWhenReady();
+      await waitFor(() =>
+        expect(mocks.toast.error).toHaveBeenCalledWith(
+          "The transaction failed on Ethereum.",
+          expect.anything()
+        )
+      );
+      expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing more while a bundle whose wait timed out may still be pending", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(
+        async ({ hash }) => {
+          voterState(VOTER).votesProven = true;
+          throw new WaitForTransactionReceiptTimeoutError({ hash });
+        }
+      );
+      renderPanel();
+      await voteWhenReady();
+      await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+      expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    });
+  });
+
   it("keeps the page up when the panel fails to render", async () => {
     mocks.readContract.mockResolvedValue("not an address");
     vi.spyOn(console, "error").mockImplementation(() => {});

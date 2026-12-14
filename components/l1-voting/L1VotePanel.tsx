@@ -493,7 +493,19 @@ function VotePanel({
       } catch (error) {
         if (isUserRejectedError(error) || error instanceof RunCancelledError)
           throw error;
-        if (stillNeeded(await fresh())) throw error;
+        const again = await fresh();
+        // A smaller proofs bundle means another account proved part of it first: the next round
+        // sends the rest. After a timed-out wait the bundle may still be pending, so not then.
+        const rest = kind === "proofs" ? proofsFor(again) : null;
+        if (
+          rest &&
+          (rest.to !== tx.to || rest.data !== tx.data) &&
+          !(error instanceof WaitForTransactionReceiptTimeoutError)
+        ) {
+          setRow(kind, "todo");
+          return;
+        }
+        if (stillNeeded(again)) throw error;
         setRow(kind, "done");
       }
     };
