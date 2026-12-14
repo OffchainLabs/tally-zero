@@ -357,6 +357,13 @@ function VotePanel({
   // re-pair an address that names a Safe.
   const linkedDelegate =
     claimedOnL1 && claimedOnL1 !== zeroAddress ? getAddress(claimedOnL1) : null;
+  // The Change box is open on something that isn't an address: the reads stay on the fallback
+  // delegate, so the vote waits instead of going out with votes the voter didn't pick.
+  const typedInvalid =
+    choosingDelegate &&
+    !linkedDelegate &&
+    delegateInput !== "" &&
+    !typedDelegate;
   // The voter opened its own signing link (a reload, or a new tab): the link's delegate is its
   // choice until it pairs on Ethereum. Only a preselection; the reads decide what is offered.
   const signLinkDelegate =
@@ -1088,6 +1095,7 @@ function VotePanel({
           running={running}
           authorize={!!authorizeFor}
           codePending={codeStatus !== "success"}
+          inputInvalid={typedInvalid}
           queued={queued}
           queuedPlan={queuedWaiting ? (queuedStep?.from ?? null) : null}
           onResend={queuedWaiting ? () => void runVote(true) : undefined}
@@ -1197,6 +1205,8 @@ function VotingAs({
     ? []
     : suggested.filter((d) => !isAddressEqual(d, delegate));
   const invalid = open && input !== "" && !isAddress(input);
+  // 40 hex characters whose mixed case fails the checksum: a typo, or a letter in the wrong case.
+  const badChecksum = invalid && isAddress(input, { strict: false });
 
   return (
     <div
@@ -1355,7 +1365,9 @@ function VotingAs({
                 data-testid="l1-vote-delegate-invalid"
                 className="block text-destructive"
               >
-                Enter a full address: 0x followed by 40 hex characters.
+                {badChecksum
+                  ? "This address doesn't match its checksum. Check it for a typo."
+                  : "Enter a full address: 0x followed by 40 hex characters."}
               </span>
             )}
           </label>
@@ -2022,6 +2034,7 @@ function Ready({
   running,
   authorize,
   codePending,
+  inputInvalid,
   queued,
   queuedPlan,
   onResend,
@@ -2041,6 +2054,8 @@ function Ready({
   authorize: boolean;
   /** Whether this address is a contract on Ethereum isn't known yet; a Safe runs differently. */
   codePending: boolean;
+  /** The Change box holds something that isn't an address. */
+  inputInvalid: boolean;
   /** A step went to a contract wallet's queue (a Safe) and hasn't run yet. */
   queued: boolean;
   /** The read the queued step was built from, while it waits: its calls are what was queued. */
@@ -2202,7 +2217,13 @@ function Ready({
         <Button
           data-testid="l1-vote-submit"
           onClick={onVote}
-          disabled={running || codePending || !vote || prompts.length === 0}
+          disabled={
+            running ||
+            codePending ||
+            inputInvalid ||
+            !vote ||
+            prompts.length === 0
+          }
         >
           {running
             ? authorize

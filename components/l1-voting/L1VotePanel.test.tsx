@@ -820,6 +820,38 @@ describe("which delegate", () => {
     ).toBe("/delegates/l1-registration");
   });
 
+  it.each([
+    ["a one-character typo", "0x52908400098527886E0F7030069857D2E4169EE8"],
+    ["one letter's case changed", "0x52908400098527886e0F7030069857D2E4169EE7"],
+  ])(
+    "says a typed address with %s doesn't match its checksum, and holds the vote",
+    async (_, typed) => {
+      renderPanel();
+      const button = (await screen.findByTestId(
+        "l1-vote-submit"
+      )) as HTMLButtonElement;
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(screen.getByTestId("l1-vote-change"));
+      fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
+        target: { value: typed },
+      });
+      expect(screen.getByTestId("l1-vote-delegate-invalid").textContent).toBe(
+        "This address doesn't match its checksum. Check it for a typo."
+      );
+      // The read stays on the connected address, so its own vote must not go out instead.
+      expect(
+        (screen.getByTestId("l1-vote-submit") as HTMLButtonElement).disabled
+      ).toBe(true);
+      // With the box closed, the vote is for the votes the header names again.
+      fireEvent.click(screen.getByTestId("l1-vote-change"));
+      await waitFor(() =>
+        expect(
+          (screen.getByTestId("l1-vote-submit") as HTMLButtonElement).disabled
+        ).toBe(false)
+      );
+    }
+  );
+
   it("starts over for a new account: its own delegate, no old vote", async () => {
     const view = renderPanel();
     await voteWhenReady();
