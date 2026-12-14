@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -1018,6 +1022,38 @@ describe("pairing states", () => {
         chainId: 42161,
       })
     );
+  });
+
+  it("drops the delegate step when the wallet's ARB goes elsewhere after it was ticked", async () => {
+    const M = BigInt(10) ** BigInt(24);
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
+    chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    await status();
+    fireEvent.click(await source(SAFE));
+    fireEvent.click(
+      within(await screen.findByTestId("l1-reg-combine")).getByRole("checkbox")
+    );
+    expect(screen.getByTestId("l1-reg-step-delegate")).toBeTruthy();
+
+    // Elsewhere, the wallet delegates its ARB to a third address; the page refetches on focus.
+    chain.delegatesTo.set(ALICE.toLowerCase(), BOB);
+    chain.votes.set(ALICE.toLowerCase(), BigInt(20) * M);
+    try {
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await screen.findByTestId("l1-reg-combine-unavailable");
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+    expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
+    expect(screen.queryByTestId("l1-reg-step-delegate")).toBeNull();
+    expect(screen.queryByTestId("l1-reg-delegate-to-arbitrum")).toBeNull();
   });
 
   it("offers nothing to delegate when the wallet's ARB already goes to someone else", async () => {

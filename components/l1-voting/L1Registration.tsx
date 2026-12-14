@@ -901,11 +901,17 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       : undefined;
   const alreadyDelegated =
     delegatedToArbitrum !== undefined && delegatedToArbitrum > BigInt(0);
+  // A tick counts only while there's ARB to move: `delegate` moves the whole balance, so with
+  // nothing movable the step would understate what it sends.
   const combine =
     mode === "voter" &&
     !arbitrumIsWallet &&
     (alreadyDelegated ||
-      (!!combineFor && !!arbitrum && isAddressEqual(combineFor, arbitrum)));
+      (movable !== undefined &&
+        movable > BigInt(0) &&
+        !!combineFor &&
+        !!arbitrum &&
+        isAddressEqual(combineFor, arbitrum)));
 
   const chooser = (side: Side) => {
     const value = typed.trim();
