@@ -85,6 +85,8 @@ export function useVerifiedProposal(
     enabled:
       !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,
+    // A failed check has no data, so it counts as stale; on focus it would scan again.
+    refetchOnWindowFocus: false,
     // A scan that found no event would find none again, unless the indexer's block was above the
     // head it read. Read errors and that case are retried.
     retry: (failureCount, error) =>

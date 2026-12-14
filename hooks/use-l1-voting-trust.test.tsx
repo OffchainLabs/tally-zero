@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -160,6 +164,22 @@ it("does not retry a scan that found no event", async () => {
   expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
 });
 
+it("does not check again when the window regains focus after a failed check", async () => {
+  mocks.verifyProposal.mockRejectedValue(
+    new ProposalNotFoundError(BigInt(42), deployment.governor)
+  );
+  const { result } = mount(null);
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  try {
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    focusManager.setFocused(undefined);
+  }
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+});
+
 it("retries a read that failed", async () => {
   mocks.verifyProposal.mockRejectedValue(new Error("rate limited"));
   const { result, unmount } = mount(null);
@@ -229,6 +249,8 @@ describe("with the real check against an RPC that lags the indexer", () => {
       ranges,
       getBlockNumber: async () =>
         BigInt(heads[Math.min(reads++, heads.length - 1)]!),
+      // The governor's state(id): it knows every id here
+      readContract: async () => 1,
       getContractEvents: async ({
         fromBlock,
         toBlock,

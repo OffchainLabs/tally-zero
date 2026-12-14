@@ -7,6 +7,8 @@
 
 import {
   type Address,
+  BaseError,
+  ContractFunctionRevertedError,
   decodeFunctionData,
   encodeAbiParameters,
   type Hex,
@@ -97,15 +99,43 @@ export function hashProposal(
 }
 
 /**
+ * Whether the governor has a proposal with this id: its state(id) reverts for an unknown one.
+ * Any other failure of the read (transport, RPC) is thrown, not taken as an answer.
+ */
+async function governorHasProposal(
+  l1: PublicClient,
+  governor: Address,
+  proposalId: bigint
+): Promise<boolean> {
+  try {
+    await l1.readContract({
+      address: governor,
+      abi: L1ArbitrumGovernorAbi,
+      functionName: "state",
+      args: [proposalId],
+    });
+    return true;
+  } catch (error) {
+    if (
+      error instanceof BaseError &&
+      error.walk((e) => e instanceof ContractFunctionRevertedError)
+    )
+      return false;
+    throw error;
+  }
+}
+
+/**
  * The proposal's content from its ProposalCreated event. Looks in `createdBlockHint` first (the
  * indexer's record of the block), then scans back from the head to the governor's deploy block in
  * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. A hint above the
  * head makes it read the head once more, uncached; if the hint is still above it, the scan runs
- * without it. Throws ProposalNotFoundError if no event matches (with `hintAboveHead` set when the
- * hint was above the range read), and a plain Error if the event's content does not hash to the
- * proposal id (an RPC returning forged logs). Only the targets, values, calldatas and description
- * are proven that way; the proposer, startBlock and endBlock are the log's, unchecked. An aborted
- * `signal` stops the scan before its next log read.
+ * without it. Before scanning it reads the governor's state(id), and a revert (no such proposal)
+ * ends the check without the scan. Throws ProposalNotFoundError if no event matches (with
+ * `hintAboveHead` set when the hint was above the range read), and a plain Error if the event's
+ * content does not hash to the proposal id (an RPC returning forged logs). Only the targets,
+ * values, calldatas and description are proven that way; the proposer, startBlock and endBlock
+ * are the log's, unchecked. An aborted `signal` stops the scan before its next log read.
  */
 export async function verifyProposal(
   l1: PublicClient,
@@ -123,6 +153,7 @@ export async function verifyProposal(
   // Read it once more, uncached, before giving up on the hint.
   if (hint != null && hint > head)
     head = await l1.getBlockNumber({ cacheTime: 0 });
+  const hintAboveHead = hint != null && hint > head;
   const created = async (fromBlock: bigint, toBlock: bigint) => {
     scan.signal?.throwIfAborted();
     return (
@@ -140,6 +171,16 @@ export async function verifyProposal(
     hint != null && hint >= deployment.governorDeployBlock && hint <= head
       ? (await created(hint, hint)).at(-1)
       : undefined;
+  // A mistyped link would otherwise cost a scan of the governor's whole history.
+  if (
+    !hinted &&
+    !(await governorHasProposal(l1, deployment.governor, proposalId))
+  )
+    throw new ProposalNotFoundError(
+      proposalId,
+      deployment.governor,
+      hintAboveHead
+    );
   const log =
     hinted ??
     (await scanBack(
@@ -151,7 +192,7 @@ export async function verifyProposal(
     throw new ProposalNotFoundError(
       proposalId,
       deployment.governor,
-      hint != null && hint > head
+      hintAboveHead
     );
   const {
     proposer,
