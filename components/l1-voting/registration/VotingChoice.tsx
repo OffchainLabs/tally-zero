@@ -213,14 +213,13 @@ const PART_CLASS: Record<Part, string> = {
 
 /**
  * One continuous bar: whose voting power the choice uses on Ethereum, and what it leaves unused.
- * Each part's name and amount are in its tooltip and the bar's accessible name.
+ * Each part's name and amount are in its tooltip and the bar's accessible name; the legend names
+ * the parts drawn.
  */
 export function PowerBar({
   parts,
-  theirsLabel,
 }: {
   parts: { part: Part; value: bigint; label: string; amount: string }[];
-  theirsLabel: string;
 }) {
   const shown = parts.filter((p) => p.value > BigInt(0));
   const total = shown.reduce((sum, p) => sum + p.value, BigInt(0));
@@ -245,19 +244,17 @@ export function PowerBar({
         ))}
       </div>
       <ul className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        {(
-          [
-            ["yours", "Your voting power"],
-            ["theirs", theirsLabel],
-            ["unused", "Not used on Ethereum"],
-          ] as const
-        ).map(([part, label]) => (
-          <li key={part} className="flex items-center gap-1.5">
+        {shown.map((p) => (
+          <li
+            key={p.part}
+            data-part={p.part}
+            className="flex items-center gap-1.5"
+          >
             <span
               aria-hidden
-              className={`h-2 w-3 rounded-full ${PART_CLASS[part]}`}
+              className={`h-2 w-3 rounded-full ${PART_CLASS[p.part]}`}
             />
-            {label}
+            {p.part === "unused" ? "Not used on Ethereum" : p.label}
           </li>
         ))}
       </ul>

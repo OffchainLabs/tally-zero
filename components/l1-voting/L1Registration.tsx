@@ -1,7 +1,12 @@
 "use client";
 
 import { useAppKit } from "@reown/appkit/react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
@@ -111,6 +116,8 @@ type Pair = { arbitrum: string; ethereum: string };
 const SAFE_CHECK_BATCH = 5;
 /** Safes listed before "Show more". */
 const SAFES_SHOWN = 10;
+/** Addresses that named this wallet listed before "Show more": anyone can name any address. */
+const NAMED_BY_SHOWN = 10;
 
 /** The tag on a Safe this wallet signs for, given how many signers it has. */
 function signersText(signers: number): string {
@@ -397,6 +404,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     },
     enabled: !!l2 && safeCandidates.length > 0,
     retry: false,
+    // A new candidate list keeps the Safes already confirmed listed while it's checked.
+    placeholderData: keepPreviousData,
   });
   const safes = useMemo(
     () => (ownedSafes.data ?? []).map((o) => o.safe),
@@ -405,12 +414,20 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const signersOf = (safe: Address) =>
     ownedSafes.data?.find((o) => isAddressEqual(o.safe, safe))?.signers;
   const [safesShown, setSafesShown] = useState(SAFES_SHOWN);
+  const [namedByShown, setNamedByShown] = useState(NAMED_BY_SHOWN);
   // "Also delegate the ARB you hold": ticked for this Arbitrum One address, so picking another
   // source unticks it.
   const [combineFor, setCombineFor] = useState<Address | null>(null);
   // The side being chosen, and what's typed for it. The pair changes only on Continue.
   const [choosing, setChoosing] = useState<Side | null>(null);
   const [typed, setTyped] = useState("");
+  // "Change" on Voting wallet empties the Ethereum side to choose another. Until the pair changes
+  // again, Cancel puts back the pair and the saved draft from before.
+  const [beforeChange, setBeforeChange] = useState<{
+    changed: Pair;
+    userPair: Pair | null;
+    draft: Pair | null;
+  } | null>(null);
   // The Arbitrum One address last entered under "Another Arbitrum One address…".
   const [typedArbitrum, setTypedArbitrum] = useState<Address | null>(null);
   // Step 1 replacing the Arbitrum address's current claim waits for a confirm, per pair.
@@ -571,6 +588,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
 
   const arbitrum = asAddress(pair?.arbitrum);
   const ethereum = asAddress(pair?.ethereum);
+  const restorable =
+    beforeChange && userPair === beforeChange.changed ? beforeChange : null;
   const {
     data: pairing,
     error: pairingError,
@@ -720,7 +739,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // The pair on screen already reads that pairing when it's the pair's own Arbitrum One side.
   const namesPairSide =
     namesOther && !!arbitrum && isAddressEqual(namesToday!, arbitrum);
-  const { data: todayPairing } = useL1Pairing({
+  const {
+    data: todayPairing,
+    error: todayPairingError,
+    refetch: refetchTodayPairing,
+  } = useL1Pairing({
     l1,
     l2,
     deployment,
@@ -739,6 +762,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     enabled: !!l2 && !!token && !!namesToday,
   });
   const todayStatus = namesPairSide ? pairing?.status : todayPairing?.status;
+  // Whether today's pairing counts couldn't be read: the page says so instead of guessing.
+  const todayFailed = !namesPairSide && !todayPairing && !!todayPairingError;
   const ethereumToday: EthereumToday | null = namesToday
     ? {
         source: namesToday,
@@ -763,30 +788,38 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     [safes, safesShown, arbitrum, forSafe]
   );
   const hiddenSafes = safes.length - shownSafes.length;
+  // The addresses that named this wallet listed: the first ones, and always the one on screen.
+  const shownNamedBy = useMemo(
+    () =>
+      namedBy.filter(
+        (a, i) =>
+          i < namedByShown || (!!arbitrum && isAddressEqual(a, arbitrum))
+      ),
+    [namedBy, namedByShown, arbitrum]
+  );
   // Voting power now of every address the page lists: the Safes this wallet owns and the addresses
   // that named it.
   const listed = useMemo(() => {
     const out: Address[] = [];
-    for (const a of [...shownSafes, ...namedBy])
+    for (const a of [...shownSafes, ...shownNamedBy])
       if (!out.some((b) => isAddressEqual(a, b))) out.push(a);
     return out;
-  }, [shownSafes, namedBy]);
-  const { data: listedVotes } = useQuery({
-    queryKey: ["l1-voting", "votes-now-listed", token, listed],
-    queryFn: async () => {
-      const votes = await Promise.all(
-        listed.map((a) =>
-          l2!.readContract({
-            address: token!,
-            abi: GET_VOTES_ABI,
-            functionName: "getVotes",
-            args: [a],
-          })
-        )
-      );
-      return new Map(listed.map((a, i) => [a.toLowerCase(), votes[i]]));
-    },
-    enabled: !!l2 && !!token && listed.length > 0,
+  }, [shownSafes, shownNamedBy]);
+  // One read per address: one that fails leaves only its own amount blank.
+  const listedVotes = useQueries({
+    queries: listed.map((a) => ({
+      queryKey: ["l1-voting", "votes-now-listed", token, a],
+      queryFn: () =>
+        l2!.readContract({
+          address: token!,
+          abi: GET_VOTES_ABI,
+          functionName: "getVotes",
+          args: [a],
+        }),
+      enabled: !!l2 && !!token,
+    })),
+    combine: (results) =>
+      new Map(listed.map((a, i) => [a.toLowerCase(), results[i]?.data])),
   });
 
   const onSettled = useCallback(() => {
@@ -829,7 +862,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
-        toast.success("Named on Arbitrum One");
+        toast.success(
+          ethereum === zeroAddress
+            ? "Removed on Arbitrum One"
+            : "Named on Arbitrum One"
+        );
       }
     );
   };
@@ -1090,12 +1127,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           >
             Continue
           </Button>
-          {pair[side] !== "" && (
+          {(pair[side] !== "" || (side === "ethereum" && restorable)) && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
               onClick={() => {
+                if (side === "ethereum" && restorable) {
+                  setUserPair(restorable.userPair);
+                  if (restorable.draft) saveDraft(restorable.draft);
+                  else clearDraft();
+                  setBeforeChange(null);
+                }
                 setChoosing(null);
                 setTyped("");
               }}
@@ -1120,7 +1163,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // A wallet that owns a Safe picks whose voting power it sets up: this wallet's, or a Safe's.
   const setUpFor = () => {
     if (safes.length === 0) return null;
-    const viewing = actsForArbitrum && arbitrum ? arbitrum : address;
+    // No option is picked for a pair whose Arbitrum One side is neither this wallet nor a Safe it
+    // signs for.
+    const thirdArbitrum =
+      !!arbitrum &&
+      !arbitrumIsWallet &&
+      !isOwner &&
+      !safes.some((safe) => isAddressEqual(safe, arbitrum));
+    const viewing =
+      actsForArbitrum && arbitrum ? arbitrum : thirdArbitrum ? null : address;
     const options = [
       { address, label: <>This wallet</> },
       ...shownSafes.map((safe) => ({
@@ -1142,7 +1193,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           className="inline-flex flex-wrap rounded-md border border-border p-0.5"
         >
           {options.map((option) => {
-            const selected = isAddressEqual(option.address, viewing);
+            const selected =
+              !!viewing && isAddressEqual(option.address, viewing);
             return (
               <button
                 key={option.address}
@@ -1261,6 +1313,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ownEthereumNames = nonZero(ownEthereumSide.data);
   const ownNamesOtherOnEthereum =
     !!ownEthereumNames && !isAddressEqual(ownEthereumNames, address);
+  // The Ethereum address an EOA wallet names on Arbitrum One, when not itself: that address can
+  // vote with the wallet's voting power too, until the wallet names itself instead.
+  const ownArbitrumNames = nonZero(ownArbitrumSide.data);
+  const ownNamesOtherOnArbitrum =
+    ownArbitrumNames &&
+    !isAddressEqual(ownArbitrumNames, address) &&
+    signsWithOwnKey(ownArbitrumCode.data)
+      ? ownArbitrumNames
+      : null;
 
   // What's in place today, before any change.
   const today = (() => {
@@ -1272,6 +1333,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           <EthereumTodayText
             today={ethereumToday}
             signing={todayStatus === "signing"}
+            failed={todayFailed}
+            alsoVotes={ownNamesOtherOnArbitrum}
           />
         ),
       };
@@ -1362,7 +1425,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       addSource(
         ethereumToday.source,
         nameOf(ethereumToday.source),
-        current,
+        ethereumToday.counts === undefined ? undefined : current,
         ethereumToday.counts === false
           ? {
               sub: "Doesn't count today: it doesn't name this wallet back on Arbitrum One.",
@@ -1370,7 +1433,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             }
           : undefined
       );
-    for (const a of namedBy)
+    for (const a of shownNamedBy)
       addSource(a, nameOf(a), { text: "Named this wallet" });
     for (const a of shownSafes) {
       const signers = signersOf(a);
@@ -1396,7 +1459,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         ? votingPower
         : ethereumToday && isAddressEqual(a, ethereumToday.source)
           ? todayVotes
-          : listedVotes?.get(a.toLowerCase());
+          : listedVotes.get(a.toLowerCase());
+  // Addresses that named this wallet and aren't listed yet.
+  const hiddenNamedBy = namedBy.filter(
+    (a) => !sources.some((o) => isAddressEqual(o.address, a))
+  ).length;
 
   // Under a picked source other than the wallet: adding the ARB the wallet holds to it.
   const combineSection =
@@ -1630,7 +1697,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           </div>
           {parts.length > 0 && (
             <PowerBar
-              theirsLabel={theirsLabel}
               parts={parts.map((p) => ({ ...p, amount: fmt(p.value) }))}
             />
           )}
@@ -1806,7 +1872,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               Ethereum can use this step about {ARBITRUM_CONFIRMATION_DAYS} days
               after the transaction on Arbitrum One (up to{" "}
               {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed).{" "}
-              {pairing.arbitrumSigns && !sameWallet ? (
+              {sameWallet && pairing.arbitrumSigns && arbitrumNamesNow ? (
+                // The wallet signs as itself; the address it names can vote too.
+                <>
+                  Until then, this wallet can still vote on Ethereum with its
+                  own voting power by signing for each proposal, and{" "}
+                  <AddressName address={arbitrumNamesNow} on="ethereum" /> can
+                  vote with it too. On each proposal, whichever of the two votes
+                  first uses it.
+                </>
+              ) : pairing.arbitrumSigns && !sameWallet ? (
                 // An address with its own key can sign for the Ethereum wallet on each proposal.
                 <>
                   Until then, votes from {E} on Ethereum use {A}&apos;s voting
@@ -2134,6 +2209,23 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </span>
             </p>
           )}
+          {mode === "voter" && ethereumToday && todayFailed && (
+            <div className="space-y-2" data-testid="l1-reg-today-error">
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read whether{" "}
+                <AddressName address={ethereumToday.source} on="arbitrum" />{" "}
+                names this wallet back on Arbitrum One:{" "}
+                {todayPairingError?.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetchTodayPairing()}
+              >
+                Try again
+              </Button>
+            </div>
+          )}
 
           <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
             {mode === "voter" ? (
@@ -2149,12 +2241,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       data-testid="l1-reg-l1-voter-change"
                       title="Let another Ethereum wallet vote with the voting power picked below"
                       className="ml-auto text-xs text-muted-foreground underline"
-                      onClick={() =>
-                        choose("ethereum", {
+                      onClick={() => {
+                        const changed = {
                           arbitrum: arbitrum ?? address,
                           ethereum: "",
-                        })
-                      }
+                        };
+                        setBeforeChange({
+                          changed,
+                          userPair,
+                          draft: loadDraft(),
+                        });
+                        choose("ethereum", changed);
+                      }}
                       disabled={!!busy}
                     >
                       Change
@@ -2210,6 +2308,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       {choosing === "arbitrum" && chooser("arbitrum")}
                     </Choice>
                   </ChoiceList>
+                  {hiddenNamedBy > 0 && (
+                    <button
+                      type="button"
+                      data-testid="l1-reg-named-by-more"
+                      className="mt-1.5 text-xs text-muted-foreground underline"
+                      onClick={() => setNamedByShown((n) => n + NAMED_BY_SHOWN)}
+                    >
+                      Show more ({hiddenNamedBy} not shown)
+                    </button>
+                  )}
                 </ChoiceRow>
               </>
             ) : mode === "holder" ? (
@@ -2489,10 +2597,16 @@ function Call({ children }: { children: ReactNode }) {
 function EthereumTodayText({
   today,
   signing,
+  failed,
+  alsoVotes,
 }: {
   today: EthereumToday;
   /** The source is an EOA that names nobody: it signs for this wallet on each proposal. */
   signing: boolean;
+  /** Whether the source names this wallet back couldn't be read. */
+  failed: boolean;
+  /** The Ethereum address the wallet names on Arbitrum One, if another: it can vote too. */
+  alsoVotes: Address | null;
 }) {
   const amount = (
     <span className="font-medium">
@@ -2502,10 +2616,26 @@ function EthereumTodayText({
     </span>
   );
   if (today.own)
-    return (
+    return alsoVotes ? (
+      <>
+        This wallet votes on Ethereum with its own voting power: {amount},
+        signing for each proposal. On Arbitrum One it still names{" "}
+        <AddressName address={alsoVotes} on="ethereum" />, which can vote with
+        this voting power too. On each proposal, whichever of the two votes
+        first uses it.
+      </>
+    ) : (
       <>This wallet votes on Ethereum with its own voting power: {amount}.</>
     );
   const X = <AddressName address={today.source} on="arbitrum" />;
+  // Not known yet whether the source counts: no claim either way.
+  if (today.counts === undefined)
+    return (
+      <>
+        This wallet names {X} on Ethereum.
+        {!failed && <> Checking whether {X} names it back on Arbitrum One…</>}
+      </>
+    );
   if (today.counts === false)
     return (
       <>

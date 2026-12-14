@@ -76,7 +76,8 @@ export function RegistrationPrototype() {
     scenario === "paired" ? "safe" : scenario === "broken" ? "other" : "own";
   // Opens on today's source: nothing changes until the user picks.
   const [source, setSource] = useState<Source>(todaySource);
-  const [combine, setCombine] = useState(false);
+  // The address the "Also delegate" tick was given for; it counts only while that is still the typed one.
+  const [combineFor, setCombineFor] = useState("");
   const [holding, setHolding] = useState<Holding>("held");
   const held = HOLDINGS.find((h) => h.key === holding)!.held;
   const fromOthers = OWN - held;
@@ -89,7 +90,7 @@ export function RegistrationPrototype() {
   const pickScenario = (next: Scenario) => {
     setScenario(next);
     setSource(next === "paired" ? "safe" : next === "broken" ? "other" : "own");
-    setCombine(false);
+    setCombineFor("");
     setSubject("wallet");
     setVoter("none");
     setTyped("");
@@ -97,13 +98,16 @@ export function RegistrationPrototype() {
   };
   const pickSource = (next: Source) => {
     setSource(next);
-    setCombine(false);
+    setCombineFor("");
   };
 
   const ownsSafe = scenario === "owner" && safesFound;
   // A tick counts only while its offer shows: under a typed address, with ARB to move.
   const delegating =
-    combine && source === "another" && typed !== "" && held > 0;
+    combineFor !== "" &&
+    combineFor === typed &&
+    source === "another" &&
+    held > 0;
   const forSafe = ownsSafe && subject === "safe";
   const safeNamesWallet = scenario !== "owner";
   const walletNamesSafe = scenario === "paired";
@@ -138,7 +142,7 @@ export function RegistrationPrototype() {
               variant={holding === h.key ? "default" : "outline"}
               onClick={() => {
                 setHolding(h.key);
-                setCombine(false);
+                setCombineFor("");
               }}
             >
               {h.label}
@@ -382,8 +386,10 @@ export function RegistrationPrototype() {
                         <label className="mt-3 flex cursor-pointer gap-2.5 text-sm">
                           <input
                             type="checkbox"
-                            checked={combine}
-                            onChange={(e) => setCombine(e.target.checked)}
+                            checked={combineFor === typed}
+                            onChange={(e) =>
+                              setCombineFor(e.target.checked ? typed : "")
+                            }
                             className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
                           />
                           <span>
@@ -417,6 +423,7 @@ export function RegistrationPrototype() {
                 source={source}
                 delegating={delegating}
                 held={held}
+                safeKnown={scenario !== "owner" || ownsSafe}
               />
             </dd>
           </dl>
@@ -539,12 +546,14 @@ function AfterThis({
   source,
   delegating,
   held,
+  safeKnown,
 }: {
   forSafe: boolean;
   voter: Voter;
   source: Source;
   delegating: boolean;
   held: number;
+  safeKnown: boolean;
 }) {
   if (forSafe) {
     return (
@@ -587,7 +596,15 @@ function AfterThis({
     source === "own"
       ? [
           { part: "yours", value: OWN, label: "Your voting power" },
-          { part: "unused", value: SAFE_VOTES, label: "Safe's, not used" },
+          ...(safeKnown
+            ? [
+                {
+                  part: "unused" as const,
+                  value: SAFE_VOTES,
+                  label: "Safe's, not used",
+                },
+              ]
+            : []),
         ]
       : source === "safe"
         ? [
@@ -599,7 +616,7 @@ function AfterThis({
             { part: "theirs", value: SAFE_VOTES, label: "Safe's" },
           ]
         : [];
-  const total = OWN + SAFE_VOTES;
+  const total = parts.reduce((sum, p) => sum + p.value, 0);
   return (
     <div className="space-y-2.5">
       <div className="grid gap-2 sm:grid-cols-2">
@@ -636,15 +653,17 @@ function AfterThis({
                 ["theirs", "Safe's voting power"],
                 ["unused", "Not used on Ethereum"],
               ] as const
-            ).map(([part, label]) => (
-              <li key={part} className="flex items-center gap-1.5">
-                <span
-                  aria-hidden
-                  className={`h-2 w-3 rounded-full ${PART_CLASS[part]}`}
-                />
-                {label}
-              </li>
-            ))}
+            )
+              .filter(([part]) => safeKnown || part === "yours")
+              .map(([part, label]) => (
+                <li key={part} className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className={`h-2 w-3 rounded-full ${PART_CLASS[part]}`}
+                  />
+                  {label}
+                </li>
+              ))}
           </ul>
         </div>
       )}

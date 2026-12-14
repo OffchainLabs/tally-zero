@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,10 +35,13 @@ const deployment = {
 
 type Props = { h: number | null | undefined; id?: string };
 
-function mount(hint: number | null | undefined, id?: string) {
-  const client = new QueryClient({
+function mount(
+  hint: number | null | undefined,
+  id?: string,
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  });
+  })
+) {
   const initialProps: Props = { h: hint, id };
   return renderHook(
     ({ h, id = "42" }: Props) => useVerifiedProposal(id, deployment, h),
@@ -71,6 +78,7 @@ it("passes the indexer's creation block and the L1 block range to the check", as
       chunk: BigInt(2_000),
       createdBlockHint: BigInt(70_000),
       signal: expect.any(AbortSignal),
+      willRetry: true,
     }
   );
 });
@@ -87,6 +95,7 @@ it("waits for the indexer entry, then checks without a hint when it has none", a
     chunk: BigInt(1_000),
     createdBlockHint: null,
     signal: expect.any(AbortSignal),
+    willRetry: true,
   });
 });
 
@@ -160,6 +169,22 @@ it("does not retry a scan that found no event", async () => {
   expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
 });
 
+it("does not check again when the window regains focus after a failed check", async () => {
+  mocks.verifyProposal.mockRejectedValue(
+    new ProposalNotFoundError(BigInt(42), deployment.governor)
+  );
+  const { result } = mount(null);
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  try {
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    focusManager.setFocused(undefined);
+  }
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+});
+
 it("retries a read that failed", async () => {
   mocks.verifyProposal.mockRejectedValue(new Error("rate limited"));
   const { result, unmount } = mount(null);
@@ -168,6 +193,21 @@ it("retries a read that failed", async () => {
   expect(result.current.isPending).toBe(true);
   expect(result.current.isError).toBe(false);
   unmount();
+});
+
+it("tells each attempt whether another follows it", async () => {
+  mocks.verifyProposal.mockRejectedValue(
+    new ProposalNotFoundError(BigInt(42), deployment.governor, true)
+  );
+  const { result } = mount(
+    70_000,
+    undefined,
+    new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+  );
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(
+    mocks.verifyProposal.mock.calls.map((call) => call[3].willRetry)
+  ).toEqual([true, true, false]);
 });
 
 it("aborts the check when the page goes away", async () => {
@@ -229,6 +269,8 @@ describe("with the real check against an RPC that lags the indexer", () => {
       ranges,
       getBlockNumber: async () =>
         BigInt(heads[Math.min(reads++, heads.length - 1)]!),
+      // The governor's state(id): it knows every id here
+      readContract: async () => 1,
       getContractEvents: async ({
         fromBlock,
         toBlock,
@@ -276,6 +318,28 @@ describe("with the real check against an RPC that lags the indexer", () => {
     expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
     expect(result.current.data?.proposal.createdBlock).toBe(BigInt(CREATED));
     expect(l1.ranges.at(-1)).toEqual([BigInt(CREATED), BigInt(CREATED)]);
+  });
+
+  it("does not scan below a head that is behind the hint before the last attempt", async () => {
+    const quickRetries = () =>
+      new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+
+    // The RPC catches up on the second attempt: one log read in all
+    const catchingUp = lagging([CREATED - 1, CREATED - 1, CREATED]);
+    mocks.l1 = catchingUp;
+    const first = mount(CREATED, id.toString(), quickRetries());
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(catchingUp.ranges).toEqual([[BigInt(CREATED), BigInt(CREATED)]]);
+    first.unmount();
+
+    // It never catches up: only the last of three attempts scans
+    mocks.verifyProposal.mockClear();
+    const behind = lagging([CREATED - 1]);
+    mocks.l1 = behind;
+    const second = mount(CREATED, id.toString(), quickRetries());
+    await waitFor(() => expect(second.result.current.isError).toBe(true));
+    expect(mocks.verifyProposal).toHaveBeenCalledTimes(3);
+    expect(behind.ranges).toEqual([[BigInt(0), BigInt(CREATED - 1)]]);
   });
 
   it("does not retry a miss whose range covered the hint, or one with no hint", async () => {
