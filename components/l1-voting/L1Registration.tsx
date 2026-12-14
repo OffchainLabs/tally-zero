@@ -1573,11 +1573,25 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </span>{" "}
               Ethereum can use this step about {ARBITRUM_CONFIRMATION_DAYS} days
               after the transaction on Arbitrum One (up to{" "}
-              {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed).
-              Until then, votes from {E} on Ethereum can&apos;t use {A}&apos;s
-              voting power. For a proposal voted on Ethereum that&apos;s already
-              up, do this within {PAIRING_WINDOW_DAYS} days of its creation, or
-              it won&apos;t count for that proposal.
+              {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed).{" "}
+              {pairing.arbitrumSigns && !sameWallet ? (
+                // An address with its own key can sign for the Ethereum wallet on each proposal.
+                <>
+                  Until then, votes from {E} on Ethereum use {A}&apos;s voting
+                  power only on proposals {A} signs for, with the signing link
+                  from the vote panel.
+                </>
+              ) : (
+                <>
+                  Until then, votes from {E} on Ethereum can&apos;t use {A}
+                  &apos;s voting power. For a proposal voted on Ethereum
+                  that&apos;s already up, do this within {
+                    PAIRING_WINDOW_DAYS
+                  }{" "}
+                  days of its creation, or it won&apos;t count for that
+                  proposal.
+                </>
+              )}
             </span>
           </p>
           {replacesArbitrumSide && (

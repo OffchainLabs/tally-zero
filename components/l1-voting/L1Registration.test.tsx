@@ -615,6 +615,10 @@ describe("pairing states", () => {
     expect(
       screen.getByTestId("l1-reg-step-arbitrum").getAttribute("data-state")
     ).toBe("now");
+    // Step 1's wait note agrees: until then the EOA signs per proposal.
+    expect(screen.getByTestId("l1-reg-step1-wait").textContent).toMatch(
+      /Until then, votes from Connected wallet on Ethereum use 0x\S+'s voting power only on proposals 0x\S+ signs for, with the signing link from the vote panel\.$/
+    );
   });
 
   it("shows a working pairing as current and done, and picking its own voting power undoes it on Ethereum", async () => {
@@ -1425,9 +1429,12 @@ describe("pairing states", () => {
     expect(wait.textContent).toMatch(
       /about 7 days after the transaction on Arbitrum One \(up to 14 if confirmation is delayed\)\./
     );
+    // This wallet signs with its own key, so until then it can sign for the Ethereum wallet on
+    // each proposal.
     expect(wait.textContent).toMatch(
-      /Until then, votes from 0x.* on Ethereum can't use .*'s voting power\. For a proposal voted on Ethereum that's already up, do this within 3 days of its creation, or it won't count for that proposal\./
+      /Until then, votes from 0x.* on Ethereum use Connected wallet's voting power only on proposals Connected wallet signs for, with the signing link from the vote panel\.$/
     );
+    expect(wait.textContent).not.toMatch(/can't use|won't count/);
     expect(
       wait.querySelector('[data-testid="l1-reg-how-ethereum-reads"]')
     ).not.toBeNull();
@@ -1438,6 +1445,16 @@ describe("pairing states", () => {
       expect(screen.getByTestId("l1-reg-l2-claim").textContent).toBe("Done.")
     );
     expect(screen.queryByTestId("l1-reg-step1-wait")).toBeNull();
+  });
+
+  it("says a Safe's step 1 must come before the votes it's for", async () => {
+    mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: VOTER });
+    renderPage();
+    expect(
+      (await screen.findByTestId("l1-reg-step1-wait")).textContent
+    ).toMatch(
+      /Until then, votes from 0x.* on Ethereum can't use 0x5afe.*'s voting power\. For a proposal voted on Ethereum that's already up, do this within 3 days of its creation, or it won't count for that proposal\.$/i
+    );
   });
 
   it("says when a done step 1 isn't confirmed on Ethereum yet, and how long that takes", async () => {
