@@ -1613,7 +1613,7 @@ describe("pairing states", () => {
       expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
     });
 
-    it("not for a Safe this wallet doesn't sign for: it says how", async () => {
+    it("not for a Safe this wallet is not a signer of: it says how", async () => {
       const M = BigInt(10) ** BigInt(24);
       connect(VOTER);
       chain.votes.set(VOTER.toLowerCase(), BigInt(100) * M);
@@ -1629,7 +1629,7 @@ describe("pairing states", () => {
       expect(
         (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
       ).toBe(
-        'This wallet doesn\'t sign for this Safe. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
+        'This wallet is not a signer of this Safe. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
       );
       expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
     });

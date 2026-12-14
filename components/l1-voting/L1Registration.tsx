@@ -1422,7 +1422,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         <span>
           {isOwner
             ? "This Safe has other signers."
-            : "This wallet doesn't sign for this Safe."}{" "}
+            : "This wallet is not a signer of this Safe."}{" "}
           To also delegate the ARB you hold to it, enter its address under
           &quot;Another Arbitrum One address…&quot;.
         </span>
