@@ -135,3 +135,20 @@ describe("RegistrationPrototype Safes", () => {
     expect(screen.queryByText(/^Delegate the/)).toBeNull();
   });
 });
+
+describe("RegistrationPrototype Safe segment of the bar", () => {
+  it("leaves the Safe out of the bar until Find my Safes is clicked", () => {
+    render(<RegistrationPrototype />);
+    click("Owns a Safe that names nobody");
+    expect(screen.getByRole("img").getAttribute("aria-label")).not.toMatch(
+      /Safe/
+    );
+    expect(screen.queryByText("Safe's voting power")).toBeNull();
+
+    click("Find my Safes");
+    expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(
+      /Safe's, not used: 5M ARB/
+    );
+    expect(screen.getByText("Safe's voting power")).toBeTruthy();
+  });
+});

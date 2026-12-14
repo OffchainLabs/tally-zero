@@ -423,6 +423,7 @@ export function RegistrationPrototype() {
                 source={source}
                 delegating={delegating}
                 held={held}
+                safeKnown={scenario !== "owner" || ownsSafe}
               />
             </dd>
           </dl>
@@ -545,12 +546,14 @@ function AfterThis({
   source,
   delegating,
   held,
+  safeKnown,
 }: {
   forSafe: boolean;
   voter: Voter;
   source: Source;
   delegating: boolean;
   held: number;
+  safeKnown: boolean;
 }) {
   if (forSafe) {
     return (
@@ -593,7 +596,15 @@ function AfterThis({
     source === "own"
       ? [
           { part: "yours", value: OWN, label: "Your voting power" },
-          { part: "unused", value: SAFE_VOTES, label: "Safe's, not used" },
+          ...(safeKnown
+            ? [
+                {
+                  part: "unused" as const,
+                  value: SAFE_VOTES,
+                  label: "Safe's, not used",
+                },
+              ]
+            : []),
         ]
       : source === "safe"
         ? [
@@ -605,7 +616,7 @@ function AfterThis({
             { part: "theirs", value: SAFE_VOTES, label: "Safe's" },
           ]
         : [];
-  const total = OWN + SAFE_VOTES;
+  const total = parts.reduce((sum, p) => sum + p.value, 0);
   return (
     <div className="space-y-2.5">
       <div className="grid gap-2 sm:grid-cols-2">
@@ -642,15 +653,17 @@ function AfterThis({
                 ["theirs", "Safe's voting power"],
                 ["unused", "Not used on Ethereum"],
               ] as const
-            ).map(([part, label]) => (
-              <li key={part} className="flex items-center gap-1.5">
-                <span
-                  aria-hidden
-                  className={`h-2 w-3 rounded-full ${PART_CLASS[part]}`}
-                />
-                {label}
-              </li>
-            ))}
+            )
+              .filter(([part]) => safeKnown || part === "yours")
+              .map(([part, label]) => (
+                <li key={part} className="flex items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className={`h-2 w-3 rounded-full ${PART_CLASS[part]}`}
+                  />
+                  {label}
+                </li>
+              ))}
           </ul>
         </div>
       )}
