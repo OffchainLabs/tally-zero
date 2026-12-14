@@ -108,6 +108,8 @@ const mocks = vi.hoisted(() => ({
   ownersGate: null as Promise<void> | null,
   /** While true, Safe.getOwners rejects. */
   failOwners: false,
+  /** Safe.getOwners reads started so far. */
+  ownersReads: 0,
   /** The wallet's network, if not the one each step needs. */
   walletChainId: null as number | null,
 }));
@@ -195,6 +197,7 @@ vi.mock("wagmi", () => ({
         return map.get(args![0]!.toLowerCase()) ?? zeroAddress;
       }
       if (functionName === "getOwners") {
+        mocks.ownersReads++;
         if (mocks.ownersGate) await mocks.ownersGate;
         if (mocks.failOwners) throw new Error("RPC rate limited");
         return chain.owners.get(address.toLowerCase()) ?? [];
@@ -313,6 +316,7 @@ beforeEach(() => {
   mocks.failClaimed = null;
   mocks.ownersGate = null;
   mocks.failOwners = false;
+  mocks.ownersReads = 0;
   mocks.walletChainId = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
@@ -1020,6 +1024,54 @@ describe("pairing states", () => {
     expect(
       await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
     ).toBeTruthy();
+  });
+
+  it("checks the Safes the service lists a few at a time, and lists ten until asked for more", async () => {
+    const listed = Array.from({ length: 12 }, (_, i) =>
+      getAddress(`0x5afe${(i + 1).toString(16).padStart(36, "0")}`)
+    );
+    for (const safe of listed) {
+      chain.code.set(safe.toLowerCase(), "0x6080");
+      chain.owners.set(safe.toLowerCase(), [ALICE]);
+    }
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async (url: string) =>
+      url === `${SERVICE}/api/v1/owners/${ALICE}/safes/`
+        ? json(200, { safes: listed })
+        : json(404)
+    );
+    let release = () => {};
+    mocks.ownersGate = new Promise<void>((r) => (release = r));
+    renderPage();
+    expect(await status()).toBe("same");
+    // Several owner reads run at once, not one after another, and not all of them at once.
+    await waitFor(() => expect(mocks.ownersReads).toBeGreaterThan(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(mocks.ownersReads).toBeLessThan(listed.length);
+    await act(async () => release());
+
+    const whose = () =>
+      within(screen.getByTestId("l1-reg-whose"))
+        .getAllByRole("radio")
+        .map((b) => b.getAttribute("data-testid"));
+    await waitFor(() => expect(whose()).toHaveLength(11));
+    expect(whose()).toEqual([
+      `l1-reg-whose-${ALICE.toLowerCase()}`,
+      ...listed.slice(0, 10).map((a) => `l1-reg-whose-${a.toLowerCase()}`),
+    ]);
+    expect(
+      screen
+        .getAllByTestId("l1-reg-source")
+        .map((row) => row.getAttribute("data-arbitrum"))
+    ).toEqual([ALICE, ...listed.slice(0, 10)]);
+    const more = screen.getByTestId("l1-reg-safes-more");
+    expect(more.textContent).toBe("Show more (2 not shown)");
+    fireEvent.click(more);
+    expect(whose()).toHaveLength(13);
+    expect(screen.getAllByTestId("l1-reg-source")).toHaveLength(13);
+    expect(screen.queryByTestId("l1-reg-safes-more")).toBeNull();
   });
 
   it("on the local chains, finds a Safe that has paired from the indexer's registrations", async () => {

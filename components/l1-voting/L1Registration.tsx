@@ -106,6 +106,11 @@ const TOKEN_DELEGATION_ABI = parseAbi([
 
 type Pair = { arbitrum: string; ethereum: string };
 
+/** Safes checked for ownership at once (two Arbitrum One reads each). */
+const SAFE_CHECK_BATCH = 5;
+/** Safes listed before "Show more". */
+const SAFES_SHOWN = 10;
+
 const asAddress = (value: string | null | undefined): Address | null =>
   value && isAddress(value) ? getAddress(value) : null;
 const nonZero = (value: Address | undefined | null): Address | null =>
@@ -347,23 +352,32 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ownedSafes = useQuery({
     queryKey: ["l1-voting", "owned-safes", address, safeCandidates],
     queryFn: async () => {
-      const owned: Address[] = [];
-      for (const safe of safeCandidates) {
+      const owns = async (safe: Address) => {
         try {
-          if (signsWithOwnKey(await l2!.getCode({ address: safe }))) continue;
+          if (signsWithOwnKey(await l2!.getCode({ address: safe })))
+            return false;
           const value = await l2!.readContract({
             address: safe,
             abi: SAFE_ABI,
             functionName: "getOwners",
           });
-          if (
+          return (
             Array.isArray(value) &&
             value.some((o) => isAddress(o) && isAddressEqual(o, address))
-          )
-            owned.push(safe);
+          );
         } catch {
           // A Safe that can't be read isn't offered.
+          return false;
         }
+      };
+      // A few at a time: the service's list for an owner has no cap.
+      const owned: Address[] = [];
+      for (let i = 0; i < safeCandidates.length; i += SAFE_CHECK_BATCH) {
+        const batch = safeCandidates.slice(i, i + SAFE_CHECK_BATCH);
+        const results = await Promise.all(batch.map(owns));
+        batch.forEach((safe, j) => {
+          if (results[j]) owned.push(safe);
+        });
       }
       return owned;
     },
@@ -371,6 +385,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
   const safes = useMemo(() => ownedSafes.data ?? [], [ownedSafes.data]);
+  const [safesShown, setSafesShown] = useState(SAFES_SHOWN);
   // "Also delegate the ARB you hold": ticked for this Arbitrum One address, so picking another
   // source unticks it.
   const [combineFor, setCombineFor] = useState<Address | null>(null);
@@ -692,14 +707,26 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             : todayStatus === "paired" || todayStatus === "signing",
       }
     : null;
+  // The Safes listed: the first ones found, and always the one on screen. "Show more" lists more.
+  const shownSafes = useMemo(
+    () =>
+      safes.filter(
+        (safe, i) =>
+          i < safesShown ||
+          (!!arbitrum && isAddressEqual(safe, arbitrum)) ||
+          (!!forSafe && isAddressEqual(safe, forSafe))
+      ),
+    [safes, safesShown, arbitrum, forSafe]
+  );
+  const hiddenSafes = safes.length - shownSafes.length;
   // Voting power now of every address the page lists: the Safes this wallet owns and the addresses
   // that named it.
   const listed = useMemo(() => {
     const out: Address[] = [];
-    for (const a of [...safes, ...namedBy])
+    for (const a of [...shownSafes, ...namedBy])
       if (!out.some((b) => isAddressEqual(a, b))) out.push(a);
     return out;
-  }, [safes, namedBy]);
+  }, [shownSafes, namedBy]);
   const { data: listedVotes } = useQuery({
     queryKey: ["l1-voting", "votes-now-listed", token, listed],
     queryFn: async () => {
@@ -1016,7 +1043,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     const viewing = actsForArbitrum && arbitrum ? arbitrum : address;
     const options = [
       { address, label: <>This wallet</> },
-      ...safes.map((safe) => ({
+      ...shownSafes.map((safe) => ({
         address: safe,
         label: <>Safe {shortenAddress(safe)}</>,
       })),
@@ -1058,6 +1085,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             );
           })}
         </div>
+        {hiddenSafes > 0 && (
+          <button
+            type="button"
+            data-testid="l1-reg-safes-more"
+            className="text-xs text-muted-foreground underline"
+            onClick={() => setSafesShown((n) => n + SAFES_SHOWN)}
+          >
+            Show more ({hiddenSafes} not shown)
+          </button>
+        )}
       </div>
     );
   };
@@ -1178,7 +1215,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       );
     for (const a of namedBy)
       addSource(a, nameOf(a), { text: "Named this wallet" });
-    for (const a of safes) addSource(a, nameOf(a), { text: "You own it" });
+    for (const a of shownSafes) addSource(a, nameOf(a), { text: "You own it" });
     if (arbitrum && !arbitrumIsWallet) {
       addSource(arbitrum, nameOf(arbitrum));
       if (
