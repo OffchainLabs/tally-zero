@@ -1014,8 +1014,8 @@ function VotePanel({
           </p>
           <p className="text-muted-foreground">
             Tell <Addr value={authorizeFor} on="ethereum" /> to open this
-            proposal: its panel shows step 3, pairing (once) and voting, ready
-            to go.
+            proposal from this same signing link: its panel then shows step 3,
+            pairing (once) and voting, ready to go.
           </p>
         </div>
       ) : voteTx ? (
@@ -1810,13 +1810,13 @@ function SigningLinkSteps({
     ),
     me === "voter" ? (
       <>
-        Come back here with this address to pair (once) and vote. This panel
-        updates by itself when {d} is done.
+        Once {d} is done, come back through the same link with this address to
+        pair (once) and vote. If you keep this page open, it updates by itself.
       </>
     ) : (
       <>
-        {v} opens this proposal, pairs with your address on Ethereum (once) and
-        votes.
+        {v} opens this proposal from this link, pairs with your address on
+        Ethereum (once) and votes.
       </>
     ),
   ];

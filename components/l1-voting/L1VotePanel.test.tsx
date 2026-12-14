@@ -1079,6 +1079,10 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     );
     expect(steps[1]!.textContent).toMatch(/opens the link, signs and submits/);
     expect(steps[2]!.textContent).toMatch(/pair \(once\) and vote/);
+    // The voter keeps its delegate only through the link: a plain visit reads its own votes.
+    expect(steps[2]!.textContent).toMatch(
+      /^3Once 0x0000\.\.\.00d1 is done, come back through the same link with this address to pair \(once\) and vote\./i
+    );
     // Pairing instead is the way out, and it says how long that takes.
     expect(
       screen.getByTestId("l1-vote-signing-steps").parentElement!.textContent
@@ -1193,6 +1197,9 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(signingSteps[1]!.textContent).toMatch(
       /Once you have, only 0x0000\.\.\.00b2 can vote with this voting power on this proposal, and that can't be undone\./
     );
+    expect(signingSteps[2]!.textContent).toMatch(
+      /^30x0000\.\.\.00b2 opens this proposal from this link, pairs/i
+    );
     await waitFor(() =>
       expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
         expect.anything(),
@@ -1218,6 +1225,10 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       (await screen.findByTestId("l1-vote-authorized")).textContent
     ).toMatch(
       /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
+    );
+    // Opened without the link, the voter's panel doesn't know this delegate.
+    expect(screen.getByTestId("l1-vote-authorized").textContent).toMatch(
+      /Tell 0x0000\.\.\.00b2 to open this proposal from this same signing link: its panel then shows step 3, pairing \(once\) and voting, ready to go\./
     );
     // Step 3 is the voter's: it is due, not done.
     expect(
