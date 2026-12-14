@@ -1169,7 +1169,8 @@ function VotingAs({
                 Votes from this address won&apos;t count on new proposals until
                 both sides name each other again.
               </>
-            )}
+            )}{" "}
+            A new pairing takes {PAIRING_WAIT} to count on Ethereum.
           </p>
           <Button asChild size="sm" variant="outline">
             <Link
@@ -1274,7 +1275,8 @@ function VotingAs({
             </button>
           )}
           <p className="text-muted-foreground">
-            Not paired yet? Pairing starts on Arbitrum One.{" "}
+            Not paired yet? Pairing starts on Arbitrum One and takes{" "}
+            {PAIRING_WAIT} to count on Ethereum.{" "}
             <Link
               href={REGISTRATION_PATH}
               data-testid="l1-vote-start-pairing"

@@ -640,6 +640,9 @@ describe("which delegate", () => {
     expect(notice.textContent).toMatch(
       /on Arbitrum One 0x0000\.\.\.00d1 names 0x0000\.\.\.00b2 as its Ethereum address/i
     );
+    expect(notice.textContent).toMatch(
+      /A new pairing takes about 7 days to count on Ethereum\./
+    );
     expect(screen.getByTestId("l1-vote-fix-link").getAttribute("href")).toBe(
       `/delegates/l1-registration?arbitrum=${DELEGATE}&ethereum=${VOTER}`
     );
@@ -731,6 +734,9 @@ describe("which delegate", () => {
     });
     expect(screen.queryByTestId("l1-vote-delegate-invalid")).toBeNull();
     // Pairing itself starts on Arbitrum One, on the registration page.
+    expect(screen.getByTestId("l1-vote-options").textContent).toMatch(
+      /Pairing starts on Arbitrum One and takes about 7 days to count on Ethereum\./
+    );
     expect(
       screen.getByTestId("l1-vote-start-pairing").getAttribute("href")
     ).toBe("/delegates/l1-registration");
