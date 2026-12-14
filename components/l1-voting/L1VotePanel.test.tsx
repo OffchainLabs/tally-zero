@@ -1441,6 +1441,35 @@ describe("before the snapshot locks", () => {
     );
   });
 
+  it("reads the preview again while the panel stays open, and stops once the snapshot's power shows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      chain.blocker = { code: "NOT_LOCKED" };
+      renderPanel();
+      expect((await screen.findByTestId("l1-vote-power-now")).textContent).toBe(
+        "2,500 ARB now"
+      );
+      mocks.readCurrentVotes.mockResolvedValue(
+        BigInt(500) * BigInt(10) ** BigInt(18)
+      );
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.getByTestId("l1-vote-power-now").textContent).toBe(
+        "500 ARB now"
+      );
+
+      // The first vote fixes the snapshot: the counted power replaces the preview, which stops.
+      chain.blocker = null;
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      await screen.findByTestId("l1-vote-power");
+      const reads = mocks.readCurrentVotes.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+      expect(mocks.readCurrentVotes.mock.calls.length).toBe(reads);
+      expect(screen.queryByTestId("l1-vote-power-now")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves the preview out when Arbitrum One can't be read, and keeps the rest", async () => {
     chain.blocker = { code: "NOT_LOCKED" };
     mocks.readCurrentVotes.mockRejectedValue(new Error("rate limited"));

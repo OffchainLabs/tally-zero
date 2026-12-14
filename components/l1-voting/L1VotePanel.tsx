@@ -544,6 +544,8 @@ function VotePanel({
       !!forDelegate &&
       !stopReason,
     staleTime: 60_000,
+    // Delegations can move while the panel is open. Off once the snapshot's power shows.
+    refetchInterval: 60_000,
     retry: 1,
   });
 
