@@ -627,7 +627,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       ]);
       return { balance, delegatesTo };
     },
-    enabled: !!l2 && !!token && !!ownVotes,
+    enabled: !!l2 && !!token && ownVotes !== undefined,
   });
   // What the pair's Ethereum side votes with on Ethereum today, before this pair: the Arbitrum One
   // address it names there, or itself when it names none (the vote panel falls back to the voter).

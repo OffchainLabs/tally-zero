@@ -1099,6 +1099,27 @@ describe("pairing states", () => {
     expect(barParts().map(([part]) => part)).toEqual(["yours", "unused"]);
   });
 
+  it("marks combining done when all the wallet's voting power went to the Safe", async () => {
+    const M = BigInt(10) ** BigInt(24);
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    // It holds 80M and delegates all of it to the Safe; nobody delegates to it.
+    chain.votes.set(ALICE.toLowerCase(), BigInt(0));
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
+    chain.delegatesTo.set(ALICE.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    await status();
+    fireEvent.click(await source(SAFE));
+    expect(
+      (await screen.findByTestId("l1-reg-combine-done")).textContent
+    ).toMatch(
+      /^You delegate the 80M ARB you hold to 0x5afe.*, so you vote on Ethereum with both\.$/i
+    );
+    expect(
+      screen.getByTestId("l1-reg-step-delegate").getAttribute("data-state")
+    ).toBe("done");
+  });
+
   it("offers nothing to combine when the wallet has no voting power", async () => {
     mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.votes.set(ALICE.toLowerCase(), BigInt(0));
