@@ -411,6 +411,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // The side being chosen, and what's typed for it. The pair changes only on Continue.
   const [choosing, setChoosing] = useState<Side | null>(null);
   const [typed, setTyped] = useState("");
+  // "Change" on Voting wallet empties the Ethereum side to choose another. Until the pair changes
+  // again, Cancel puts back the pair and the saved draft from before.
+  const [beforeChange, setBeforeChange] = useState<{
+    changed: Pair;
+    userPair: Pair | null;
+    draft: Pair | null;
+  } | null>(null);
   // The Arbitrum One address last entered under "Another Arbitrum One address…".
   const [typedArbitrum, setTypedArbitrum] = useState<Address | null>(null);
   // Step 1 replacing the Arbitrum address's current claim waits for a confirm, per pair.
@@ -571,6 +578,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
 
   const arbitrum = asAddress(pair?.arbitrum);
   const ethereum = asAddress(pair?.ethereum);
+  const restorable =
+    beforeChange && userPair === beforeChange.changed ? beforeChange : null;
   const {
     data: pairing,
     error: pairingError,
@@ -1096,12 +1105,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           >
             Continue
           </Button>
-          {pair[side] !== "" && (
+          {(pair[side] !== "" || (side === "ethereum" && restorable)) && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
               onClick={() => {
+                if (side === "ethereum" && restorable) {
+                  setUserPair(restorable.userPair);
+                  if (restorable.draft) saveDraft(restorable.draft);
+                  else clearDraft();
+                  setBeforeChange(null);
+                }
                 setChoosing(null);
                 setTyped("");
               }}
@@ -2190,12 +2205,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       data-testid="l1-reg-l1-voter-change"
                       title="Let another Ethereum wallet vote with the voting power picked below"
                       className="ml-auto text-xs text-muted-foreground underline"
-                      onClick={() =>
-                        choose("ethereum", {
+                      onClick={() => {
+                        const changed = {
                           arbitrum: arbitrum ?? address,
                           ethereum: "",
-                        })
-                      }
+                        };
+                        setBeforeChange({
+                          changed,
+                          userPair,
+                          draft: loadDraft(),
+                        });
+                        choose("ethereum", changed);
+                      }}
                       disabled={!!busy}
                     >
                       Change

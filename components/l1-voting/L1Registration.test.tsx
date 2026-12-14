@@ -2113,6 +2113,43 @@ describe("pairing states", () => {
     );
   });
 
+  describe("Cancel after Change on the voting wallet puts the pair back", () => {
+    it("for a source this wallet doesn't sign for", async () => {
+      connect(VOTER);
+      chain.l2.set(SAFE.toLowerCase(), VOTER);
+      mocks.registrations.mockResolvedValue([
+        { l2Delegate: SAFE, l1Address: VOTER },
+      ]);
+      renderPage();
+      expect(await status()).toBe("same");
+      fireEvent.click(await source(SAFE));
+      await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
+      fireEvent.click(screen.getByTestId("l1-reg-l1-voter-change"));
+      await screen.findByTestId("l1-reg-l1-voter-input");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(shown("l1-reg-l1-voter")).toBe(VOTER));
+      expect(shown("l1-reg-delegate")).toBe(SAFE);
+      expect(screen.queryByTestId("l1-reg-l1-voter-input")).toBeNull();
+      expect((await source(SAFE)).getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByTestId("l1-reg-today")).toBeTruthy();
+      expect(
+        JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
+      ).toEqual({ arbitrum: SAFE, ethereum: VOTER });
+    });
+
+    it("for the wallet's own voting power, with nothing saved", async () => {
+      connect(VOTER);
+      renderPage();
+      expect(await status()).toBe("same");
+      fireEvent.click(screen.getByTestId("l1-reg-l1-voter-change"));
+      await screen.findByTestId("l1-reg-l1-voter-input");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(async () => expect(await status()).toBe("same"));
+      expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+      expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+    });
+  });
+
   it("a same-address wallet changes nothing until it lets another wallet vote with its voting power", async () => {
     connect(VOTER);
     renderPage();
