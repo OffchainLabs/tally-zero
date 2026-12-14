@@ -345,11 +345,24 @@ function VotePanel({
   // re-pair an address that names a Safe.
   const linkedDelegate =
     claimedOnL1 && claimedOnL1 !== zeroAddress ? getAddress(claimedOnL1) : null;
+  // The voter opened its own signing link (a reload, or a new tab): the link's delegate is its
+  // choice until it pairs on Ethereum. Only a preselection; the reads decide what is offered.
+  const signLinkDelegate =
+    activeSignLink &&
+    address &&
+    isAddressEqual(activeSignLink.voter, address) &&
+    !isAddressEqual(activeSignLink.delegate, address)
+      ? activeSignLink.delegate
+      : null;
   const forDelegate: Address | null = authorizeFor
     ? (address ?? null)
     : claimStatus !== "success"
       ? null
-      : (linkedDelegate ?? typedDelegate ?? address ?? null);
+      : (linkedDelegate ??
+        typedDelegate ??
+        signLinkDelegate ??
+        address ??
+        null);
   // Authorizing, the connected EOA delegate proves for another Ethereum address.
   const voter: Address | undefined = authorizeFor ?? address;
   // Both sides of the pairing, read now: for a linked delegate, on Arbitrum One it has to name

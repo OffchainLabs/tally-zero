@@ -1103,6 +1103,43 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     ).toBe(true);
   });
 
+  it("keeps the link's delegate for a voter that opens its own link before pairing on Ethereum", async () => {
+    // The delegate has signed and proven for VOTER; VOTER names nobody on Ethereum yet.
+    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    window.history.replaceState(
+      null,
+      "",
+      `/proposal/7?l1SignFor=${VOTER}&l1Delegate=${DELEGATE}`
+    );
+    renderPanel();
+    expect((await screen.findByTestId("l1-vote-as")).textContent).toMatch(
+      /with the votes delegated to 0x0000\.\.\.00d1 on Arbitrum One\. Change$/i
+    );
+    await waitFor(() =>
+      expect(
+        [...screen.getByTestId("l1-vote-steps").querySelectorAll("li")].map(
+          (li) => li.getAttribute("data-status")
+        )
+      ).toEqual(["before", "before", "todo", "todo"])
+    );
+    expect(mocks.readLaterVote).toHaveBeenCalled();
+    expect(
+      mocks.readLaterVote.mock.calls.every(
+        ([, i]) => i.delegate === DELEGATE && i.l1Voter === VOTER
+      )
+    ).toBe(true);
+
+    // The chain decides: the voter can still pick its own votes.
+    fireEvent.click(screen.getByTestId("l1-vote-change"));
+    fireEvent.click(screen.getByTestId("l1-vote-use-own"));
+    await waitFor(() =>
+      expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ delegate: VOTER, l1Voter: VOTER })
+      )
+    );
+  });
+
   it("says whose signing link it is when another wallet opens it", async () => {
     window.history.replaceState(
       null,
