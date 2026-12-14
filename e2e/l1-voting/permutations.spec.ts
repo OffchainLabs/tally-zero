@@ -21,7 +21,11 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
 
 import { recordedPage, saveVideos, type Wallet } from "./recording";
-import { chooseSide, pairWithNamer } from "./registration-page";
+import {
+  chooseSide,
+  pairWithNamer,
+  prepareSafeStep1,
+} from "./registration-page";
 import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
@@ -326,7 +330,7 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
 
   async function safeClaim(l1Voter: string) {
     await chooseSide(owner, "l1-reg-l1-voter", l1Voter);
-    await owner.getByTestId("l1-reg-safe-prepare").click();
+    await prepareSafeStep1(owner);
     const hash = (await owner
       .getByTestId("safe-tx-hash")
       .textContent())!.trim();

@@ -19,7 +19,11 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
-import { chooseSide, pairWithNamer } from "./registration-page";
+import {
+  chooseSide,
+  pairWithNamer,
+  prepareSafeStep1,
+} from "./registration-page";
 import {
   INDEXER_REPO,
   scenario,
@@ -105,7 +109,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
   );
   await chooseSide(owner, "l1-reg-delegate", safe);
   await chooseSide(owner, "l1-reg-l1-voter", safeVoter.address);
-  await owner.getByTestId("l1-reg-safe-prepare").click();
+  await prepareSafeStep1(owner);
   const safeTxHash = (await owner
     .getByTestId("safe-tx-hash")
     .textContent())!.trim();
