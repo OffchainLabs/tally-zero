@@ -27,3 +27,16 @@ describe("RegistrationPrototype address inputs", () => {
     expect(screen.getByPlaceholderText("0x…")).toHaveProperty("value", "");
   });
 });
+
+describe("RegistrationPrototype bar labels", () => {
+  it("labels the unused segment as voting power, not as ARB the wallet owns", () => {
+    render(<RegistrationPrototype />);
+    click("All 100M delegated to it by others");
+    fireEvent.click(screen.getByRole("radio", { name: /Safe 0x8Df5…5c9B/ }));
+    const bar = screen.getByRole("img");
+    expect(bar.getAttribute("aria-label")).toMatch(
+      /^Your voting power, not used: 100M ARB;/
+    );
+    expect(bar.getAttribute("aria-label")).not.toMatch(/Yours/);
+  });
+});
