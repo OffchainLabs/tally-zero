@@ -3,6 +3,7 @@
 import {
   decodeActions,
   type DecodedCall,
+  ProposalNotFoundError,
   type VerifiedProposal,
   verifyProposal,
 } from "@/lib/l1-voting/proposal";
@@ -59,7 +60,7 @@ export function useVerifiedProposal(
       l1ChunkSize,
       hint,
     ],
-    queryFn: async (): Promise<ProposalVerification> => {
+    queryFn: async ({ signal }): Promise<ProposalVerification> => {
       const proposal = await verifyProposal(
         l1!,
         deployment!,
@@ -67,6 +68,7 @@ export function useVerifiedProposal(
         {
           chunk: BigInt(Math.max(1, Math.floor(l1ChunkSize))),
           createdBlockHint: hint === null ? null : BigInt(hint),
+          signal,
         }
       );
       return { proposal, actions: decodeActions(proposal) };
@@ -74,6 +76,8 @@ export function useVerifiedProposal(
     enabled:
       !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,
-    retry: 2,
+    // A scan that found no event would find none again; only read errors are worth a retry.
+    retry: (failureCount, error) =>
+      failureCount < 2 && !(error instanceof ProposalNotFoundError),
   });
 }

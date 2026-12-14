@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
 import { useVerifiedProposal } from "./use-l1-voting-trust";
@@ -63,7 +64,11 @@ it("passes the indexer's creation block and the L1 block range to the check", as
     mocks.l1,
     deployment,
     BigInt(42),
-    { chunk: BigInt(2_000), createdBlockHint: BigInt(70_000) }
+    {
+      chunk: BigInt(2_000),
+      createdBlockHint: BigInt(70_000),
+      signal: expect.any(AbortSignal),
+    }
   );
 });
 
@@ -78,6 +83,7 @@ it("waits for the indexer entry, then checks without a hint when it has none", a
   expect(mocks.verifyProposal.mock.calls[0][3]).toEqual({
     chunk: BigInt(1_000),
     createdBlockHint: null,
+    signal: expect.any(AbortSignal),
   });
 });
 
@@ -92,4 +98,34 @@ it("drops a hint that isn't a block number", async () => {
   const { result } = mount(-1);
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(mocks.verifyProposal.mock.calls[0][3].createdBlockHint).toBeNull();
+});
+
+it("does not retry a scan that found no event", async () => {
+  mocks.verifyProposal.mockRejectedValue(
+    new ProposalNotFoundError(BigInt(42), deployment.governor)
+  );
+  const { result } = mount(null);
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.error).toBeInstanceOf(ProposalNotFoundError);
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+});
+
+it("retries a read that failed", async () => {
+  mocks.verifyProposal.mockRejectedValue(new Error("rate limited"));
+  const { result, unmount } = mount(null);
+  await waitFor(() => expect(result.current.failureCount).toBe(1));
+  // Waiting out the retry delay, not settled as an error
+  expect(result.current.isPending).toBe(true);
+  expect(result.current.isError).toBe(false);
+  unmount();
+});
+
+it("aborts the check when the page goes away", async () => {
+  mocks.verifyProposal.mockReturnValue(new Promise(() => {}));
+  const { unmount } = mount(null);
+  await waitFor(() => expect(mocks.verifyProposal).toHaveBeenCalledTimes(1));
+  const { signal } = mocks.verifyProposal.mock.calls[0][3];
+  expect(signal.aborted).toBe(false);
+  unmount();
+  expect(signal.aborted).toBe(true);
 });

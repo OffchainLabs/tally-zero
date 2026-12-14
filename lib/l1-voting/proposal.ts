@@ -57,6 +57,17 @@ export async function scanBack<T>(
   return undefined;
 }
 
+/**
+ * No ProposalCreated event for the id between the governor's deploy block and the head. Reading
+ * the same range again finds nothing new, so callers should not retry it.
+ */
+export class ProposalNotFoundError extends Error {
+  constructor(proposalId: bigint, governor: Address) {
+    super(`no ProposalCreated event for proposal ${proposalId} on ${governor}`);
+    this.name = "ProposalNotFoundError";
+  }
+}
+
 /** OpenZeppelin Governor.hashProposal. */
 export function hashProposal(
   targets: readonly Address[],
@@ -82,20 +93,31 @@ export function hashProposal(
 /**
  * The proposal's content from its ProposalCreated event. Looks in `createdBlockHint` first (the
  * indexer's record of the block), then scans back from the head to the governor's deploy block in
- * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. Throws if no event
- * matches, or if the event's content does not hash to the proposal id (an RPC returning forged
- * logs). Only the targets, values, calldatas and description are proven that way; the proposer,
- * startBlock and endBlock are the log's, unchecked.
+ * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. Throws
+ * ProposalNotFoundError if no event matches, and a plain Error if the event's content does not
+ * hash to the proposal id (an RPC returning forged logs). Only the targets, values, calldatas and
+ * description are proven that way; the proposer, startBlock and endBlock are the log's,
+ * unchecked. An aborted `signal` stops the scan before its next log read.
  */
 export async function verifyProposal(
   l1: PublicClient,
   deployment: Pick<PinnedDeployment, "governor" | "governorDeployBlock">,
   proposalId: bigint,
-  scan: { chunk: bigint; createdBlockHint?: bigint | null }
+  scan: {
+    chunk: bigint;
+    createdBlockHint?: bigint | null;
+    signal?: AbortSignal;
+  }
 ): Promise<VerifiedProposal> {
-  const head = await l1.getBlockNumber();
-  const created = async (fromBlock: bigint, toBlock: bigint) =>
-    (
+  const hint = scan.createdBlockHint;
+  let head = await l1.getBlockNumber();
+  // The indexer's node can be a block ahead of this RPC, or the head can come from viem's cache.
+  // Read it once more, uncached, before giving up on the hint.
+  if (hint != null && hint > head)
+    head = await l1.getBlockNumber({ cacheTime: 0 });
+  const created = async (fromBlock: bigint, toBlock: bigint) => {
+    scan.signal?.throwIfAborted();
+    return (
       await l1.getContractEvents({
         address: deployment.governor,
         abi: L1ArbitrumGovernorAbi,
@@ -105,7 +127,7 @@ export async function verifyProposal(
         strict: true,
       })
     ).filter((l) => l.args.proposalId === proposalId);
-  const hint = scan.createdBlockHint;
+  };
   const hinted =
     hint != null && hint >= deployment.governorDeployBlock && hint <= head
       ? (await created(hint, hint)).at(-1)
@@ -117,10 +139,7 @@ export async function verifyProposal(
       scan.chunk,
       created
     ));
-  if (!log)
-    throw new Error(
-      `no ProposalCreated event for proposal ${proposalId} on ${deployment.governor}`
-    );
+  if (!log) throw new ProposalNotFoundError(proposalId, deployment.governor);
   const {
     proposer,
     targets,
