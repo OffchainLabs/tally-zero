@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
@@ -44,6 +44,9 @@ import { extractProposalTitle, truncateText } from "@/lib/text-utils";
 import { cn } from "@/lib/utils";
 
 type L1ProposalTab = "description" | "actions" | "stages" | "voters";
+
+/** How long the Ethereum check waits for the indexer's creation block before starting without it. */
+const INDEXER_HINT_WAIT_MS = 3_000;
 
 /**
  * The detail page of a proposal on the L1 voting governor. Tallies, voters and
@@ -101,15 +104,26 @@ function L1ProposalPageBody({
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
   // The indexer's creation block only says where to look first; the content is still checked
-  // against the proposal id. Wait for the entry so the search doesn't start without it.
+  // against the proposal id. Wait briefly for the entry so the search can start there, but not
+  // through the indexer's retries when it is down.
+  const [hintWaitOverFor, setHintWaitOverFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isLoading) return;
+    const timer = setTimeout(
+      () => setHintWaitOverFor(proposalId),
+      INDEXER_HINT_WAIT_MS
+    );
+    return () => clearTimeout(timer);
+  }, [isLoading, proposalId]);
+  const waitForHint = isLoading && hintWaitOverFor !== proposalId;
   const verification = useVerifiedProposal(
     proposalId,
     deployment,
-    isLoading ? undefined : (entry?.createdAtBlock ?? null)
+    waitForHint ? undefined : (entry?.createdAtBlock ?? null)
   );
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
-  // vote panel never uses the indexer, so a delegate can vote while it is down.
+  // vote panel uses the indexer only to suggest delegates, so a delegate can vote while it is down.
   const view = l1ProposalView({
     proposalId,
     entry,

@@ -604,7 +604,7 @@ describe("which delegate", () => {
     expect(screen.queryByTestId("l1-vote-choose-delegate")).toBeNull();
   });
 
-  it("offers a delegate that named this address on Arbitrum One, and votes for it once picked", async () => {
+  it("offers a delegate the indexer suggests, and votes for it once picked", async () => {
     mocks.registrations.mockResolvedValue([
       { l2Delegate: DELEGATE.toLowerCase(), l1Address: VOTER.toLowerCase() },
       { l2Delegate: addr(0xe1), l1Address: OTHER_ACCOUNT },
@@ -615,6 +615,9 @@ describe("which delegate", () => {
     expect(offers.map((b) => b.getAttribute("data-delegate"))).toEqual([
       DELEGATE,
     ]);
+    expect(screen.getByTestId("l1-vote-suggested").textContent).toMatch(
+      /^The indexer says 0x.+ named this address as its Ethereum address\. Voting checks this on Arbitrum One before anything is sent\./
+    );
     // Only a suggestion: nothing is read for it until the voter picks it.
     expect(
       mocks.readLaterVote.mock.calls.every(([, i]) => i.delegate === VOTER)
