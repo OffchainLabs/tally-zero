@@ -107,9 +107,16 @@ class RunCancelledError extends Error {
  * an Ethereum transaction, and the step runs only once its owners execute it.
  */
 class QueuedInWalletError extends Error {
-  constructor() {
-    super("Sent to the wallet's queue.");
+  /** False when nothing was sent: the step already waits there, or "Send again" found another due. */
+  readonly sent: boolean;
+  constructor(sent: boolean) {
+    super(
+      sent
+        ? "Sent to the wallet's queue."
+        : "Nothing sent to the wallet's queue."
+    );
     this.name = "QueuedInWalletError";
+    this.sent = sent;
   }
 }
 
@@ -303,8 +310,13 @@ function VotePanel({
       ? activeSignLink.voter
       : null;
   const [authorized, setAuthorized] = useState(false);
-  // A step sits in a contract wallet's queue; keep reading until it runs.
-  const [queued, setQueued] = useState(false);
+  // The step this panel sent to a contract wallet's queue, and the read it was built from. Keep
+  // reading until it runs; meanwhile Continue doesn't send it again, only "Send again" does.
+  const [queuedStep, setQueuedStep] = useState<{
+    kind: VoteStepKind;
+    from: ReadyVote | null;
+  } | null>(null);
+  const queued = queuedStep !== null;
   // A run outlives a render; once the panel unmounts it must not prompt the wallet again.
   const mounted = useRef(true);
   useEffect(() => {
@@ -506,7 +518,8 @@ function VotePanel({
     staleTime: Infinity,
   });
 
-  async function runVote() {
+  /** `resend`: send again the step that waits in a contract wallet's queue, and nothing else. */
+  async function runVote(resend = false) {
     if (!address || !voter || !forDelegate || !l1 || !l2 || !deployment) return;
     if (voterIsContract === undefined) return;
     const delegate = forDelegate;
@@ -516,7 +529,8 @@ function VotePanel({
     const queues = !!voterIsContract;
     setRunning(true);
     setVoteTx(null);
-    setQueued(false);
+    // The step being sent now, for a contract wallet's queue.
+    let sending: { kind: VoteStepKind; from: ReadyVote | null } | null = null;
     const live = () => {
       if (!mounted.current) throw new RunCancelledError();
     };
@@ -555,10 +569,13 @@ function VotePanel({
       const done = mined.get(key);
       if (done) return done;
       if (queues) {
+        // Continue never sends a step that waits in the queue; "Send again" sends only that one.
+        const waiting = !!queuedStep && queuedStep.kind === sending?.kind;
+        if (waiting !== resend) throw new QueuedInWalletError(false);
         // A Safe answers with its own safeTxHash: nothing to wait on here.
         live();
         await send();
-        throw new QueuedInWalletError();
+        throw new QueuedInWalletError(true);
       }
       let hash = unmined.get(key);
       if (!hash) {
@@ -704,12 +721,14 @@ function VotePanel({
         }
         const proofs = proofsFor(v);
         if (proofs) {
+          sending = { kind: "proofs", from: v };
           await step("proofs", proofs, (again) => proofsFor(again) !== null);
           v = await fresh();
           continue;
         }
         if (authorizing) break;
         if (v.l1Claim) {
+          sending = { kind: "claim", from: v };
           await step(
             "claim",
             l1ClaimTransaction(deployment, delegate),
@@ -731,6 +750,7 @@ function VotePanel({
 
       // The pinned governor, this page's proposal, the voter's choice.
       const args = [BigInt(proposalId), support] as const;
+      sending = { kind: "vote", from: v.status === "ready" ? v : null };
       setRow("vote", "wallet");
       const hash = await sendOnce(
         {
@@ -760,13 +780,23 @@ function VotePanel({
       if (error instanceof QueuedInWalletError) {
         // The step shows as queued until the chain says it ran; the next click goes on from there.
         // Without the run's plan the rows follow the polled reads, so a step that ran shows done.
+        const waitingKind = error.sent ? sending?.kind : queuedStep?.kind;
         setPlan(null);
         setRows((current) =>
           current.map((r) =>
-            r.status === "wallet" ? { ...r, status: "queued" } : r
+            r.status === "wallet"
+              ? { ...r, status: r.kind === waitingKind ? "queued" : "todo" }
+              : r
           )
         );
-        setQueued(true);
+        if (error.sent) setQueuedStep(sending);
+        else
+          toast.info(
+            resend
+              ? "The queued step already ran. Continue with the next step."
+              : "The queued step hasn't run yet. Once its owners execute it, continue with the next step.",
+            { id: "l1-vote" }
+          );
         return;
       }
       // What is left is re-read from the chain; the next run starts from that.
@@ -814,6 +844,9 @@ function VotePanel({
   const powerNote = ready_
     ? ` (${Number(formatUnits(ready_.votingPower, 18)).toLocaleString()} ARB)`
     : "";
+  // The queued step is still to run, as the chain reads now.
+  const queuedWaiting =
+    !!queuedStep && !!ready_ && voteSteps(ready_).includes(queuedStep.kind);
   // The delegate's part of a signing link is on chain: this run did it, or the read says so.
   const authorizeDone =
     !!authorizeFor &&
@@ -1034,10 +1067,12 @@ function VotePanel({
           authorize={!!authorizeFor}
           codePending={codeStatus !== "success"}
           queued={queued}
+          queuedPlan={queuedWaiting ? (queuedStep?.from ?? null) : null}
+          onResend={queuedWaiting ? () => void runVote(true) : undefined}
           support={support}
           supportLabel={supportLabel}
           onSupport={setSupport}
-          onVote={runVote}
+          onVote={() => void runVote()}
           l2BlockTime={l2BlockTime ?? null}
           ctx={ctx}
         />
@@ -1939,6 +1974,8 @@ function Ready({
   authorize,
   codePending,
   queued,
+  queuedPlan,
+  onResend,
   support,
   supportLabel,
   onSupport,
@@ -1957,6 +1994,10 @@ function Ready({
   codePending: boolean;
   /** A step went to a contract wallet's queue (a Safe) and hasn't run yet. */
   queued: boolean;
+  /** The read the queued step was built from, while it waits: its calls are what was queued. */
+  queuedPlan: ReadyVote | null;
+  /** Sends the queued step again, for when its owners rejected it. */
+  onResend?: () => void;
   support: number;
   supportLabel: string;
   onSupport: (value: number) => void;
@@ -2067,7 +2108,11 @@ function Ready({
                   )}
                 </span>
                 {showCalls && (
-                  <ActionCalls n={i + 1} kind={row.kind} plan={shownPlan} />
+                  <ActionCalls
+                    n={i + 1}
+                    kind={row.kind}
+                    plan={queuedPlan ?? shownPlan}
+                  />
                 )}
               </li>
             );
@@ -2084,6 +2129,24 @@ function Ready({
           queue. Once it runs, this panel updates; then continue with the next
           step.
         </p>
+      )}
+
+      {onResend && !running && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span>
+            If its owners rejected the queued transaction, send this step to the
+            queue again.
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="l1-vote-send-again"
+            onClick={onResend}
+          >
+            Send again
+          </Button>
+        </div>
       )}
 
       <div className="flex flex-wrap items-center gap-3">

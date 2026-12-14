@@ -1453,6 +1453,17 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     expect(rows()).toMatchObject({ votes: "queued", address: "queued" });
     expect(screen.getByTestId("l1-vote-submit").textContent).toBe("Continue");
 
+    // Continue before the owners execute it: nothing is sent again.
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.toast.info).toHaveBeenCalledWith(
+        expect.stringMatching(/hasn't run yet/),
+        expect.anything()
+      )
+    );
+    expect(sends()).toHaveLength(1);
+    expect(rows()).toMatchObject({ votes: "queued", address: "queued" });
+
     // The Safe's owners execute the proofs; the next click sends the pairing.
     const [proofs] = [...chain.sent.keys()];
     mine(proofs!);
@@ -1474,6 +1485,93 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     );
     expect(mocks.waitForTransactionReceipt).not.toHaveBeenCalled();
     expect(sends()).toHaveLength(2);
+
+    // A changed choice doesn't queue a second vote.
+    mocks.toast.info.mockClear();
+    fireEvent.click(screen.getByTestId("l1-vote-support-against"));
+    await voteWhenReady();
+    await waitFor(() => expect(mocks.toast.info).toHaveBeenCalled());
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a queued step again only from Send again, and stops offering it once the step ran", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      Object.assign(voterState(VOTER), { signs: false });
+      renderPanel();
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-queued");
+      // The owners rejected it in the Safe: the same step goes to the queue again.
+      fireEvent.click(await screen.findByTestId("l1-vote-send-again"));
+      await waitFor(() => expect(sends()).toHaveLength(2));
+      expect(sends()[1]).toEqual(sends()[0]);
+      expect(mocks.waitForTransactionReceipt).not.toHaveBeenCalled();
+
+      mine([...chain.sent.keys()][1]!);
+      await act(() => vi.advanceTimersByTimeAsync(16_000));
+      await waitFor(() =>
+        expect(screen.queryByTestId("l1-vote-send-again")).toBeNull()
+      );
+      expect(sends()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the calls that were queued while they wait, not a newer read", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
+      Object.assign(voterState(VOTER), { signs: false, claimedOnL1: VOTER });
+      let rootProven = false;
+      mocks.readLaterVote.mockImplementation(
+        async (
+          _deps: unknown,
+          input: { delegate: Address; l1Voter: Address }
+        ) => {
+          const v = readVote(input.delegate, input.l1Voter);
+          if (v.status !== "ready" || v.addressProven || rootProven) return v;
+          const root = {
+            kind: "delegateMappingRoot" as const,
+            callData: encodeFunctionData({
+              abi: L2StateMirrorAbi,
+              functionName: "proveDelegateMappingStorageRoot",
+              args: [ASSERTION, ["0x04"]],
+            }),
+          };
+          return {
+            ...v,
+            proofCalls: [
+              ...v.proofCalls.slice(0, -1),
+              root,
+              ...v.proofCalls.slice(-1),
+            ],
+          };
+        }
+      );
+      renderPanel();
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-queued");
+      // Another voter proves the shared mapping root while this step waits in the Safe.
+      rootProven = true;
+      const reads = mocks.readLaterVote.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(16_000));
+      await waitFor(() =>
+        expect(mocks.readLaterVote.mock.calls.length).toBeGreaterThan(reads)
+      );
+      fireEvent.click(screen.getByTestId("l1-vote-step-calls-address"));
+      const content = await screen.findByTestId(
+        "l1-vote-step-calls-address-content"
+      );
+      expect(
+        [...content.querySelectorAll("li")].map((li) => li.textContent)
+      ).toEqual([
+        "L2StateMirror.proveDelegateMappingStorageRoot",
+        "L2StateMirror.proveL1Address",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves a queued step to done once the Safe runs it, without another click", async () => {
