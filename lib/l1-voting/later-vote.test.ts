@@ -16,6 +16,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 
+import { arraySlot, mappingSlot } from "./l2-proofs";
+
 import {
   claimTypedData,
   ENDED_UNLOCKED,
@@ -43,6 +45,8 @@ const deployment = {
 };
 const TOKEN = addr(0x70);
 const L2_MAPPING = addr(0x71);
+const PROPOSAL = BigInt(7);
+const slotHex = (slot: bigint) => toHex(slot, { size: 32 });
 
 const revert = (errorName: "VotesNotProven" | "L1AddressNotProven") =>
   new ContractFunctionRevertedError({
@@ -69,6 +73,27 @@ let chain: {
   deadline: bigint;
 };
 
+/** The delegate and voting address of the current read, so the mocks can check every target. */
+let asked: { delegate: Address; l1Voter: Address };
+
+/** The contract and arguments each Ethereum read must use. */
+const l1Targets = (): Record<string, [Address, unknown[]?]> => ({
+  state: [deployment.governor, [PROPOSAL]],
+  proposalDeadline: [deployment.governor, [PROPOSAL]],
+  proposalSnapshot: [deployment.governor, [PROPOSAL]],
+  proposalSnapshotLocked: [deployment.governor, [PROPOSAL]],
+  hasVoted: [deployment.governor, [PROPOSAL, asked.l1Voter]],
+  getAssertionHashAt: [deployment.stateMirror, [SNAPSHOT]],
+  snapshotOf: [deployment.stateMirror, [ASSERTION]],
+  l2TokenAddress: [deployment.stateMirror],
+  l2DelegateCheckpointsSlot: [deployment.stateMirror],
+  l2DelegateMappingAddress: [deployment.stateMirror],
+  l2DelegateMappingL1AddressSlot: [deployment.stateMirror],
+  getVotesAt: [deployment.stateMirror, [asked.delegate, SNAPSHOT]],
+  getL1AddressAt: [deployment.stateMirror, [asked.delegate, SNAPSHOT]],
+  claimed: [deployment.l1DelegateMapping, [asked.l1Voter]],
+});
+
 beforeEach(() => {
   chain = {
     state: 1,
@@ -91,11 +116,20 @@ beforeEach(() => {
 const l1 = {
   getBlockNumber: async () => BigInt(100),
   readContract: async ({
+    address,
     functionName,
+    args,
   }: {
+    address: Address;
     functionName: string;
     args?: unknown[];
   }) => {
+    const target = l1Targets()[functionName];
+    if (!target) throw new Error(`unexpected read ${functionName}`);
+    expect({ address, args }, functionName).toEqual({
+      address: target[0],
+      args: target[1],
+    });
     switch (functionName) {
       case "state":
         if (chain.stateReverts) throw revert("VotesNotProven");
@@ -140,10 +174,30 @@ const l1 = {
   },
 } as unknown as PublicClient;
 
+/** The delegate's checkpoints array on the token, and its L1 address slot on DelegateMapping. */
+const votesSlot = () => mappingSlot(BigInt(8), asked.delegate);
+const claimSlot = () => mappingSlot(BigInt(0), asked.delegate);
+
 const getProof = vi.fn(
-  async ({ storageKeys }: { storageKeys: Hex[]; blockNumber: bigint }) => {
+  async ({
+    address,
+    storageKeys,
+    blockNumber,
+  }: {
+    address: Address;
+    storageKeys: Hex[];
+    blockNumber: bigint;
+  }) => {
     if (chain.l2Down) throw new Error("fetch failed");
-    if (storageKeys.length === 2)
+    expect(blockNumber, "proof block").toBe(L2_BLOCK);
+    if (storageKeys.length === 2) {
+      expect({ address, storageKeys }, "votes proof").toEqual({
+        address: TOKEN,
+        storageKeys: [
+          slotHex(votesSlot()),
+          slotHex(arraySlot(votesSlot(), chain.checkpoints - BigInt(1))),
+        ],
+      });
       return {
         accountProof: [],
         storageProof: [
@@ -151,7 +205,12 @@ const getProof = vi.fn(
           { value: chain.lastCheckpoint, proof: ["0x02"] },
         ],
       };
-    if (storageKeys.length === 1)
+    }
+    if (storageKeys.length === 1) {
+      expect({ address, storageKeys }, "claim proof").toEqual({
+        address: L2_MAPPING,
+        storageKeys: [slotHex(claimSlot())],
+      });
       return {
         accountProof: [],
         storageProof: [
@@ -161,23 +220,42 @@ const getProof = vi.fn(
           },
         ],
       };
+    }
+    expect({ address, storageKeys }, "account proof").toEqual({
+      address: L2_MAPPING,
+      storageKeys: [],
+    });
     return { accountProof: ["0x04"], storageProof: [] };
   }
 );
 const l2 = {
   getProof,
-  getStorageAt: async () => {
+  getStorageAt: async (read: {
+    address: Address;
+    slot: Hex;
+    blockNumber: bigint;
+  }) => {
     if (chain.l2Down) throw new Error("fetch failed");
+    expect(read, "checkpoints length").toEqual({
+      address: TOKEN,
+      slot: slotHex(votesSlot()),
+      blockNumber: L2_BLOCK,
+    });
     return toHex(chain.checkpoints, { size: 32 });
   },
-  getCode: async () => chain.delegateCode,
+  getCode: async ({ address }: { address: Address }) => {
+    expect(address, "delegate code").toBe(asked.delegate);
+    return chain.delegateCode;
+  },
 } as unknown as PublicClient;
 
-const read = (delegate: Address = DELEGATE, l1Voter: Address = DELEGATE) =>
-  readLaterVote(
+const read = (delegate: Address = DELEGATE, l1Voter: Address = DELEGATE) => {
+  asked = { delegate, l1Voter };
+  return readLaterVote(
     { l1, l2, deployment },
-    { proposalId: BigInt(7), delegate, l1Voter }
+    { proposalId: PROPOSAL, delegate, l1Voter }
   );
+};
 
 function ready(vote: LaterVote) {
   if (vote.status !== "ready")
@@ -204,7 +282,7 @@ describe("readLaterVote: when voting can't go ahead", () => {
     ["Active with no first vote", { locked: false }, "NOT_LOCKED"],
   ] as const)("%s", async (_, change, code) => {
     Object.assign(chain, change);
-    const vote = await read();
+    const vote = await read(DELEGATE, VOTER);
     expect(vote.status).toBe("blocked");
     expect(vote.status === "blocked" && vote.blocker.code).toBe(code);
     expect(getProof).not.toHaveBeenCalled();
@@ -319,6 +397,16 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
     expect(
       calls(await read(DELEGATE, VOTER)).map((c) => c.functionName)
     ).toEqual(["proveVotes", "proveL1Address"]);
+  });
+
+  it("asks Ethereum's DelegateMapping which delegate the voting address names", async () => {
+    chain.l2Claim = VOTER;
+    chain.claimedOnL1 = OTHER;
+    expect(ready(await read(DELEGATE, VOTER)).l1Claim).toEqual({
+      replaces: OTHER,
+    });
+    chain.claimedOnL1 = DELEGATE;
+    expect(ready(await read(DELEGATE, VOTER)).l1Claim).toBeNull();
   });
 
   it("asks a separate voting address to register when the delegate has no claim", async () => {
