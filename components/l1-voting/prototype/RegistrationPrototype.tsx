@@ -76,7 +76,8 @@ export function RegistrationPrototype() {
     scenario === "paired" ? "safe" : scenario === "broken" ? "other" : "own";
   // Opens on today's source: nothing changes until the user picks.
   const [source, setSource] = useState<Source>(todaySource);
-  const [combine, setCombine] = useState(false);
+  // The address the "Also delegate" tick was given for; it counts only while that is still the typed one.
+  const [combineFor, setCombineFor] = useState("");
   const [holding, setHolding] = useState<Holding>("held");
   const held = HOLDINGS.find((h) => h.key === holding)!.held;
   const fromOthers = OWN - held;
@@ -89,7 +90,7 @@ export function RegistrationPrototype() {
   const pickScenario = (next: Scenario) => {
     setScenario(next);
     setSource(next === "paired" ? "safe" : next === "broken" ? "other" : "own");
-    setCombine(false);
+    setCombineFor("");
     setSubject("wallet");
     setVoter("none");
     setTyped("");
@@ -97,13 +98,16 @@ export function RegistrationPrototype() {
   };
   const pickSource = (next: Source) => {
     setSource(next);
-    setCombine(false);
+    setCombineFor("");
   };
 
   const ownsSafe = scenario === "owner" && safesFound;
   // A tick counts only while its offer shows: under a typed address, with ARB to move.
   const delegating =
-    combine && source === "another" && typed !== "" && held > 0;
+    combineFor !== "" &&
+    combineFor === typed &&
+    source === "another" &&
+    held > 0;
   const forSafe = ownsSafe && subject === "safe";
   const safeNamesWallet = scenario !== "owner";
   const walletNamesSafe = scenario === "paired";
@@ -138,7 +142,7 @@ export function RegistrationPrototype() {
               variant={holding === h.key ? "default" : "outline"}
               onClick={() => {
                 setHolding(h.key);
-                setCombine(false);
+                setCombineFor("");
               }}
             >
               {h.label}
@@ -382,8 +386,10 @@ export function RegistrationPrototype() {
                         <label className="mt-3 flex cursor-pointer gap-2.5 text-sm">
                           <input
                             type="checkbox"
-                            checked={combine}
-                            onChange={(e) => setCombine(e.target.checked)}
+                            checked={combineFor === typed}
+                            onChange={(e) =>
+                              setCombineFor(e.target.checked ? typed : "")
+                            }
                             className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
                           />
                           <span>

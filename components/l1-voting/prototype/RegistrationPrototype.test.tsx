@@ -111,4 +111,27 @@ describe("RegistrationPrototype Safes", () => {
     });
     expect(screen.queryByText(/^Delegate the/)).toBeNull();
   });
+
+  it("does not carry the tick over to another address typed after clearing", () => {
+    render(<RegistrationPrototype />);
+    click("Another Arbitrum One address…");
+    const input = screen.getByPlaceholderText("0x…");
+    fireEvent.change(input, { target: { value: "0xBBB" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.change(input, { target: { value: "0xCCC" } });
+    expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+    expect(screen.queryByText(/^Delegate the/)).toBeNull();
+  });
+
+  it("drops the tick when the typed address is edited", () => {
+    render(<RegistrationPrototype />);
+    click("Another Arbitrum One address…");
+    const input = screen.getByPlaceholderText("0x…");
+    fireEvent.change(input, { target: { value: "0xBBB" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(input, { target: { value: "0xBBC" } });
+    expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+    expect(screen.queryByText(/^Delegate the/)).toBeNull();
+  });
 });
