@@ -781,6 +781,30 @@ describe("pairing states", () => {
     ).toBe("Remove it");
   });
 
+  it("says a finished removal is done, and doesn't offer it again", async () => {
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    mocks.params = new URLSearchParams({
+      arbitrum: ALICE,
+      ethereum: zeroAddress,
+    });
+    renderPage();
+    fireEvent.click(
+      await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("l1-reg-l2-submit"));
+    });
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.queryByTestId("l1-reg-step-arbitrum")).toBeNull()
+    );
+    expect(screen.queryByTestId("l1-reg-l2-submit")).toBeNull();
+    expect(screen.getByTestId("l1-reg-nothing").textContent).toBe(
+      "Nothing to do. On Arbitrum One, this address names no Ethereum address."
+    );
+    expect(screen.queryByTestId("l1-reg-status")).toBeNull();
+  });
+
   it("starts on Arbitrum One: step 2 has no button until step 1 is done", async () => {
     connect(VOTER);
     renderPage();

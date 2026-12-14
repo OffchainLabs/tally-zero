@@ -1453,13 +1453,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // The To do list: the transactions the choice needs, in order. A wallet voting with its own
   // voting power needs a step only to undo what it names today.
   const ready = !!pairing && !!arbitrum && !!ethereum && status !== "same";
+  // Naming the zero address removes the claim: done once the Arbitrum One side names nobody.
+  const removed =
+    ethereum === zeroAddress && !!pairing && !pairing.arbitrumNames;
   const step1Done = sameWallet
     ? !arbitrumNamesNow || isAddressEqual(arbitrumNamesNow, address)
-    : !!pairing?.arbitrumSideOk;
+    : !!pairing?.arbitrumSideOk || removed;
   const step2Done = sameWallet
     ? !pairing?.ethereumNames || isAddressEqual(pairing.ethereumNames, address)
     : !!pairing?.ethereumSideOk;
-  const showStep1 = ready && !(sameWallet && step1Done);
+  const showStep1 = ready && !(sameWallet && step1Done) && !removed;
   const showStep2 =
     ready && ethereum !== zeroAddress && !(sameWallet && step2Done);
   const showDelegate = combine && !!arbitrum;
@@ -1859,11 +1862,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         : "Checking the chains…"
       : status === "same"
         ? "Nothing to do. On Ethereum this wallet votes with its own voting power."
-        : !ethereum || !arbitrum
-          ? mode === "holder"
-            ? "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
-            : "Nothing to do yet. Choose both addresses above."
-          : "Nothing to do. This pairing is set up.";
+        : removed
+          ? "Nothing to do. On Arbitrum One, this address names no Ethereum address."
+          : !ethereum || !arbitrum
+            ? mode === "holder"
+              ? "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
+              : "Nothing to do yet. Choose both addresses above."
+            : "Nothing to do. This pairing is set up.";
 
   return (
     <div className="space-y-4" data-testid="l1-registration">
@@ -2141,7 +2146,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 {left === 0 ? "All done" : `${left} left`}
               </span>
             )}
-            {status && <StatusBadge status={status} />}
+            {status && !removed && <StatusBadge status={status} />}
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
