@@ -1034,11 +1034,12 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     ).toMatch(
       /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
     );
+    // Step 3 is the voter's: it is due, not done.
     expect(
       [
         ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
       ].map((li) => li.getAttribute("data-state"))
-    ).toEqual(["done", "done", "done"]);
+    ).toEqual(["done", "done", "now"]);
     // Signed by the connected delegate, naming the other address.
     expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
     const [signArgs] = mocks.signTypedDataAsync.mock.calls[0]!;
@@ -1058,6 +1059,28 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(bySig.args?.[1]).toBe(VOTER);
     expect(bySig.args?.[2]).toBe(OTHER_ACCOUNT);
     expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("shows the delegate's part as done after a reload, from the chain", async () => {
+    Object.assign(voterState(OTHER_ACCOUNT), {
+      votesProven: true,
+      registered: true,
+    });
+    window.history.replaceState(
+      null,
+      "",
+      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
+    );
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-authorized")).textContent
+    ).toMatch(/Done\. 0x0000\.\.\.00b2 can now vote/);
+    expect(
+      [
+        ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
+      ].map((li) => li.getAttribute("data-state"))
+    ).toEqual(["done", "done", "now"]);
+    expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
   });
 
   it("signs for its own Arbitrum One votes even when paired on Ethereum with another delegate", async () => {

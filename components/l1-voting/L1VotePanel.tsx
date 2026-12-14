@@ -791,6 +791,10 @@ function VotePanel({
   const powerNote = ready_
     ? ` (${Number(formatUnits(ready_.votingPower, 18)).toLocaleString()} ARB)`
     : "";
+  // The delegate's part of a signing link is on chain: this run did it, or the read says so.
+  const authorizeDone =
+    !!authorizeFor &&
+    (authorized || (!!ready_?.votesProven && ready_.addressProven));
   // The delegate's signature is needed, and this wallet can't give it.
   const needsOtherSigner =
     !!ready_?.signer && !isAddressEqual(ready_.signer, address);
@@ -824,7 +828,7 @@ function VotePanel({
             me="delegate"
             delegate={address}
             voter={authorizeFor}
-            at={authorized ? 4 : 2}
+            at={authorizeDone ? 3 : 2}
           />
           {!running && (
             <button
@@ -907,7 +911,7 @@ function VotePanel({
         <p data-testid="l1-vote-stopped" className="text-sm text-destructive">
           {stopReason}
         </p>
-      ) : authorized && authorizeFor ? (
+      ) : authorizeDone && authorizeFor ? (
         <div data-testid="l1-vote-authorized" className="space-y-1 text-sm">
           <p className="font-medium text-green-700 dark:text-green-400">
             Done. <Addr value={authorizeFor} on="ethereum" /> can now vote with
