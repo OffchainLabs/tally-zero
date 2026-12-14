@@ -80,6 +80,8 @@ const chain = {
   l1: new Map<string, Address>(),
   code: new Map<string, Hex>(),
   owners: new Map<string, Address[]>(),
+  /** Safe thresholds; every owner for a Safe not set. */
+  thresholds: new Map<string, number>(),
   /** Voting power on Arbitrum One; 5M ARB for any address not set. */
   votes: new Map<string, bigint>(),
   /** ARB balances on Arbitrum One; none for any address not set. */
@@ -117,6 +119,8 @@ const mocks = vi.hoisted(() => ({
   failOwners: false,
   /** Safe.getOwners reads started so far. */
   ownersReads: 0,
+  /** While true, Safe.getThreshold rejects. */
+  failThreshold: false,
   /** The wallet's network, if not the one each step needs. */
   walletChainId: null as number | null,
   /** While set, every receipt wait reports the sent transaction replaced for this reason. */
@@ -214,6 +218,14 @@ vi.mock("wagmi", () => ({
         if (mocks.ownersGate) await mocks.ownersGate;
         if (mocks.failOwners) throw new Error("RPC rate limited");
         return chain.owners.get(address.toLowerCase()) ?? [];
+      }
+      if (functionName === "getThreshold") {
+        if (mocks.failThreshold) throw new Error("RPC rate limited");
+        return BigInt(
+          chain.thresholds.get(address.toLowerCase()) ??
+            chain.owners.get(address.toLowerCase())?.length ??
+            0
+        );
       }
       if (functionName === "l2TokenAddress") return TOKEN;
       if (functionName === "balanceOf")
@@ -350,6 +362,7 @@ beforeEach(() => {
   mocks.ownersGate = null;
   mocks.failOwners = false;
   mocks.ownersReads = 0;
+  mocks.failThreshold = false;
   mocks.walletChainId = null;
   mocks.replaced = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
@@ -357,6 +370,7 @@ beforeEach(() => {
   chain.l2.clear();
   chain.code.clear();
   chain.owners.clear();
+  chain.thresholds.clear();
   chain.votes.clear();
   chain.balances.clear();
   chain.delegatesTo.clear();
@@ -1527,6 +1541,107 @@ describe("pairing states", () => {
       ).toBe("done")
     );
     expect(screen.getByTestId("l1-reg-combine-done")).toBeTruthy();
+  });
+
+  describe("offers to delegate the ARB the wallet holds to a Safe only when it's clearly the wallet's", () => {
+    const HINT =
+      'This Safe has other signers. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".';
+    const holdsArb = () => {
+      const M = BigInt(10) ** BigInt(24);
+      chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
+      chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
+      chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
+      mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+      mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
+    };
+
+    it("not for a found Safe with other signers: it says how", async () => {
+      holdsArb();
+      renderPage();
+      await status();
+      await findSafes();
+      fireEvent.click(await source(SAFE));
+      expect(
+        (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
+      ).toBe(HINT);
+      expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
+      expect(screen.queryByTestId("l1-reg-step-delegate")).toBeNull();
+    });
+
+    it("for a found Safe the wallet signs for alone", async () => {
+      holdsArb();
+      chain.owners.set(SAFE.toLowerCase(), [ALICE]);
+      renderPage();
+      await status();
+      await findSafes();
+      fireEvent.click(await source(SAFE));
+      expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
+      expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
+    });
+
+    it("for a Safe with other signers whose address the user typed", async () => {
+      holdsArb();
+      renderPage();
+      await status();
+      await findSafes();
+      await source(SAFE);
+      await type("l1-reg-delegate", SAFE);
+      await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
+      expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
+      expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
+    });
+
+    it("for a Safe from the session", async () => {
+      holdsArb();
+      mocks.sessionSafes = [SAFE.toLowerCase()];
+      renderPage();
+      await status();
+      fireEvent.click(await source(SAFE));
+      expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
+    });
+
+    it("not while the Safe's threshold can't be read", async () => {
+      holdsArb();
+      chain.owners.set(SAFE.toLowerCase(), [ALICE]);
+      mocks.failThreshold = true;
+      renderPage();
+      await status();
+      await findSafes();
+      fireEvent.click(await source(SAFE));
+      await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
+    });
+
+    it("drops a tick made for a Safe once the page stops offering it", async () => {
+      holdsArb();
+      chain.owners.set(SAFE.toLowerCase(), [ALICE]);
+      renderPage();
+      await status();
+      await findSafes();
+      fireEvent.click(await source(SAFE));
+      fireEvent.click(
+        within(await screen.findByTestId("l1-reg-combine")).getByRole(
+          "checkbox"
+        )
+      );
+      expect(screen.getByTestId("l1-reg-step-delegate")).toBeTruthy();
+
+      // Elsewhere the Safe adds a signer and needs both; the page refetches on focus.
+      chain.owners.set(SAFE.toLowerCase(), [ALICE, BOB]);
+      chain.thresholds.set(SAFE.toLowerCase(), 2);
+      try {
+        act(() => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+        });
+        await screen.findByTestId("l1-reg-combine-other-signers");
+      } finally {
+        focusManager.setFocused(undefined);
+      }
+      expect(screen.queryByTestId("l1-reg-step-delegate")).toBeNull();
+      expect(screen.queryByTestId("l1-reg-delegate-to-arbitrum")).toBeNull();
+    });
   });
 
   it("drops the delegate step when the wallet's ARB goes elsewhere after it was ticked", async () => {

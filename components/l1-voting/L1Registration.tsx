@@ -411,6 +411,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // The side being chosen, and what's typed for it. The pair changes only on Continue.
   const [choosing, setChoosing] = useState<Side | null>(null);
   const [typed, setTyped] = useState("");
+  // The Arbitrum One address last entered under "Another Arbitrum One address…".
+  const [typedArbitrum, setTypedArbitrum] = useState<Address | null>(null);
   // Step 1 replacing the Arbitrum address's current claim waits for a confirm, per pair.
   const [replaceConfirmedFor, setReplaceConfirmedFor] = useState<string | null>(
     null
@@ -627,6 +629,24 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       return Array.isArray(value) ? (value as Address[]) : [];
     },
     enabled: !!l2 && !!arbitrum,
+    retry: false,
+  });
+  // Whether this wallet's signature alone executes for the Safe on screen. Read only for a Safe it
+  // signs for, and only for the one picked.
+  const arbitrumThreshold = useQuery({
+    queryKey: ["l1-voting", "safe-threshold", arbitrum],
+    queryFn: async () =>
+      Number(
+        await l2!.readContract({
+          address: arbitrum!,
+          abi: SAFE_ABI,
+          functionName: "getThreshold",
+        })
+      ),
+    enabled:
+      !!l2 &&
+      !!arbitrum &&
+      !!owners?.some((o) => isAddress(o) && isAddressEqual(o, address)),
     retry: false,
   });
 
@@ -991,13 +1011,35 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       : undefined;
   const alreadyDelegated =
     delegatedToArbitrum !== undefined && delegatedToArbitrum > BigInt(0);
-  // A tick counts only while there's ARB to move: `delegate` moves the whole balance, so with
-  // nothing movable the step would understate what it sends.
+  // Delegating the ARB it holds to a Safe is offered only when the Safe is clearly this wallet's
+  // to vote with: its signature alone meets the threshold, the user entered the Safe's address,
+  // or the session came through the Safe. Any other source is offered once known not to be a Safe.
+  const arbitrumFromSession =
+    !!arbitrum &&
+    ((!!actingSafe && isAddressEqual(actingSafe, arbitrum)) ||
+      (session?.safes ?? []).some(
+        (safe) => isAddress(safe) && isAddressEqual(safe, arbitrum)
+      ));
+  const offerCombine =
+    !!arbitrum &&
+    ((!!typedArbitrum && isAddressEqual(typedArbitrum, arbitrum)) ||
+      arbitrumFromSession ||
+      (owners !== undefined &&
+        (owners.length === 0 || (isOwner && arbitrumThreshold.data === 1))));
+  // A Safe not offered: say how to get the offer, once its threshold is known (or unreadable).
+  const otherSigners =
+    !offerCombine &&
+    !!owners?.length &&
+    !(isOwner && arbitrumThreshold.isPending) &&
+    (!isOwner || owners.length > 1);
+  // A tick counts only while it's offered and there's ARB to move: `delegate` moves the whole
+  // balance, so with nothing movable the step would understate what it sends.
   const combine =
     mode === "voter" &&
     !arbitrumIsWallet &&
     (alreadyDelegated ||
-      (movable !== undefined &&
+      (offerCombine &&
+        movable !== undefined &&
         movable > BigInt(0) &&
         !!combineFor &&
         !!arbitrum &&
@@ -1008,6 +1050,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     const invalid = value !== "" && !isAddress(value);
     const submit = () => {
       if (!isAddress(value)) return;
+      if (side === "arbitrum") setTypedArbitrum(getAddress(value));
       edit({ ...pair, [side]: getAddress(value) });
       setChoosing(null);
       setTyped("");
@@ -1355,7 +1398,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           vote on Ethereum with both.
         </span>
       </p>
-    ) : movable !== undefined && movable > BigInt(0) ? (
+    ) : movable !== undefined && movable > BigInt(0) && otherSigners ? (
+      <p
+        className="mt-3 flex gap-2 text-xs text-muted-foreground"
+        data-testid="l1-reg-combine-other-signers"
+      >
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+        <span>
+          This Safe has other signers. To also delegate the ARB you hold to it,
+          enter its address under &quot;Another Arbitrum One address…&quot;.
+        </span>
+      </p>
+    ) : movable !== undefined && movable > BigInt(0) && offerCombine ? (
       <label
         className="mt-3 flex cursor-pointer gap-2.5 text-sm"
         data-testid="l1-reg-combine"
