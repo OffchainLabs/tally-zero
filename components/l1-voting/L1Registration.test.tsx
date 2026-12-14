@@ -732,6 +732,19 @@ describe("pairing states", () => {
     await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
   });
 
+  it("names the full Ethereum address on step 1 after the wallet switch from a link", async () => {
+    // The link's pair came back from the session, so it no longer comes from the URL.
+    sessionStorage.setItem(
+      STORAGE_KEYS.L1_PAIRING_DRAFT,
+      JSON.stringify({ arbitrum: ALICE, ethereum: OTHER })
+    );
+    renderPage();
+    expect(await status()).toBe("half");
+    expect(
+      (await screen.findByTestId("l1-reg-l2-submit")).textContent
+    ).toContain(`Name ${OTHER} as your Ethereum address`);
+  });
+
   it("holds a Safe's step 1 behind the same confirm when it replaces the Safe's claim", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: OTHER });

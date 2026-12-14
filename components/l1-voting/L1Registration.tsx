@@ -1622,7 +1622,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                     ? "Remove your Ethereum address"
                     : sameWallet
                       ? "Name this wallet as its own Ethereum address"
-                      : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
+                      : `Name ${ethereum} as your Ethereum address`
                 }
                 note={
                   ensureL2.isWrongNetwork
