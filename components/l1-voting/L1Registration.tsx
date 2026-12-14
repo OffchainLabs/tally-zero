@@ -1267,6 +1267,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ownEthereumNames = nonZero(ownEthereumSide.data);
   const ownNamesOtherOnEthereum =
     !!ownEthereumNames && !isAddressEqual(ownEthereumNames, address);
+  // The Ethereum address an EOA wallet names on Arbitrum One, when not itself: that address can
+  // vote with the wallet's voting power too, until the wallet names itself instead.
+  const ownArbitrumNames = nonZero(ownArbitrumSide.data);
+  const ownNamesOtherOnArbitrum =
+    ownArbitrumNames &&
+    !isAddressEqual(ownArbitrumNames, address) &&
+    signsWithOwnKey(ownArbitrumCode.data)
+      ? ownArbitrumNames
+      : null;
 
   // What's in place today, before any change.
   const today = (() => {
@@ -1279,6 +1288,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             today={ethereumToday}
             signing={todayStatus === "signing"}
             failed={todayFailed}
+            alsoVotes={ownNamesOtherOnArbitrum}
           />
         ),
       };
@@ -1813,7 +1823,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               Ethereum can use this step about {ARBITRUM_CONFIRMATION_DAYS} days
               after the transaction on Arbitrum One (up to{" "}
               {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed).{" "}
-              {pairing.arbitrumSigns && !sameWallet ? (
+              {sameWallet && pairing.arbitrumSigns && arbitrumNamesNow ? (
+                // The wallet signs as itself; the address it names can vote too.
+                <>
+                  Until then, this wallet can still vote on Ethereum with its
+                  own voting power by signing for each proposal, and{" "}
+                  <AddressName address={arbitrumNamesNow} on="ethereum" /> can
+                  vote with it too. On each proposal, whichever of the two votes
+                  first uses it.
+                </>
+              ) : pairing.arbitrumSigns && !sameWallet ? (
                 // An address with its own key can sign for the Ethereum wallet on each proposal.
                 <>
                   Until then, votes from {E} on Ethereum use {A}&apos;s voting
@@ -2512,12 +2531,15 @@ function EthereumTodayText({
   today,
   signing,
   failed,
+  alsoVotes,
 }: {
   today: EthereumToday;
   /** The source is an EOA that names nobody: it signs for this wallet on each proposal. */
   signing: boolean;
   /** Whether the source names this wallet back couldn't be read. */
   failed: boolean;
+  /** The Ethereum address the wallet names on Arbitrum One, if another: it can vote too. */
+  alsoVotes: Address | null;
 }) {
   const amount = (
     <span className="font-medium">
@@ -2527,7 +2549,15 @@ function EthereumTodayText({
     </span>
   );
   if (today.own)
-    return (
+    return alsoVotes ? (
+      <>
+        This wallet votes on Ethereum with its own voting power: {amount},
+        signing for each proposal. On Arbitrum One it still names{" "}
+        <AddressName address={alsoVotes} on="ethereum" />, which can vote with
+        this voting power too. On each proposal, whichever of the two votes
+        first uses it.
+      </>
+    ) : (
       <>This wallet votes on Ethereum with its own voting power: {amount}.</>
     );
   const X = <AddressName address={today.source} on="arbitrum" />;

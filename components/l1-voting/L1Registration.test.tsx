@@ -869,6 +869,17 @@ describe("pairing states", () => {
     expect(step.textContent).toMatch(
       /^1On Arbitrum One, this wallet names itself/
     );
+    // Until step 1 counts, the wallet signs as itself and VOTER can still use its voting power.
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /^TodayThis wallet votes on Ethereum with its own voting power: 5M ARB, signing for each proposal\. On Arbitrum One it still names 0x\S+, which can vote with this voting power too\. On each proposal, whichever of the two votes first uses it\.$/
+      )
+    );
+    const wait = screen.getByTestId("l1-reg-step1-wait").textContent;
+    expect(wait).toMatch(
+      /Until then, this wallet can still vote on Ethereum with its own voting power by signing for each proposal, and 0x\S+ can vote with it too\. On each proposal, whichever of the two votes first uses it\.$/
+    );
+    expect(wait).not.toMatch(/Connected wallet|can't use/);
     const submit = screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement;
     expect(submit.textContent).toMatch(
       /^Name this wallet as its own Ethereum address/
