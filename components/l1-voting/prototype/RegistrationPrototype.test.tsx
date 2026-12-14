@@ -13,6 +13,7 @@ describe("RegistrationPrototype address inputs", () => {
   it("does not carry text typed in one input over to the other", () => {
     render(<RegistrationPrototype />);
     click("Owns a Safe that names nobody");
+    click("Find my Safes");
     fireEvent.click(
       screen.getAllByText(/^Safe 0x/).find((el) => el.tagName === "BUTTON")!
     );
@@ -38,5 +39,76 @@ describe("RegistrationPrototype bar labels", () => {
       /^Your voting power, not used: 100M ARB;/
     );
     expect(bar.getAttribute("aria-label")).not.toMatch(/Yours/);
+  });
+});
+
+describe("RegistrationPrototype Safes", () => {
+  const pickSafe = () =>
+    fireEvent.click(screen.getByRole("radio", { name: /Safe 0x8Df5…5c9B/ }));
+
+  it("shows an owned Safe only after Find my Safes, tagged with its signers", () => {
+    render(<RegistrationPrototype />);
+    click("Owns a Safe that names nobody");
+    expect(screen.queryByText("Set up voting for")).toBeNull();
+    expect(
+      screen.queryByRole("radio", { name: /Safe 0x8Df5…5c9B/ })
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        /This sends this wallet's address to the Safe Transaction Service/
+      )
+    ).toBeTruthy();
+
+    click("Find my Safes");
+    expect(screen.getByText("Set up voting for")).toBeTruthy();
+    expect(screen.getByText("You are 1 of 2 signers")).toBeTruthy();
+    expect(screen.queryByText("Find my Safes")).toBeNull();
+    expect(screen.queryByText(/You own it/)).toBeNull();
+  });
+
+  it("says when Find my Safes finds none", () => {
+    render(<RegistrationPrototype />);
+    click("Find my Safes");
+    expect(
+      screen.getByText("Found no Safes that list this wallet as a signer.")
+    ).toBeTruthy();
+  });
+
+  it("offers no delegation to a Safe the wallet is not a signer of", () => {
+    render(<RegistrationPrototype />);
+    pickSafe();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(
+      screen.getByText(
+        /^This wallet is not a signer of this Safe\. To also delegate/
+      )
+    ).toBeTruthy();
+  });
+
+  it("offers no delegation to a Safe with other signers", () => {
+    render(<RegistrationPrototype />);
+    click("Owns a Safe that names nobody");
+    click("Find my Safes");
+    pickSafe();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(/^This Safe has other signers\./)).toBeTruthy();
+  });
+
+  it("offers delegation to a typed address and adds the step", () => {
+    render(<RegistrationPrototype />);
+    click("Another Arbitrum One address…");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("0x…"), {
+      target: { value: "0xBBB" },
+    });
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(
+      screen.getByText("Delegate the 100M ARB you hold to 0xBBB")
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText("0x…"), {
+      target: { value: "" },
+    });
+    expect(screen.queryByText(/^Delegate the/)).toBeNull();
   });
 });

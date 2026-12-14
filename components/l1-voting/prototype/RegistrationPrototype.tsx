@@ -41,6 +41,9 @@ const HOLDINGS: { key: Holding; label: string; held: number }[] = [
 ];
 const SAFE_VOTES = 5;
 const OTHER_VOTES = 7;
+/** The Safe's signers when the wallet is one of them: the wallet and COSIGNER, both needed. */
+const SAFE_SIGNERS = 2;
+const SIGNERS_TAG = `You are 1 of ${SAFE_SIGNERS} signers`;
 
 const arb = (m: number | undefined) =>
   m === undefined ? "…" : m === 0 ? "0 ARB" : `${m}M ARB`;
@@ -80,6 +83,8 @@ export function RegistrationPrototype() {
   const [subject, setSubject] = useState<"wallet" | "safe">("wallet");
   const [voter, setVoter] = useState<Voter>("none");
   const [typed, setTyped] = useState("");
+  // "Find my Safes" clicked: only then does the page know which Safes list this wallet as a signer.
+  const [safesFound, setSafesFound] = useState(false);
 
   const pickScenario = (next: Scenario) => {
     setScenario(next);
@@ -88,9 +93,18 @@ export function RegistrationPrototype() {
     setSubject("wallet");
     setVoter("none");
     setTyped("");
+    setSafesFound(false);
+  };
+  const pickSource = (next: Source) => {
+    setSource(next);
+    setCombine(false);
   };
 
-  const forSafe = scenario === "owner" && subject === "safe";
+  const ownsSafe = scenario === "owner" && safesFound;
+  // A tick counts only while its offer shows: under a typed address, with ARB to move.
+  const delegating =
+    combine && source === "another" && typed !== "" && held > 0;
+  const forSafe = ownsSafe && subject === "safe";
   const safeNamesWallet = scenario !== "owner";
   const walletNamesSafe = scenario === "paired";
 
@@ -146,7 +160,7 @@ export function RegistrationPrototype() {
 
       <Card variant="glass">
         <CardContent className="space-y-5 pt-6">
-          {scenario === "owner" && (
+          {ownsSafe && (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <span className="text-muted-foreground">Set up voting for</span>
               <div className="inline-flex rounded-md border border-border p-0.5">
@@ -162,8 +176,7 @@ export function RegistrationPrototype() {
                     onClick={() => {
                       setSubject(key);
                       setVoter("none");
-                      setSource("own");
-                      setCombine(false);
+                      pickSource("own");
                       setTyped("");
                     }}
                     className={`rounded px-3 py-1 text-sm ${
@@ -179,6 +192,28 @@ export function RegistrationPrototype() {
             </div>
           )}
 
+          {safesFound ? (
+            !ownsSafe && (
+              <p className="text-sm text-muted-foreground">
+                Found no Safes that list this wallet as a signer.
+              </p>
+            )
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSafesFound(true)}
+              >
+                Find my Safes
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Looks for Safes that list this wallet as a signer. This sends
+                this wallet&apos;s address to the Safe Transaction Service.
+              </span>
+            </div>
+          )}
+
           <Today scenario={scenario} forSafe={forSafe} />
 
           <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
@@ -188,7 +223,7 @@ export function RegistrationPrototype() {
                 <dd className="flex flex-wrap items-center gap-2 text-sm">
                   <ChainLogo chain="arbitrum" />
                   <span className="font-medium">Safe {SAFE}</span>
-                  <Tag>You own it</Tag>
+                  <Tag>{SIGNERS_TAG}</Tag>
                   <span className="ml-auto font-semibold">
                     {arb(SAFE_VOTES)}
                   </span>
@@ -253,7 +288,7 @@ export function RegistrationPrototype() {
                   <ChoiceList>
                     <Choice
                       selected={source === "own"}
-                      onSelect={() => setSource("own")}
+                      onSelect={() => pickSource("own")}
                       chain="arbitrum"
                       label="Your own voting power"
                       amount={arb(OWN)}
@@ -266,69 +301,60 @@ export function RegistrationPrototype() {
                             : `${arb(held)} you hold + ${arb(fromOthers)} delegated to you by others`
                       }
                     />
-                    <Choice
-                      selected={source === "safe"}
-                      onSelect={() => setSource("safe")}
-                      chain="arbitrum"
-                      label={<>Safe {SAFE}</>}
-                      amount={arb(SAFE_VOTES)}
-                      tag={todaySource === "safe" ? "Current" : undefined}
-                      tag2={
-                        scenario === "owner"
-                          ? "You own it"
-                          : "Named this wallet"
-                      }
-                      sub={
-                        scenario === "owner"
-                          ? "Its owners name this wallet on Arbitrum One first."
-                          : undefined
-                      }
-                    >
-                      {source === "safe" &&
-                        (held > 0 ? (
-                          <label className="mt-3 flex cursor-pointer gap-2.5 text-sm">
-                            <input
-                              type="checkbox"
-                              checked={combine}
-                              onChange={(e) => setCombine(e.target.checked)}
-                              className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
-                            />
-                            <span>
-                              Also delegate the {arb(held)} you hold to the Safe
-                              <span className="block text-xs text-muted-foreground">
-                                Then you vote on Ethereum with both. Delegation
-                                isn&apos;t per chain: the Safe votes with it on
-                                Arbitrum One too, and you don&apos;t.
-                                {fromOthers > 0 && (
-                                  <>
-                                    {" "}
-                                    The {arb(fromOthers)} other holders
-                                    delegated to you stays with you: only they
-                                    can move it.
-                                  </>
-                                )}
+                    {(scenario !== "owner" || ownsSafe) && (
+                      <Choice
+                        selected={source === "safe"}
+                        onSelect={() => pickSource("safe")}
+                        chain="arbitrum"
+                        label={<>Safe {SAFE}</>}
+                        amount={arb(SAFE_VOTES)}
+                        tag={todaySource === "safe" ? "Current" : undefined}
+                        tag2={ownsSafe ? SIGNERS_TAG : "Named this wallet"}
+                        sub={
+                          ownsSafe
+                            ? "Its signers name this wallet on Arbitrum One first."
+                            : undefined
+                        }
+                      >
+                        {/* A found or named Safe isn't clearly this wallet's to vote with: the
+                          wallet isn't a signer, or the Safe needs another signature. So no
+                          offer to delegate to it, only how to get one. */}
+                        {source === "safe" &&
+                          (held > 0 ? (
+                            <p className="mt-3 flex gap-2 text-xs text-muted-foreground">
+                              <Info
+                                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                                aria-hidden
+                              />
+                              <span>
+                                {ownsSafe
+                                  ? "This Safe has other signers."
+                                  : "This wallet is not a signer of this Safe."}{" "}
+                                To also delegate the ARB you hold to it, enter
+                                its address under &quot;Another Arbitrum One
+                                address…&quot;.
                               </span>
-                            </span>
-                          </label>
-                        ) : (
-                          <p className="mt-3 flex gap-2 text-xs text-muted-foreground">
-                            <Info
-                              className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                              aria-hidden
-                            />
-                            <span>
-                              You can&apos;t add your voting power to the
-                              Safe&apos;s: all {arb(OWN)} of it was delegated to
-                              you by other holders, and only they can move it.
-                              On Ethereum you vote with one or the other.
-                            </span>
-                          </p>
-                        ))}
-                    </Choice>
+                            </p>
+                          ) : (
+                            <p className="mt-3 flex gap-2 text-xs text-muted-foreground">
+                              <Info
+                                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                                aria-hidden
+                              />
+                              <span>
+                                You can&apos;t add your voting power to the
+                                Safe&apos;s: all {arb(OWN)} of it was delegated
+                                to you by other holders, and only they can move
+                                it. On Ethereum you vote with one or the other.
+                              </span>
+                            </p>
+                          ))}
+                      </Choice>
+                    )}
                     {scenario === "broken" && (
                       <Choice
                         selected={source === "other"}
-                        onSelect={() => setSource("other")}
+                        onSelect={() => pickSource("other")}
                         chain="arbitrum"
                         label={OTHER}
                         amount={arb(OTHER_VOTES)}
@@ -339,7 +365,7 @@ export function RegistrationPrototype() {
                     )}
                     <Choice
                       selected={source === "another"}
-                      onSelect={() => setSource("another")}
+                      onSelect={() => pickSource("another")}
                       chain="arbitrum"
                       label="Another Arbitrum One address…"
                     >
@@ -350,6 +376,32 @@ export function RegistrationPrototype() {
                           onChange={(e) => setTyped(e.target.value)}
                           className="mt-2 font-mono"
                         />
+                      )}
+                      {/* A typed address is one the user chose: the offer shows for it. */}
+                      {source === "another" && typed !== "" && held > 0 && (
+                        <label className="mt-3 flex cursor-pointer gap-2.5 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={combine}
+                            onChange={(e) => setCombine(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+                          />
+                          <span>
+                            Also delegate the {arb(held)} you hold to {typed}
+                            <span className="block text-xs text-muted-foreground">
+                              Then you vote on Ethereum with both. Delegation
+                              isn&apos;t per chain: {typed} votes with it on
+                              Arbitrum One too, and you don&apos;t.
+                              {fromOthers > 0 && (
+                                <>
+                                  {" "}
+                                  The {arb(fromOthers)} other holders delegated
+                                  to you stays with you: only they can move it.
+                                </>
+                              )}
+                            </span>
+                          </span>
+                        </label>
                       )}
                     </Choice>
                   </ChoiceList>
@@ -363,7 +415,7 @@ export function RegistrationPrototype() {
                 forSafe={forSafe}
                 voter={voter}
                 source={source}
-                combine={combine}
+                delegating={delegating}
                 held={held}
               />
             </dd>
@@ -377,7 +429,7 @@ export function RegistrationPrototype() {
           forSafe,
           voter,
           source,
-          combine,
+          delegating,
           held,
           todaySource,
           safeNamesWallet,
@@ -392,7 +444,7 @@ export function RegistrationPrototype() {
             </>
           ) : undefined
         }
-        nothing={nothingText({ forSafe, voter, source, todaySource, combine })}
+        nothing={nothingText({ forSafe, source })}
       />
 
       <details className="group text-sm">
@@ -485,13 +537,13 @@ function AfterThis({
   forSafe,
   voter,
   source,
-  combine,
+  delegating,
   held,
 }: {
   forSafe: boolean;
   voter: Voter;
   source: Source;
-  combine: boolean;
+  delegating: boolean;
   held: number;
 }) {
   if (forSafe) {
@@ -526,11 +578,11 @@ function AfterThis({
     source === "own"
       ? OWN
       : source === "safe"
-        ? SAFE_VOTES + (combine ? held : 0)
+        ? SAFE_VOTES
         : source === "other"
           ? 0
           : undefined;
-  const onArbitrum = source === "safe" && combine ? OWN - held : OWN;
+  const onArbitrum = delegating ? OWN - held : OWN;
   const parts: { part: Part; value: number; label: string }[] =
     source === "own"
       ? [
@@ -538,24 +590,14 @@ function AfterThis({
           { part: "unused", value: SAFE_VOTES, label: "Safe's, not used" },
         ]
       : source === "safe"
-        ? combine
-          ? [
-              { part: "yours" as Part, value: held, label: "The ARB you hold" },
-              { part: "theirs" as Part, value: SAFE_VOTES, label: "Safe's" },
-              {
-                part: "unused" as Part,
-                value: OWN - held,
-                label: "Delegated to you by others, not used",
-              },
-            ].filter((p) => p.value > 0)
-          : [
-              {
-                part: "unused",
-                value: OWN,
-                label: "Your voting power, not used",
-              },
-              { part: "theirs", value: SAFE_VOTES, label: "Safe's" },
-            ]
+        ? [
+            {
+              part: "unused",
+              value: OWN,
+              label: "Your voting power, not used",
+            },
+            { part: "theirs", value: SAFE_VOTES, label: "Safe's" },
+          ]
         : [];
   const total = OWN + SAFE_VOTES;
   return (
@@ -615,7 +657,7 @@ function rows(s: {
   forSafe: boolean;
   voter: Voter;
   source: Source;
-  combine: boolean;
+  delegating: boolean;
   held: number;
   todaySource: Source;
   safeNamesWallet: boolean;
@@ -672,6 +714,26 @@ function rows(s: {
   if (s.source === "other") return [];
   if (s.source === "another")
     return [
+      ...(s.delegating
+        ? [
+            {
+              key: "delegate",
+              chain: "arbitrum" as const,
+              text: (
+                <>
+                  Delegate the {arb(s.held)} you hold to {someone}
+                </>
+              ),
+              action: "Delegate",
+              call: (
+                <>
+                  <Call>delegate({someone})</Call> on the ARB token on Arbitrum
+                  One
+                </>
+              ),
+            },
+          ]
+        : []),
       {
         key: "another-names",
         chain: "arbitrum",
@@ -697,18 +759,6 @@ function rows(s: {
       },
     ];
   const out: Row[] = [];
-  if (s.combine)
-    out.push({
-      key: "delegate",
-      chain: "arbitrum",
-      text: <>Delegate the {arb(s.held)} you hold to the Safe</>,
-      action: "Delegate",
-      call: (
-        <>
-          <Call>delegate({SAFE})</Call> on the ARB token on Arbitrum One
-        </>
-      ),
-    });
   out.push({
     key: "safe-names",
     chain: "arbitrum",
@@ -738,13 +788,7 @@ function rows(s: {
   return out;
 }
 
-function nothingText(s: {
-  forSafe: boolean;
-  voter: Voter;
-  source: Source;
-  todaySource: Source;
-  combine: boolean;
-}): ReactNode {
+function nothingText(s: { forSafe: boolean; source: Source }): ReactNode {
   if (s.forSafe)
     return "Nothing to do. The Safe's voting power stays unused on Ethereum.";
   if (s.source === "other")
