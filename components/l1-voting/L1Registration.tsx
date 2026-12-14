@@ -383,7 +383,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     void queryClient.invalidateQueries({ queryKey: ["l1-voting", "l1-claim"] });
     void queryClient.invalidateQueries({ queryKey: ["l1-voting", "l2-claim"] });
   }, [refetchPairing, refetchIndexed, queryClient]);
-  const { states, busy, run } = useTxActions(onSettled);
+  const { states, busy, run } = useTxActions(
+    onSettled,
+    `${arbitrum}-${ethereum}`
+  );
 
   // An action keeps the pair through the wallet switch that usually follows.
   const pinCurrent = () => {

@@ -399,6 +399,25 @@ describe("pairing states", () => {
     ).toEqual({ arbitrum: ALICE, ethereum: VOTER });
   });
 
+  it("doesn't show step 1's finished transaction under the button for a different Ethereum address", async () => {
+    renderPage();
+    await status();
+    type("l1-reg-l1-voter", VOTER);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("l1-reg-step-arbitrum")).toBeNull()
+    );
+    type("l1-reg-l1-voter", OTHER);
+    const step = await screen.findByTestId("l1-reg-step-arbitrum");
+    expect(step.textContent).toMatch(/replaces it with/);
+    expect(screen.getByTestId("l1-reg-l2-submit").textContent).toMatch(
+      /Name 0x\S+ as your Ethereum address/
+    );
+    expect(step.textContent).not.toMatch(/View transaction/);
+  });
+
   it("shows a broken pairing and what each side names", async () => {
     connect(VOTER);
     chain.l1.set(VOTER.toLowerCase(), ALICE);
@@ -872,5 +891,27 @@ describe("Safe approvals", () => {
     )?.[0];
     expect(exec?.args.at(-1)).toBe(prevalidatedSignatures([BOB], ALICE));
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    await renderPrepared();
+    const approve = await screen.findByTestId("safe-approve");
+    // The Safe's nonce moves while Alice approves: the panel re-reads a new hash.
+    const nextHash = `0x${"6b".repeat(32)}` as Hex;
+    mocks.readSafeTx.mockResolvedValue({
+      ...safeState,
+      nonce: BigInt(4),
+      safeTxHash: nextHash,
+    });
+    await act(async () => {
+      fireEvent.click(approve);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("safe-tx-hash").textContent).toBe(nextHash)
+    );
+    expect(await screen.findByTestId("safe-approve")).toBeTruthy();
+    expect(screen.queryByText(/View transaction/)).toBeNull();
   });
 });

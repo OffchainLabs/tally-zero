@@ -34,7 +34,7 @@ import {
   verifiedConfirmations,
 } from "@/lib/l1-voting/safe-tx-service";
 
-import { type RunTx, TxButton, type TxState } from "./tx";
+import { type RunTx, scopeTx, TxButton, type TxState } from "./tx";
 
 const SAFE_APP_PREFIX: Readonly<Record<number, string>> = {
   [ARBITRUM_CHAIN_ID]: "arb1",
@@ -55,8 +55,8 @@ export function SafeApprovals({
   l2ChainId,
   address,
   ensureL2,
-  run,
-  states,
+  run: pairRun,
+  states: pairStates,
   busy,
   onExecuted,
 }: {
@@ -123,6 +123,13 @@ export function SafeApprovals({
     refetchInterval: 15_000,
   });
   const offchainSigners = (serviceConfirmations ?? []).map((s) => s.owner);
+  // Action states belong to one Safe transaction: a new hash (the Safe's nonce moved) shows none
+  // of the old one's.
+  const { run, states } = scopeTx(
+    pairRun,
+    pairStates,
+    safeTx?.safeTxHash ?? ""
+  );
 
   const L2 = { chainName: "Arbitrum One", chainId: l2ChainId };
 
