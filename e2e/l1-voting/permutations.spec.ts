@@ -189,10 +189,15 @@ test("registration: an EOA names a separate voting address, which accepts on Eth
     "paired",
     { timeout: 120_000 }
   );
-  const reg = await api(`/api/l1-voting/registrations/${w.sep.address}`);
-  expect(reg.l1Claimers.map((c: any) => c.l1Address.toLowerCase())).toContain(
-    w.sepVoter.address.toLowerCase()
-  );
+  await expect
+    .poll(
+      async () => {
+        const reg = await api(`/api/l1-voting/registrations/${w.sep.address}`);
+        return reg.l1Claimers.map((c: any) => c.l1Address.toLowerCase());
+      },
+      { timeout: 120_000 }
+    )
+    .toContain(w.sepVoter.address.toLowerCase());
 });
 
 test("voting: a pending proposal cannot be voted on yet", async ({
