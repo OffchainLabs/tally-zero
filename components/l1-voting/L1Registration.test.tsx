@@ -335,9 +335,14 @@ beforeEach(() => {
   });
   mocks.readSafeTx.mockResolvedValue(safeState);
   mocks.signTypedDataAsync.mockResolvedValue(ALICE_SIG);
-  // A mined claim shows up in the fake chain.
+  // A mined claim or delegation shows up in the fake chain.
   mocks.writeContractAsync.mockImplementation(
     async (args: { address: string; functionName: string; args: string[] }) => {
+      if (args.functionName === "delegate")
+        chain.delegatesTo.set(
+          mocks.account.address!.toLowerCase(),
+          getAddress(args.args[0]!)
+        );
       if (args.functionName === "claim") {
         const onL1 = args.address.toLowerCase() === L1_MAPPING.toLowerCase();
         (onL1 ? chain.l1 : chain.l2).set(
@@ -505,6 +510,7 @@ describe("pairing states", () => {
         address: L1_MAPPING,
         functionName: "claim",
         args: [SAFE],
+        chainId: 1,
       })
     );
     await waitFor(async () => expect(await status()).toBe("paired"));
@@ -556,6 +562,7 @@ describe("pairing states", () => {
         address: L2_MAPPING,
         functionName: "claim",
         args: [VOTER],
+        chainId: 42161,
       })
     );
     await waitFor(() =>
@@ -652,8 +659,88 @@ describe("pairing states", () => {
     expect((await screen.findByTestId("l1-reg-replaces")).textContent).toMatch(
       /This replaces your current pairing with 0x5afe.*\(5M ARB now\)\. On new proposals voted on Ethereum, its votes use its own voting power \(5M ARB now\) instead\. Proposals already open keep the old one\./i
     );
-    expect(screen.getByTestId("l1-reg-l1-submit").textContent).toMatch(
+    const undo = screen.getByTestId("l1-reg-l1-submit");
+    expect(undo.textContent).toMatch(
       /^Name this wallet as its own Arbitrum One address/
+    );
+    await act(async () => {
+      fireEvent.click(undo);
+    });
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.writeContractAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: L1_MAPPING,
+        functionName: "claim",
+        args: [VOTER],
+        chainId: 1,
+      })
+    );
+    await waitFor(async () => expect(await status()).toBe("same"));
+  });
+
+  it("undoes the wallet's Arbitrum One claim when it picks itself to vote with its voting power", async () => {
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    renderPage();
+    expect(await status()).toBe("half");
+    await waitFor(() =>
+      expect(voters().find((v) => v.ethereum === ALICE)?.text).toMatch(
+        /^This wallet itself/
+      )
+    );
+    fireEvent.click(
+      screen
+        .getAllByTestId("l1-reg-voter")
+        .find((row) => row.getAttribute("data-ethereum") === ALICE)!
+    );
+    const step = await screen.findByTestId("l1-reg-step-arbitrum");
+    expect(step.textContent).toMatch(
+      /^1On Arbitrum One, this wallet names itself/
+    );
+    const submit = screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement;
+    expect(submit.textContent).toMatch(
+      /^Name this wallet as its own Ethereum address/
+    );
+    // It replaces what the wallet names today, so it waits for the confirm.
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
+    await act(async () => {
+      fireEvent.click(submit);
+    });
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.writeContractAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: L2_MAPPING,
+        functionName: "claim",
+        args: [ALICE],
+        chainId: 42161,
+      })
+    );
+    await waitFor(async () => expect(await status()).toBe("same"));
+  });
+
+  it("shows both sides with Change when the linked pair has neither side this wallet", async () => {
+    connect(OTHER);
+    mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: VOTER });
+    renderPage();
+    expect(await status()).toBe("half");
+    expect(shown("l1-reg-delegate")).toBe(SAFE);
+    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(screen.getByTestId("l1-reg-delegate-change")).toBeTruthy();
+    expect(screen.getByTestId("l1-reg-l1-voter-change")).toBeTruthy();
+    expect(screen.queryByTestId("l1-reg-source")).toBeNull();
+    expect(screen.queryByTestId("l1-reg-voter")).toBeNull();
+    expect(
+      (await screen.findByTestId("l1-reg-switch-arbitrum")).textContent
+    ).toMatch(/is a Safe, so connect one of its owners/);
+  });
+
+  it("says the wallet's own voting power goes unused when it votes with its Safe's", async () => {
+    mocks.actingAs = SAFE.toLowerCase();
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    await waitFor(() => expect(shown("l1-reg-l1-voter")).toBe(ALICE));
+    expect((await screen.findByTestId("l1-reg-after")).textContent).toMatch(
+      /This wallet's own 5M ARB of voting power is then not used on Ethereum\. To keep it, pick another Ethereum wallet for 0x5afe.*\.$/i
     );
   });
 
@@ -1086,6 +1173,7 @@ describe("pairing states", () => {
     await act(async () => {
       fireEvent.click(button);
     });
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
     expect(mocks.writeContractAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         address: TOKEN,
@@ -1094,6 +1182,13 @@ describe("pairing states", () => {
         chainId: 42161,
       })
     );
+    // Once mined, the step shows as done.
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("l1-reg-step-delegate").getAttribute("data-state")
+      ).toBe("done")
+    );
+    expect(screen.getByTestId("l1-reg-combine-done")).toBeTruthy();
   });
 
   it("drops the delegate step when the wallet's ARB goes elsewhere after it was ticked", async () => {
