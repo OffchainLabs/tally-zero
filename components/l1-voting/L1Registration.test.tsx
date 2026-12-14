@@ -1399,6 +1399,35 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-safes-more")).toBeNull();
   });
 
+  it("keeps the Safes already found while it checks a new list from the Safe Transaction Service", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    const SAFE2 = getAddress("0x5afe000000000000000000000000000000000002");
+    chain.code.set(SAFE2.toLowerCase(), "0x6080");
+    chain.owners.set(SAFE2.toLowerCase(), [ALICE]);
+    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE2] }));
+    renderPage();
+    expect(await status()).toBe("same");
+    await waitFor(async () =>
+      expect((await source(SAFE)).textContent).toMatch(/You are 1 of 2 signers/)
+    );
+    let release = () => {};
+    mocks.ownersGate = new Promise<void>((r) => (release = r));
+    const reads = mocks.ownersReads;
+    await findSafes();
+    // The new list's owner checks have started.
+    await waitFor(() => expect(mocks.ownersReads).toBeGreaterThan(reads));
+    expect(screen.getByTestId("l1-reg-find-safes-loading")).toBeTruthy();
+    // While SAFE2's owners are read, SAFE stays listed and pickable.
+    expect(screen.getByTestId("l1-reg-whose")).toBeTruthy();
+    expect((await source(SAFE)).textContent).toMatch(/You are 1 of 2 signers/);
+    await act(async () => release());
+    await source(SAFE2);
+    expect(
+      screen.getByTestId(`l1-reg-whose-${SAFE2.toLowerCase()}`)
+    ).toBeTruthy();
+  });
+
   it("tags each Safe found with how many signers it has", async () => {
     const solo = getAddress("0x5afe00000000000000000000000000000000501e");
     chain.code.set(solo.toLowerCase(), "0x6080");

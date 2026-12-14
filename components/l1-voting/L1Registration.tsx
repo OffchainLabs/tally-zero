@@ -1,7 +1,11 @@
 "use client";
 
 import { useAppKit } from "@reown/appkit/react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
@@ -397,6 +401,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     },
     enabled: !!l2 && safeCandidates.length > 0,
     retry: false,
+    // A new candidate list keeps the Safes already confirmed listed while it's checked.
+    placeholderData: keepPreviousData,
   });
   const safes = useMemo(
     () => (ownedSafes.data ?? []).map((o) => o.safe),
