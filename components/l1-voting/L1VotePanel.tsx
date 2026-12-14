@@ -473,9 +473,12 @@ function VotePanel({
     // those reads every time. The run reads everything again before it sends, so stop here,
     // unless a step waits in a contract wallet's queue: then the chain says when it ran.
     // Waiting on the delegate's signature (signing link), the chain says when it's done too.
+    // A blocker that reading again can't change stops it as well (see blockerIsFinal).
     refetchInterval: (query) => {
       const data = query.state.data;
       if (running) return false;
+      if (data?.status === "blocked" && blockerIsFinal(data.blocker))
+        return false;
       if (queued) return 15_000;
       if (
         data?.status === "ready" &&
@@ -1448,6 +1451,25 @@ export function blockerCopy(
         body: `Your vote is proven against Arbitrum One state at block ${blocker.l2Block.toLocaleString()}, which needs an archive node. Your Arbitrum RPC couldn't serve it (${blocker.detail}).`,
         rpc: true,
       };
+  }
+}
+
+/**
+ * A blocker whose reads are all pinned to the proposal's snapshot, or a vote already cast: reading
+ * again can't change it. NOT_STARTED, NOT_LOCKED and CLOSED read the governor's current state,
+ * and L2_UNREADABLE can be a passing RPC failure, so those keep polling.
+ */
+function blockerIsFinal(blocker: LaterVoteBlocker): boolean {
+  switch (blocker.code) {
+    case "ALREADY_VOTED":
+    case "OTHER_L1_ADDRESS":
+    case "NO_VOTING_POWER":
+      return true;
+    case "NEEDS_L2_CLAIM":
+      // A contract can't sign and its claim is read at the snapshot. An EOA can still sign.
+      return blocker.delegateIsContract;
+    default:
+      return false;
   }
 }
 

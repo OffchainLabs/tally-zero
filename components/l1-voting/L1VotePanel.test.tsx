@@ -903,6 +903,49 @@ describe("when voting can't go ahead", () => {
     }
   });
 
+  it.each([
+    [{ code: "ALREADY_VOTED" }, false],
+    [{ code: "OTHER_L1_ADDRESS", registered: OTHER_ACCOUNT }, false],
+    [{ code: "NO_VOTING_POWER", l2Block: BigInt(5000) }, false],
+    [
+      {
+        code: "NEEDS_L2_CLAIM",
+        claimed: null,
+        claimedNow: null,
+        delegateIsContract: true,
+      },
+      false,
+    ],
+    [
+      {
+        code: "NEEDS_L2_CLAIM",
+        claimed: null,
+        claimedNow: null,
+        delegateIsContract: false,
+      },
+      true,
+    ],
+    [{ code: "L2_UNREADABLE", l2Block: BigInt(5000), detail: "timeout" }, true],
+    [{ code: "CLOSED", state: "Defeated" }, true],
+  ] as [LaterVoteBlocker, boolean][])(
+    "%o: polls again only if the chain can still change it (%s)",
+    async (blocker, polls) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        chain.blocker = blocker;
+        renderPanel();
+        await screen.findByTestId("l1-vote-blocked");
+        const afterFirst = mocks.readLaterVote.mock.calls.length;
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        const more = mocks.readLaterVote.mock.calls.length - afterFirst;
+        if (polls) expect(more).toBeGreaterThanOrEqual(3);
+        else expect(more).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it("reads again as soon as the Arbitrum RPC changes", async () => {
     chain.blocker = {
       code: "L2_UNREADABLE",
