@@ -240,7 +240,11 @@ export function SafeApprovals({
         sent(hash);
         await waitL2(hash);
         setPrepared(false);
-        toast.success("The Safe named its Ethereum address on Arbitrum One");
+        toast.success(
+          ethereum === zeroAddress
+            ? "The Safe removed its Ethereum address on Arbitrum One"
+            : "The Safe named its Ethereum address on Arbitrum One"
+        );
         onExecuted();
       }
     );
