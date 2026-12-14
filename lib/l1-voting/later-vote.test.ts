@@ -195,13 +195,14 @@ function ready(vote: LaterVote) {
   return vote;
 }
 
+/** Each proof call's kind (which the vote panel labels) beside the call its calldata makes. */
 const calls = (vote: LaterVote) =>
   ready(vote).proofCalls.map((c) => {
     const { functionName, args } = decodeFunctionData({
       abi: L2StateMirrorAbi,
       data: c.callData,
     });
-    return { functionName, args };
+    return { kind: c.kind, functionName, args };
   });
 
 describe("readLaterVote: when voting can't go ahead", () => {
@@ -276,6 +277,7 @@ describe("readLaterVote: an EOA delegate voting from its own address", () => {
     });
     expect(calls(vote)).toEqual([
       {
+        kind: "votes",
         functionName: "proveVotes",
         args: [ASSERTION, DELEGATE, ["0x01"], ["0x02"]],
       },
@@ -319,10 +321,10 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
     chain.l2Claim = VOTER;
     const vote = ready(await read(DELEGATE, VOTER));
     expect(vote.needsSignature).toBe(false);
-    expect(calls(vote).map((c) => c.functionName)).toEqual([
-      "proveVotes",
-      "proveDelegateMappingStorageRoot",
-      "proveL1Address",
+    expect(calls(vote).map((c) => [c.kind, c.functionName])).toEqual([
+      ["votes", "proveVotes"],
+      ["delegateMappingRoot", "proveDelegateMappingStorageRoot"],
+      ["l1Address", "proveL1Address"],
     ]);
     expect(calls(vote)[2]!.args).toEqual([ASSERTION, DELEGATE, ["0x03"]]);
   });

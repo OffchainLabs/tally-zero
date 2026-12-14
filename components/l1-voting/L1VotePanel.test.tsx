@@ -501,6 +501,68 @@ describe("ready to vote", () => {
     );
   });
 
+  it("names the mapping-root proof the same as the call the run sends", async () => {
+    mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
+    // The delegate's Arbitrum One claim names this address, and the mapping root isn't proven yet.
+    Object.assign(voterState(VOTER), { signs: false, claimedOnL1: VOTER });
+    mocks.readLaterVote.mockImplementation(
+      async (
+        _deps: unknown,
+        input: { delegate: Address; l1Voter: Address }
+      ) => {
+        const v = readVote(input.delegate, input.l1Voter);
+        if (v.status !== "ready" || v.addressProven) return v;
+        const root = {
+          kind: "delegateMappingRoot" as const,
+          callData: encodeFunctionData({
+            abi: L2StateMirrorAbi,
+            functionName: "proveDelegateMappingStorageRoot",
+            args: [ASSERTION, ["0x04"]],
+          }),
+        };
+        // readLaterVote's order: votes, the mapping root, then the address.
+        return {
+          ...v,
+          proofCalls: [
+            ...v.proofCalls.slice(0, -1),
+            root,
+            ...v.proofCalls.slice(-1),
+          ],
+        };
+      }
+    );
+    renderPanel();
+    const calls = async (kind: string) => {
+      fireEvent.click(await screen.findByTestId(`l1-vote-step-calls-${kind}`));
+      const content = await screen.findByTestId(
+        `l1-vote-step-calls-${kind}-content`
+      );
+      return [...content.querySelectorAll("li")].map((li) => li.textContent);
+    };
+    const votes = await calls("votes");
+    const address = await calls("address");
+    expect(address).toEqual([
+      "L2StateMirror.proveDelegateMappingStorageRoot",
+      "L2StateMirror.proveL1Address",
+    ]);
+
+    await voteWhenReady();
+    await screen.findByTestId("l1-vote-done");
+    const { args } = decodeFunctionData({
+      abi: multicall3Abi,
+      data: sends()[0]!.data,
+    });
+    expect([...votes, ...address]).toEqual(
+      args[0].map(
+        (c) =>
+          `L2StateMirror.${
+            decodeFunctionData({ abi: L2StateMirrorAbi, data: c.callData })
+              .functionName
+          }`
+      )
+    );
+  });
+
   it("lists a single proof call without a multicall", async () => {
     mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
     Object.assign(voterState(VOTER), {
