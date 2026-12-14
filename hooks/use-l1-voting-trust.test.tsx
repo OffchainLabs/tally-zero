@@ -97,9 +97,56 @@ it("waits for the stored RPC settings before reading", async () => {
 });
 
 it("drops a hint that isn't a block number", async () => {
-  const { result } = mount(-1);
+  for (const bad of [-1, 0, 1.5, "70000" as unknown as number]) {
+    mocks.verifyProposal.mockClear();
+    const { result, unmount } = mount(bad);
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mocks.verifyProposal.mock.calls[0][3].createdBlockHint).toBeNull();
+    unmount();
+  }
+});
+
+it("reads in windows of at least one whole block", async () => {
+  for (const [stored, chunk] of [
+    [0, 1],
+    [2.7, 2],
+  ]) {
+    mocks.verifyProposal.mockClear();
+    mocks.settings = { l1ChunkSize: stored, isHydrated: true };
+    const { result, unmount } = mount(null);
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mocks.verifyProposal.mock.calls[0][3].chunk).toBe(BigInt(chunk));
+    unmount();
+  }
+});
+
+it("checks again with the new L1 block range after a failed check", async () => {
+  mocks.verifyProposal.mockRejectedValueOnce(
+    new ProposalNotFoundError(BigInt(42), deployment.governor)
+  );
+  const { result, rerender } = mount(null);
+  await waitFor(() => expect(result.current.isError).toBe(true));
+
+  mocks.settings = { l1ChunkSize: 500, isHydrated: true };
+  rerender({ h: null });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
-  expect(mocks.verifyProposal.mock.calls[0][3].createdBlockHint).toBeNull();
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
+  expect(mocks.verifyProposal.mock.calls[1][3].chunk).toBe(BigInt(500));
+});
+
+it("checks again at the indexer's creation block after a failed check", async () => {
+  mocks.verifyProposal.mockRejectedValueOnce(
+    new ProposalNotFoundError(BigInt(42), deployment.governor)
+  );
+  const { result, rerender } = mount(null);
+  await waitFor(() => expect(result.current.isError).toBe(true));
+
+  rerender({ h: 70_000 });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
+  expect(mocks.verifyProposal.mock.calls[1][3].createdBlockHint).toBe(
+    BigInt(70_000)
+  );
 });
 
 it("does not retry a scan that found no event", async () => {

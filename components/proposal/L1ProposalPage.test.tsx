@@ -325,6 +325,23 @@ describe("ProposalPage for an L1 voting proposal", () => {
     });
   });
 
+  it("says why the proposal could not be confirmed and what to try", () => {
+    mocks.verification = {
+      data: undefined,
+      isError: true,
+      isPending: false,
+      error: new Error("eth_getLogs is limited to a 500 block range"),
+    };
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(html).toContain('data-testid="l1-proposal-unverified"');
+    expect(html).toContain(
+      "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
+    );
+    expect(html).toContain(
+      "If your Ethereum RPC limits log ranges, lower the L1 block range in RPC settings."
+    );
+  });
+
   it("reports a missing proposal", () => {
     mocks.useL1Proposal.mockReturnValue(l1Proposal({ entry: null }));
     // Ethereum has no such proposal either.
