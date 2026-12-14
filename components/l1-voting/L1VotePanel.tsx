@@ -1366,8 +1366,8 @@ function ArbitrumContractSelf({
       data-testid="l1-vote-arbitrum-contract-since"
       className="text-xs text-muted-foreground"
     >
-      It names <Addr value={namedSince} on="ethereum" /> now. That pairing was
-      made after this proposal&apos;s snapshot, so it applies to later
+      It names <Addr value={namedSince} on="ethereum" /> now. That pairing came
+      too late for this proposal&apos;s snapshot, so it applies to later
       proposals, not this one.
     </p>
   );
@@ -1375,7 +1375,9 @@ function ArbitrumContractSelf({
     <div data-testid="l1-vote-arbitrum-contract" className="space-y-2 text-sm">
       <VoteRoute
         voter={voting}
-        noVoter={atSnapshot ? "None at this proposal's snapshot" : undefined}
+        noVoter={
+          atSnapshot ? "None in time for this proposal's snapshot" : undefined
+        }
         delegate={address}
         power={power}
         action={
@@ -1405,7 +1407,8 @@ function ArbitrumContractSelf({
       ) : atSnapshot ? (
         <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
           <p className="font-medium">
-            No Ethereum wallet was paired at this proposal&apos;s snapshot
+            No Ethereum wallet was paired in time for this proposal&apos;s
+            snapshot
           </p>
           <p className="text-xs text-muted-foreground">
             A contract wallet like a Safe exists only on Arbitrum One, so it
@@ -2204,7 +2207,7 @@ function PowerDetail({
       {elsewhere ? "Voting power" : "Counted"} at Arbitrum One block{" "}
       {power.l2Block.toLocaleString()}
       {power.l2BlockTime ? ` (${power.l2BlockTime.toLocaleDateString()})` : ""},
-      this proposal&apos;s snapshot
+      the block this proposal&apos;s snapshot uses
       {elsewhere &&
         (power.onlyFrom ? (
           <>

@@ -353,7 +353,7 @@ describe("ready to vote", () => {
       )
     ).toEqual([VOTER, VOTER]);
     expect(route.textContent).toMatch(
-      /^Voting walletEthereumConnected walletVoting power fromArbitrum OneConnected wallet·1,000 ARBChangeCounted at Arbitrum One block 5,000( \(.+\))?, this proposal's snapshot$/i
+      /^Voting walletEthereumConnected walletVoting power fromArbitrum OneConnected wallet·1,000 ARBChangeCounted at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses$/i
     );
     const steps = [
       ...screen.getByTestId("l1-vote-steps").querySelectorAll("li"),
@@ -999,7 +999,7 @@ describe("when voting can't go ahead", () => {
     // The delegate's power stands, but no pairing made now lets any wallet use it here.
     expect(screen.getByTestId("l1-vote-power").textContent).toBe("1,000 ARB");
     expect(screen.getByTestId("l1-vote-power-at").textContent).toMatch(
-      /^Voting power at Arbitrum One block 5,000( \(.+\))?, this proposal's snapshot\. No Ethereum wallet can vote with it on this proposal\.$/
+      /^Voting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. No Ethereum wallet can vote with it on this proposal\.$/
     );
   });
 
@@ -1023,7 +1023,7 @@ describe("when voting can't go ahead", () => {
     await screen.findByText("Finish pairing");
     expect(screen.getByTestId("l1-vote-power").textContent).toBe("1,000 ARB");
     expect(screen.getByTestId("l1-vote-power-at").textContent).toMatch(
-      /^Voting power at Arbitrum One block 5,000( \(.+\))?, this proposal's snapshot\. Only 0x0000\.\.\.00b2 can vote with it on this proposal\.$/
+      /^Voting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. Only 0x0000\.\.\.00b2 can vote with it on this proposal\.$/
     );
   });
 
@@ -1334,7 +1334,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       "Your voting power: 1,000 ARB"
     );
     expect(screen.getByTestId("l1-vote-power-at").textContent).toMatch(
-      /^Counted at Arbitrum One block 5,000( \(.+\))?, this proposal's snapshot$/
+      /^Counted at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses$/
     );
 
     await voteWhenReady();
@@ -1791,10 +1791,10 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     renderPanel();
     const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereumNone at this proposal's snapshotVoting power fromArbitrum OneConnected wallet/
+      /^Voting walletEthereumNone in time for this proposal's snapshotVoting power fromArbitrum OneConnected wallet/
     );
     expect(notice.textContent).toMatch(
-      /No Ethereum wallet was paired at this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\. A pairing takes about 7 days to count on Ethereum, so one made now applies to later proposals\.Pair on Arbitrum One$/
+      /No Ethereum wallet was paired in time for this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\. A pairing takes about 7 days to count on Ethereum, so one made now applies to later proposals\.Pair on Arbitrum One$/
     );
     expect(
       screen.getByTestId("l1-vote-arbitrum-contract-pair").textContent
@@ -1815,10 +1815,10 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
     await screen.findByTestId("l1-vote-power");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereumNone at this proposal's snapshotVoting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingVoting power at Arbitrum One block 5,000( \(.+\))?, this proposal's snapshot\. No Ethereum wallet can vote with it on this proposal\.$/i
+      /^Voting walletEthereumNone in time for this proposal's snapshotVoting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingVoting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. No Ethereum wallet can vote with it on this proposal\.$/i
     );
     expect(notice.textContent).toMatch(
-      /No Ethereum wallet was paired at this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\.It names 0x0000\.\.\.00b2 now\. That pairing was made after this proposal's snapshot, so it applies to later proposals, not this one\.$/
+      /No Ethereum wallet was paired in time for this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\.It names 0x0000\.\.\.00b2 now\. That pairing came too late for this proposal's snapshot, so it applies to later proposals, not this one\.$/
     );
     expect(notice.textContent).not.toMatch(/Connect 0x.* to vote/);
     expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
@@ -1845,7 +1845,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
       `https://etherscan.io/address/${DELEGATE}`
     );
     expect(notice.textContent).toMatch(
-      /Connect 0x0000\.\.\.00d1 to voteA contract wallet like a Safe exists only on Arbitrum One, so its votes are cast from the Ethereum wallet it names\. A change takes about 7 days to count\.It names 0x0000\.\.\.00b2 now\. That pairing was made after this proposal's snapshot, so it applies to later proposals, not this one\.$/i
+      /Connect 0x0000\.\.\.00d1 to voteA contract wallet like a Safe exists only on Arbitrum One, so its votes are cast from the Ethereum wallet it names\. A change takes about 7 days to count\.It names 0x0000\.\.\.00b2 now\. That pairing came too late for this proposal's snapshot, so it applies to later proposals, not this one\.$/i
     );
   });
 
