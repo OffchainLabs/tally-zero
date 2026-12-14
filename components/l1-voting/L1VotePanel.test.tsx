@@ -1677,6 +1677,86 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     expect(screen.queryByTestId("l1-vote-arbitrum-contract-since")).toBeNull();
   });
 
+  it("gives a contract on both chains the usual header, Change and the indexer's suggestions", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.l1Code.mockResolvedValue(CONTRACT_CODE);
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: DELEGATE, l1Address: VOTER },
+    ]);
+    renderPanel();
+    const offers = await screen.findAllByTestId("l1-vote-use-suggested");
+    expect(offers.map((b) => b.getAttribute("data-delegate"))).toEqual([
+      DELEGATE,
+    ]);
+    expect(screen.getByTestId("l1-vote-as")).toBeTruthy();
+    expect(screen.getByTestId("l1-vote-change")).toBeTruthy();
+    expect(screen.queryByTestId("l1-vote-arbitrum-contract")).toBeNull();
+    const panel = screen.getByTestId("l1-vote-panel").textContent;
+    expect(panel).not.toMatch(/exists only on Arbitrum One/);
+    expect(panel).not.toMatch(/owners/);
+
+    fireEvent.click(offers[0]!);
+    await waitFor(() =>
+      expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ delegate: DELEGATE, l1Voter: VOTER })
+      )
+    );
+  });
+
+  it("keeps the notice, without suggestions, for a contract only on Arbitrum One", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: DELEGATE, l1Address: VOTER },
+    ]);
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-arbitrum-contract")).textContent
+    ).toMatch(/A contract wallet like a Safe exists only on Arbitrum One/);
+    await waitFor(() => expect(mocks.registrations).toHaveBeenCalled());
+    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+    expect(screen.queryByTestId("l1-vote-use-suggested")).toBeNull();
+  });
+
+  it("says nothing about where the contract exists until the Ethereum code read settles", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    let settle: (code: Hex) => void = () => {};
+    mocks.l1Code.mockReturnValue(new Promise<Hex>((r) => (settle = r)));
+    renderPanel();
+    await screen.findByTestId("l1-vote-blocked");
+    expect(screen.queryByTestId("l1-vote-arbitrum-contract")).toBeNull();
+    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+    expect(screen.getByTestId("l1-vote-panel").textContent).not.toMatch(
+      /exists only on Arbitrum One/
+    );
+
+    await act(async () => settle("0x"));
+    expect(
+      (await screen.findByTestId("l1-vote-arbitrum-contract")).textContent
+    ).toMatch(/exists only on Arbitrum One/);
+  });
+
   it("keeps the usual header for a contract that names its own address (on both chains)", async () => {
     mocks.l2Claimed.mockResolvedValue(VOTER);
     renderPanel();

@@ -393,15 +393,14 @@ function VotePanel({
     arbitrum: forDelegate,
     ethereum: voter,
   });
-  // Voting with this address's own votes, where on Arbitrum One it's a contract (a Safe) that
-  // doesn't name itself: a Safe lives on one chain, so its owners don't control this address on
-  // Ethereum. Its votes go through the Ethereum wallet it names instead.
   const ownVotes =
     !authorizeFor &&
     !!forDelegate &&
     !!voter &&
     isAddressEqual(forDelegate, voter);
-  const arbitrumContractSelf =
+  // Voting with this address's own votes, where on Arbitrum One it's a contract (a Safe) that
+  // doesn't name itself.
+  const arbitrumContract =
     ownVotes &&
     !!pairing &&
     !pairing.arbitrumSigns &&
@@ -421,6 +420,12 @@ function VotePanel({
     enabled: !!l1 && !!address,
     staleTime: Infinity,
   });
+  // That contract has no code on Ethereum: a Safe lives on one chain, so its owners don't control
+  // this address there, and its votes go through the Ethereum wallet it names instead. A contract
+  // on both chains gets the usual header. Until the code read settles, neither is shown.
+  const arbitrumContractSelf =
+    arbitrumContract && codeStatus === "success" && !voterIsContract;
+  const arbitrumContractUnknown = arbitrumContract && codeStatus !== "success";
 
   const stopReason =
     deployment === null
@@ -922,6 +927,7 @@ function VotePanel({
     !stopReason &&
     !authorizeFor &&
     !arbitrumContractSelf &&
+    !arbitrumContractUnknown &&
     !(ownVotes && pairingLoading);
 
   return (
