@@ -201,7 +201,16 @@ function useArbitrumClient(): {
  * Ethereum address, Arbiscan for an Arbitrum One delegate. The local chains link there too
  * (they have no explorer of their own), so those pages show mainnet data, not the local state.
  */
-function Addr({ value, on }: { value: Address; on: "ethereum" | "arbitrum" }) {
+function Addr({
+  value,
+  on,
+  full,
+}: {
+  value: Address;
+  on: "ethereum" | "arbitrum";
+  /** Show every character, where a look-alike address must not pass. */
+  full?: boolean;
+}) {
   return (
     <a
       href={getAddressExplorerUrl(
@@ -211,9 +220,9 @@ function Addr({ value, on }: { value: Address; on: "ethereum" | "arbitrum" }) {
       target="_blank"
       rel="noopener noreferrer"
       title={value}
-      className="font-mono underline underline-offset-2"
+      className={`font-mono underline underline-offset-2${full ? " break-all" : ""}`}
     >
-      {shortenAddress(value)}
+      {full ? value : shortenAddress(value)}
     </a>
   );
 }
@@ -779,6 +788,9 @@ function VotePanel({
       }
     : null;
   const ready_ = vote?.status === "ready" ? vote : null;
+  const powerNote = ready_
+    ? ` (${Number(formatUnits(ready_.votingPower, 18)).toLocaleString()} ARB)`
+    : "";
   // The delegate's signature is needed, and this wallet can't give it.
   const needsOtherSigner =
     !!ready_?.signer && !isAddressEqual(ready_.signer, address);
@@ -805,8 +817,8 @@ function VotePanel({
       {forDelegate && !stopReason && authorizeFor && (
         <div data-testid="l1-vote-authorize-as" className="space-y-2 text-sm">
           <p className="font-medium">
-            Let <Addr value={authorizeFor} on="ethereum" /> vote with your votes
-            on this proposal
+            Let <Addr value={authorizeFor} on="ethereum" /> vote with your
+            voting power{powerNote} on this proposal
           </p>
           <SigningLinkSteps
             me="delegate"
@@ -899,7 +911,7 @@ function VotePanel({
         <div data-testid="l1-vote-authorized" className="space-y-1 text-sm">
           <p className="font-medium text-green-700 dark:text-green-400">
             Done. <Addr value={authorizeFor} on="ethereum" /> can now vote with
-            your votes on this proposal.
+            your voting power{powerNote} on this proposal.
           </p>
           <p className="text-muted-foreground">
             Tell <Addr value={authorizeFor} on="ethereum" /> to open this
@@ -1585,12 +1597,16 @@ function SigningLinkSteps({
         {copy && <span className="mt-1 block">{copy}</span>}
       </>
     ) : (
-      <>{short(voter)} sent you this signing link.</>
+      <>
+        This link asks you to let <Addr value={voter} on="ethereum" full />{" "}
+        vote.
+      </>
     ),
     me === "delegate" ? (
       <>
         You sign a free message and submit the proofs below: 1 signature and 1
-        Ethereum transaction.
+        Ethereum transaction. Once you have, only {short(voter)} can vote with
+        this voting power on this proposal, and that can&apos;t be undone.
       </>
     ) : (
       <>

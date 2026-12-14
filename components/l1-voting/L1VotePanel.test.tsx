@@ -980,14 +980,28 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     );
     renderPanel();
 
-    expect(
-      (await screen.findByTestId("l1-vote-authorize-as")).textContent
-    ).toMatch(/Let 0x0000\.\.\.00b2 vote with your votes on this proposal/);
-    expect(
-      [
-        ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
-      ].map((li) => li.getAttribute("data-state"))
-    ).toEqual(["done", "now", "later"]);
+    const authorizeAs = await screen.findByTestId("l1-vote-authorize-as");
+    await waitFor(() =>
+      expect(authorizeAs.textContent).toMatch(
+        /Let 0x0000\.\.\.00b2 vote with your voting power \(1,000 ARB\) on this proposal/
+      )
+    );
+    const signingSteps = [
+      ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
+    ];
+    expect(signingSteps.map((li) => li.getAttribute("data-state"))).toEqual([
+      "done",
+      "now",
+      "later",
+    ]);
+    // The page can't know who made the link, so it says what the link asks, with the full address.
+    expect(signingSteps[0]!.textContent).toBe(
+      `This link asks you to let ${OTHER_ACCOUNT} vote.`
+    );
+    expect(authorizeAs.textContent).not.toMatch(/sent you/);
+    expect(signingSteps[1]!.textContent).toMatch(
+      /Once you have, only 0x0000\.\.\.00b2 can vote with this voting power on this proposal, and that can't be undone\./
+    );
     await waitFor(() =>
       expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
         expect.anything(),
@@ -1011,7 +1025,9 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     await voteWhenReady();
     expect(
       (await screen.findByTestId("l1-vote-authorized")).textContent
-    ).toMatch(/Done\. 0x0000\.\.\.00b2 can now vote/);
+    ).toMatch(
+      /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
+    );
     expect(
       [
         ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
