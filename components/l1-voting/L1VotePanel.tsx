@@ -114,9 +114,16 @@ class RunCancelledError extends Error {
  * an Ethereum transaction, and the step runs only once its owners execute it.
  */
 class QueuedInWalletError extends Error {
-  constructor() {
-    super("Sent to the wallet's queue.");
+  /** False when nothing was sent: the step already waits there, or "Send again" found another due. */
+  readonly sent: boolean;
+  constructor(sent: boolean) {
+    super(
+      sent
+        ? "Sent to the wallet's queue."
+        : "Nothing sent to the wallet's queue."
+    );
     this.name = "QueuedInWalletError";
+    this.sent = sent;
   }
 }
 
@@ -146,9 +153,9 @@ const MAX_ROUNDS = 4;
  * snapshot; this panel then proves the connected address's delegate against it (voting power, and
  * the delegate's link to this address), claims the delegate on Ethereum if needed, and votes.
  *
- * Everything is read from the user's own RPCs: Ethereum through the wallet's chain config, and
+ * Every read for the vote uses the user's own RPCs: Ethereum through the wallet's chain config, and
  * Arbitrum One (an archive node) through the RPC settings. Every transaction is encoded in
- * lib/l1-voting/later-vote.ts against the pinned deployment; nothing comes from the indexer.
+ * lib/l1-voting/later-vote.ts against the pinned deployment; the indexer only suggests delegates.
  */
 type L1VotePanelProps = {
   proposalId: string;
@@ -208,7 +215,16 @@ function useArbitrumClient(): {
  * Ethereum address, Arbiscan for an Arbitrum One delegate. The local chains link there too
  * (they have no explorer of their own), so those pages show mainnet data, not the local state.
  */
-function Addr({ value, on }: { value: Address; on: "ethereum" | "arbitrum" }) {
+function Addr({
+  value,
+  on,
+  full,
+}: {
+  value: Address;
+  on: "ethereum" | "arbitrum";
+  /** Show every character, where a look-alike address must not pass. */
+  full?: boolean;
+}) {
   return (
     <a
       href={getAddressExplorerUrl(
@@ -218,9 +234,9 @@ function Addr({ value, on }: { value: Address; on: "ethereum" | "arbitrum" }) {
       target="_blank"
       rel="noopener noreferrer"
       title={value}
-      className="font-mono underline underline-offset-2"
+      className={`font-mono underline underline-offset-2${full ? " break-all" : ""}`}
     >
-      {shortenAddress(value)}
+      {full ? value : shortenAddress(value)}
     </a>
   );
 }
@@ -301,8 +317,13 @@ function VotePanel({
       ? activeSignLink.voter
       : null;
   const [authorized, setAuthorized] = useState(false);
-  // A step sits in a contract wallet's queue; keep reading until it runs.
-  const [queued, setQueued] = useState(false);
+  // The step this panel sent to a contract wallet's queue, and the read it was built from. Keep
+  // reading until it runs; meanwhile Continue doesn't send it again, only "Send again" does.
+  const [queuedStep, setQueuedStep] = useState<{
+    kind: VoteStepKind;
+    from: ReadyVote | null;
+  } | null>(null);
+  const queued = queuedStep !== null;
   // A run outlives a render; once the panel unmounts it must not prompt the wallet again.
   const mounted = useRef(true);
   useEffect(() => {
@@ -343,11 +364,24 @@ function VotePanel({
   // re-pair an address that names a Safe.
   const linkedDelegate =
     claimedOnL1 && claimedOnL1 !== zeroAddress ? getAddress(claimedOnL1) : null;
+  // The voter opened its own signing link (a reload, or a new tab): the link's delegate is its
+  // choice until it pairs on Ethereum. Only a preselection; the reads decide what is offered.
+  const signLinkDelegate =
+    activeSignLink &&
+    address &&
+    isAddressEqual(activeSignLink.voter, address) &&
+    !isAddressEqual(activeSignLink.delegate, address)
+      ? activeSignLink.delegate
+      : null;
   const forDelegate: Address | null = authorizeFor
     ? (address ?? null)
     : claimStatus !== "success"
       ? null
-      : (linkedDelegate ?? typedDelegate ?? address ?? null);
+      : (linkedDelegate ??
+        typedDelegate ??
+        signLinkDelegate ??
+        address ??
+        null);
   // Authorizing, the connected EOA delegate proves for another Ethereum address.
   const voter: Address | undefined = authorizeFor ?? address;
   // Both sides of the pairing, read now: for a linked delegate, on Arbitrum One it has to name
@@ -374,7 +408,13 @@ function VotePanel({
     !(pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, voter));
   // A contract on Ethereum (a Safe, not an EIP-7702 account) queues each transaction for its
   // owners instead of sending it, so the run sends one step and waits for the chain.
-  const { data: voterIsContract } = useQuery({
+  // Unknown until it settles: the vote button waits, and a failed read is shown, not guessed.
+  const {
+    data: voterIsContract,
+    status: codeStatus,
+    error: codeError,
+    refetch: refetchCode,
+  } = useQuery({
     queryKey: ["l1-voting", "l1-code", chainId, address],
     queryFn: async () =>
       !signsWithOwnKey(await l1!.getCode({ address: address! })),
@@ -452,9 +492,12 @@ function VotePanel({
     // those reads every time. The run reads everything again before it sends, so stop here,
     // unless a step waits in a contract wallet's queue: then the chain says when it ran.
     // Waiting on the delegate's signature (signing link), the chain says when it's done too.
+    // A blocker that reading again can't change stops it as well (see blockerIsFinal).
     refetchInterval: (query) => {
       const data = query.state.data;
       if (running) return false;
+      if (data?.status === "blocked" && blockerIsFinal(data.blocker))
+        return false;
       if (queued) return 15_000;
       if (
         data?.status === "ready" &&
@@ -501,6 +544,8 @@ function VotePanel({
       !!forDelegate &&
       !stopReason,
     staleTime: 60_000,
+    // Delegations can move while the panel is open. Off once the snapshot's power shows.
+    refetchInterval: 60_000,
     retry: 1,
   });
 
@@ -516,8 +561,10 @@ function VotePanel({
     staleTime: Infinity,
   });
 
-  async function runVote() {
+  /** `resend`: send again the step that waits in a contract wallet's queue, and nothing else. */
+  async function runVote(resend = false) {
     if (!address || !voter || !forDelegate || !l1 || !l2 || !deployment) return;
+    if (voterIsContract === undefined) return;
     const delegate = forDelegate;
     // Proving for another address stops before pairing and voting, which only it can do.
     const authorizing = !!authorizeFor;
@@ -525,7 +572,8 @@ function VotePanel({
     const queues = !!voterIsContract;
     setRunning(true);
     setVoteTx(null);
-    setQueued(false);
+    // The step being sent now, for a contract wallet's queue.
+    let sending: { kind: VoteStepKind; from: ReadyVote | null } | null = null;
     const live = () => {
       if (!mounted.current) throw new RunCancelledError();
     };
@@ -564,10 +612,13 @@ function VotePanel({
       const done = mined.get(key);
       if (done) return done;
       if (queues) {
+        // Continue never sends a step that waits in the queue; "Send again" sends only that one.
+        const waiting = !!queuedStep && queuedStep.kind === sending?.kind;
+        if (waiting !== resend) throw new QueuedInWalletError(false);
         // A Safe answers with its own safeTxHash: nothing to wait on here.
         live();
         await send();
-        throw new QueuedInWalletError();
+        throw new QueuedInWalletError(true);
       }
       let hash = unmined.get(key);
       if (!hash) {
@@ -713,12 +764,14 @@ function VotePanel({
         }
         const proofs = proofsFor(v);
         if (proofs) {
+          sending = { kind: "proofs", from: v };
           await step("proofs", proofs, (again) => proofsFor(again) !== null);
           v = await fresh();
           continue;
         }
         if (authorizing) break;
         if (v.l1Claim) {
+          sending = { kind: "claim", from: v };
           await step(
             "claim",
             l1ClaimTransaction(deployment, delegate),
@@ -740,6 +793,7 @@ function VotePanel({
 
       // The pinned governor, this page's proposal, the voter's choice.
       const args = [BigInt(proposalId), support] as const;
+      sending = { kind: "vote", from: v.status === "ready" ? v : null };
       setRow("vote", "wallet");
       const hash = await sendOnce(
         {
@@ -769,13 +823,23 @@ function VotePanel({
       if (error instanceof QueuedInWalletError) {
         // The step shows as queued until the chain says it ran; the next click goes on from there.
         // Without the run's plan the rows follow the polled reads, so a step that ran shows done.
+        const waitingKind = error.sent ? sending?.kind : queuedStep?.kind;
         setPlan(null);
         setRows((current) =>
           current.map((r) =>
-            r.status === "wallet" ? { ...r, status: "queued" } : r
+            r.status === "wallet"
+              ? { ...r, status: r.kind === waitingKind ? "queued" : "todo" }
+              : r
           )
         );
-        setQueued(true);
+        if (error.sent) setQueuedStep(sending);
+        else
+          toast.info(
+            resend
+              ? "The queued step already ran. Continue with the next step."
+              : "The queued step hasn't run yet. Once its owners execute it, continue with the next step.",
+            { id: "l1-vote" }
+          );
         return;
       }
       // What is left is re-read from the chain; the next run starts from that.
@@ -820,6 +884,16 @@ function VotePanel({
       }
     : null;
   const ready_ = vote?.status === "ready" ? vote : null;
+  const powerNote = ready_
+    ? ` (${Number(formatUnits(ready_.votingPower, 18)).toLocaleString()} ARB)`
+    : "";
+  // The queued step is still to run, as the chain reads now.
+  const queuedWaiting =
+    !!queuedStep && !!ready_ && voteSteps(ready_).includes(queuedStep.kind);
+  // The delegate's part of a signing link is on chain: this run did it, or the read says so.
+  const authorizeDone =
+    !!authorizeFor &&
+    (authorized || (!!ready_?.votesProven && ready_.addressProven));
   // The delegate's signature is needed, and this wallet can't give it.
   const needsOtherSigner =
     !!ready_?.signer && !isAddressEqual(ready_.signer, address);
@@ -832,7 +906,7 @@ function VotePanel({
     !!forDelegate &&
     !stopReason &&
     !voteTx &&
-    !(authorized && authorizeFor) &&
+    !authorizeDone &&
     claimStatus !== "error";
   const shownPower: ShownPower | null = !showPower
     ? null
@@ -868,14 +942,14 @@ function VotePanel({
       {forDelegate && !stopReason && authorizeFor && (
         <div data-testid="l1-vote-authorize-as" className="space-y-2 text-sm">
           <p className="font-medium">
-            Let <Addr value={authorizeFor} on="ethereum" /> vote with your votes
-            on this proposal
+            Let <Addr value={authorizeFor} on="ethereum" /> vote with your
+            voting power{powerNote} on this proposal
           </p>
           <SigningLinkSteps
             me="delegate"
             delegate={address}
             voter={authorizeFor}
-            at={authorized ? 4 : 2}
+            at={authorizeDone ? 3 : 2}
           />
           {!running && (
             <button
@@ -967,11 +1041,11 @@ function VotePanel({
         <p data-testid="l1-vote-stopped" className="text-sm text-destructive">
           {stopReason}
         </p>
-      ) : authorized && authorizeFor ? (
+      ) : authorizeDone && authorizeFor ? (
         <div data-testid="l1-vote-authorized" className="space-y-1 text-sm">
           <p className="font-medium text-green-700 dark:text-green-400">
             Done. <Addr value={authorizeFor} on="ethereum" /> can now vote with
-            your votes on this proposal.
+            your voting power{powerNote} on this proposal.
           </p>
           <p className="text-muted-foreground">
             Tell <Addr value={authorizeFor} on="ethereum" /> to open this
@@ -1025,6 +1099,16 @@ function VotePanel({
         />
       ) : needsOtherSigner && !running ? (
         <NeedsDelegateSignature ctx={ctx} />
+      ) : codeStatus === "error" && !running ? (
+        <div data-testid="l1-vote-code-error" className="space-y-2">
+          <p className="text-sm text-destructive">
+            Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
+            {codeError.message}
+          </p>
+          <Button variant="outline" onClick={() => void refetchCode()}>
+            Try again
+          </Button>
+        </div>
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"
@@ -1055,11 +1139,14 @@ function VotePanel({
           rows={rows}
           running={running}
           authorize={!!authorizeFor}
+          codePending={codeStatus !== "success"}
           queued={queued}
+          queuedPlan={queuedWaiting ? (queuedStep?.from ?? null) : null}
+          onResend={queuedWaiting ? () => void runVote(true) : undefined}
           support={support}
           supportLabel={supportLabel}
           onSupport={setSupport}
-          onVote={runVote}
+          onVote={() => void runVote()}
           ctx={ctx}
         />
       )}
@@ -1144,7 +1231,8 @@ function ArbitrumContractSelf({
   names: Address | null;
   power: ShownPower | null;
 }) {
-  const pairHref = registrationHref({ arbitrum: address });
+  // No query: for a connected contract the page leaves the Ethereum side empty.
+  const pairHref = REGISTRATION_PATH;
   return (
     <div data-testid="l1-vote-arbitrum-contract" className="space-y-2 text-sm">
       <VoteRoute
@@ -1306,7 +1394,8 @@ function VotingAs({
                 Votes from this address won&apos;t count on new proposals until
                 both sides name each other again.
               </>
-            )}
+            )}{" "}
+            A new pairing takes {PAIRING_WAIT} to count on Ethereum.
           </p>
           <Button asChild size="sm" variant="outline">
             <Link
@@ -1352,8 +1441,9 @@ function VotingAs({
               className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs"
             >
               <span className="flex-1">
-                On Arbitrum One, <Addr value={d} on="arbitrum" /> named this
-                address as its Ethereum address.
+                The indexer says <Addr value={d} on="arbitrum" /> named this
+                address as its Ethereum address. Voting checks this on Arbitrum
+                One before anything is sent.
               </span>
               <Button
                 type="button"
@@ -1411,7 +1501,8 @@ function VotingAs({
             </button>
           )}
           <p className="text-muted-foreground">
-            Not paired yet? Pairing starts on Arbitrum One.{" "}
+            Not paired yet? Pairing starts on Arbitrum One and takes{" "}
+            {PAIRING_WAIT} to count on Ethereum.{" "}
             <Link
               href={REGISTRATION_PATH}
               data-testid="l1-vote-start-pairing"
@@ -1564,6 +1655,25 @@ export function blockerCopy(
   }
 }
 
+/**
+ * A blocker whose reads are all pinned to the proposal's snapshot, or a vote already cast: reading
+ * again can't change it. NOT_STARTED, NOT_LOCKED and CLOSED read the governor's current state,
+ * and L2_UNREADABLE can be a passing RPC failure, so those keep polling.
+ */
+function blockerIsFinal(blocker: LaterVoteBlocker): boolean {
+  switch (blocker.code) {
+    case "ALREADY_VOTED":
+    case "OTHER_L1_ADDRESS":
+    case "NO_VOTING_POWER":
+      return true;
+    case "NEEDS_L2_CLAIM":
+      // A contract can't sign and its claim is read at the snapshot. An EOA can still sign.
+      return blocker.delegateIsContract;
+    default:
+      return false;
+  }
+}
+
 /** The pairing as it stands now, for a proposal whose snapshot isn't locked yet. */
 export type PairingNow = {
   /** The Ethereum address the delegate names on Arbitrum One now. */
@@ -1582,10 +1692,11 @@ export function readinessCopy(
   ctx: CopyCtx
 ): { tone: "ok" | "warn"; text: string } {
   const voter = named(ctx.voter, ctx);
+  // Read now, not at the snapshot: a claim made in the last few days may not count yet.
   if (pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, ctx.voter))
     return {
       tone: "ok",
-      text: `Ready: on Arbitrum One, ${short(ctx.delegate)} names ${voter} as its Ethereum address.`,
+      text: `On Arbitrum One, ${short(ctx.delegate)} names ${voter} as its Ethereum address now. This proposal's snapshot decides: a pairing takes ${PAIRING_WAIT} to count on Ethereum, so a newer one applies to later proposals.`,
     };
   if (pairing.arbitrumSigns && isAddressEqual(ctx.delegate, ctx.voter))
     return {
@@ -1747,12 +1858,16 @@ function SigningLinkSteps({
         {copy && <span className="mt-1 block">{copy}</span>}
       </>
     ) : (
-      <>{short(voter)} sent you this signing link.</>
+      <>
+        This link asks you to let <Addr value={voter} on="ethereum" full />{" "}
+        vote.
+      </>
     ),
     me === "delegate" ? (
       <>
         You sign a free message and submit the proofs below: 1 signature and 1
-        Ethereum transaction.
+        Ethereum transaction. Once you have, only {short(voter)} can vote with
+        this voting power on this proposal, and that can&apos;t be undone.
       </>
     ) : (
       <>
@@ -2034,6 +2149,7 @@ function ActionCalls({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        aria-label={`Contract calls for step ${n}`}
         className="w-auto max-w-sm space-y-2 bg-popover/90 text-xs backdrop-blur-xl"
         data-testid={`l1-vote-step-calls-${kind}-content`}
       >
@@ -2063,7 +2179,10 @@ function Ready({
   rows,
   running,
   authorize,
+  codePending,
   queued,
+  queuedPlan,
+  onResend,
   support,
   supportLabel,
   onSupport,
@@ -2077,8 +2196,14 @@ function Ready({
   running: boolean;
   /** Proving for another Ethereum address instead of voting. */
   authorize: boolean;
+  /** Whether this address is a contract on Ethereum isn't known yet; a Safe runs differently. */
+  codePending: boolean;
   /** A step went to a contract wallet's queue (a Safe) and hasn't run yet. */
   queued: boolean;
+  /** The read the queued step was built from, while it waits: its calls are what was queued. */
+  queuedPlan: ReadyVote | null;
+  /** Sends the queued step again, for when its owners rejected it. */
+  onResend?: () => void;
   support: number;
   supportLabel: string;
   onSupport: (value: number) => void;
@@ -2173,7 +2298,11 @@ function Ready({
                   )}
                 </span>
                 {showCalls && (
-                  <ActionCalls n={i + 1} kind={row.kind} plan={shownPlan} />
+                  <ActionCalls
+                    n={i + 1}
+                    kind={row.kind}
+                    plan={queuedPlan ?? shownPlan}
+                  />
                 )}
               </li>
             );
@@ -2192,11 +2321,29 @@ function Ready({
         </p>
       )}
 
+      {onResend && !running && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span>
+            If its owners rejected the queued transaction, send this step to the
+            queue again.
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="l1-vote-send-again"
+            onClick={onResend}
+          >
+            Send again
+          </Button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-3">
         <Button
           data-testid="l1-vote-submit"
           onClick={onVote}
-          disabled={running || !vote || prompts.length === 0}
+          disabled={running || codePending || !vote || prompts.length === 0}
         >
           {running
             ? authorize

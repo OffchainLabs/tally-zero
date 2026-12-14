@@ -6,7 +6,7 @@ import { RegistrationPrototype } from "@/components/l1-voting/prototype/Registra
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Prototype: Your Voting Power on Ethereum | Arbitrum Governance",
+  title: "Prototype: Your Voting Power on Ethereum",
   robots: { index: false, follow: false },
 };
 

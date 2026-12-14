@@ -3,10 +3,11 @@
 import {
   decodeActions,
   type DecodedCall,
+  ProposalNotFoundError,
   type VerifiedProposal,
   verifyProposal,
 } from "@/lib/l1-voting/proposal";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePublicClient } from "wagmi";
 
 import { l1VotingChainId } from "@/config/chains";
@@ -44,6 +45,7 @@ export function useVerifiedProposal(
   const chainId = l1VotingChainId();
   const l1 = usePublicClient({ chainId });
   const { l1ChunkSize, isHydrated } = useRpcSettings();
+  const queryClient = useQueryClient();
   const hint =
     createdBlockHint != null &&
     Number.isSafeInteger(createdBlockHint) &&
@@ -59,7 +61,7 @@ export function useVerifiedProposal(
       l1ChunkSize,
       hint,
     ],
-    queryFn: async (): Promise<ProposalVerification> => {
+    queryFn: async ({ signal }): Promise<ProposalVerification> => {
       const proposal = await verifyProposal(
         l1!,
         deployment!,
@@ -67,13 +69,26 @@ export function useVerifiedProposal(
         {
           chunk: BigInt(Math.max(1, Math.floor(l1ChunkSize))),
           createdBlockHint: hint === null ? null : BigInt(hint),
+          signal,
         }
       );
       return { proposal, actions: decodeActions(proposal) };
     },
+    // A verified result holds whatever the hint or range, so a new hint or range for the same
+    // proposal starts from it instead of checking again. The key prefix keeps proposals apart.
+    initialData: () =>
+      queryClient
+        .getQueriesData<ProposalVerification>({
+          queryKey: ["l1-voting", "verified-proposal", chainId, proposalId],
+        })
+        .find(([, data]) => data !== undefined)?.[1],
     enabled:
       !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,
-    retry: 2,
+    // A scan that found no event would find none again, unless the indexer's block was above the
+    // head it read. Read errors and that case are retried.
+    retry: (failureCount, error) =>
+      failureCount < 2 &&
+      !(error instanceof ProposalNotFoundError && !error.hintAboveHead),
   });
 }

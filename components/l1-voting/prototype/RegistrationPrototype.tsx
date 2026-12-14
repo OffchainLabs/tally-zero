@@ -164,6 +164,7 @@ export function RegistrationPrototype() {
                       setVoter("none");
                       setSource("own");
                       setCombine(false);
+                      setTyped("");
                     }}
                     className={`rounded px-3 py-1 text-sm ${
                       subject === key
@@ -548,7 +549,11 @@ function AfterThis({
               },
             ].filter((p) => p.value > 0)
           : [
-              { part: "unused", value: OWN, label: "Yours, not used" },
+              {
+                part: "unused",
+                value: OWN,
+                label: "Your voting power, not used",
+              },
               { part: "theirs", value: SAFE_VOTES, label: "Safe's" },
             ]
         : [];
