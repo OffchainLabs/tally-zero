@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -175,6 +177,41 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
   });
 
+  it("starts the Ethereum check without the creation block once the indexer has been pending for a while", () => {
+    vi.useFakeTimers();
+    try {
+      mocks.useL1Proposal.mockReturnValue(
+        l1Proposal({ entry: null, isLoading: true })
+      );
+      mocks.searchParams = new URLSearchParams({
+        govId: `eip155:1337:${L1_GOVERNOR}`,
+      });
+      const { rerender } = render(<ProposalPage proposalId="42" />);
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+
+      act(() => vi.advanceTimersByTime(2_999));
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeNull();
+
+      // Another proposal waits for its own entry
+      rerender(<ProposalPage proposalId="43" />);
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[0]).toBe("43");
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+
+      // An entry that answers later still passes its creation block
+      mocks.useL1Proposal.mockReturnValue(
+        l1Proposal({ entry: { ...l1Proposal().entry!, createdAtBlock: 77 } })
+      );
+      rerender(<ProposalPage proposalId="43" />);
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBe(77);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the governor, state, title and description", () => {
     const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
 
@@ -286,6 +323,23 @@ describe("ProposalPage for an L1 voting proposal", () => {
       governorAddress: FOREIGN_GOVERNOR,
       chainId: 1337,
     });
+  });
+
+  it("says why the proposal could not be confirmed and what to try", () => {
+    mocks.verification = {
+      data: undefined,
+      isError: true,
+      isPending: false,
+      error: new Error("eth_getLogs is limited to a 500 block range"),
+    };
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(html).toContain('data-testid="l1-proposal-unverified"');
+    expect(html).toContain(
+      "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
+    );
+    expect(html).toContain(
+      "If your Ethereum RPC limits log ranges, lower the L1 block range in RPC settings."
+    );
   });
 
   it("reports a missing proposal", () => {

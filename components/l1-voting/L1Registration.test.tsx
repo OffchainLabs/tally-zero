@@ -22,7 +22,11 @@ import {
 
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { shortenAddress } from "@/lib/format-utils";
-import { mergedSignatures, type SafeTxState } from "@/lib/l1-voting/safe";
+import {
+  mergedSignatures,
+  prevalidatedSignatures,
+  type SafeTxState,
+} from "@/lib/l1-voting/safe";
 
 import { L1Registration } from "./L1Registration";
 
@@ -96,6 +100,8 @@ const mocks = vi.hoisted(() => ({
   ownersGate: null as Promise<void> | null,
   /** The wallet's network, if not the one each step needs. */
   walletChainId: null as number | null,
+  /** While set, every receipt wait reports the sent transaction replaced for this reason. */
+  replaced: null as "cancelled" | "replaced" | "repriced" | null,
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -108,11 +114,15 @@ vi.mock("@/hooks/use-siwe", () => ({
 vi.mock("sonner", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: mocks.replace }),
-  usePathname: () => "/delegates/l1-registration",
-  useSearchParams: () => mocks.params,
-}));
+vi.mock("next/navigation", () => {
+  // Same identity on every render, like Next's router.
+  const router = { replace: mocks.replace };
+  return {
+    useRouter: () => router,
+    usePathname: () => "/delegates/l1-registration",
+    useSearchParams: () => mocks.params,
+  };
+});
 vi.mock("@reown/appkit/react", () => ({
   useAppKit: () => ({ open: vi.fn() }),
 }));
@@ -192,7 +202,16 @@ vi.mock("wagmi", () => ({
         );
       throw new Error(`unexpected read ${functionName}`);
     },
-    waitForTransactionReceipt: async () => ({ status: "success" }),
+    waitForTransactionReceipt: async ({
+      onReplaced,
+    }: {
+      onReplaced?: (r: { reason: string; transactionReceipt: object }) => void;
+    }) => {
+      const receipt = { status: "success" };
+      if (mocks.replaced)
+        onReplaced?.({ reason: mocks.replaced, transactionReceipt: receipt });
+      return receipt;
+    },
   }),
   useWriteContract: () => ({ writeContractAsync: mocks.writeContractAsync }),
   useSignTypedData: () => ({ signTypedDataAsync: mocks.signTypedDataAsync }),
@@ -265,6 +284,7 @@ beforeEach(() => {
   mocks.failClaimed = null;
   mocks.ownersGate = null;
   mocks.walletChainId = null;
+  mocks.replaced = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
   chain.l2.clear();
@@ -457,6 +477,56 @@ describe("pairing states", () => {
     ).toEqual({ arbitrum: ALICE, ethereum: VOTER });
   });
 
+  it("doesn't show step 1's finished transaction under the button for a different Ethereum address", async () => {
+    renderPage();
+    await status();
+    await type("l1-reg-l1-voter", VOTER);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("l1-reg-step-arbitrum").getAttribute("data-state")
+      ).toBe("done")
+    );
+    await type("l1-reg-l1-voter", OTHER);
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("l1-reg-step-arbitrum").getAttribute("data-state")
+      ).not.toBe("done")
+    );
+    const step = screen.getByTestId("l1-reg-step-arbitrum");
+    expect(step.textContent).toMatch(/replaces it with/);
+    expect(screen.getByTestId("l1-reg-l2-submit").textContent).toMatch(
+      /Name 0x\S+ as your Ethereum address/
+    );
+    expect(step.textContent).not.toMatch(/View transaction/);
+  });
+
+  it("doesn't count step 1 as done when the wallet cancelled the transaction", async () => {
+    // The cancel mines a transfer in its place, so the claim never lands.
+    mocks.replaced = "cancelled";
+    mocks.writeContractAsync.mockResolvedValue(`0x${"cd".repeat(32)}`);
+    renderPage();
+    await status();
+    await type("l1-reg-l1-voter", VOTER);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "The transaction was cancelled in your wallet.",
+        expect.anything()
+      )
+    );
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    const submit = screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(screen.getByTestId("l1-reg-step-arbitrum").textContent).not.toMatch(
+      /View transaction/
+    );
+  });
+
   it("shows a broken pairing and what each side names", async () => {
     connect(VOTER);
     chain.l1.set(VOTER.toLowerCase(), ALICE);
@@ -615,6 +685,29 @@ describe("pairing states", () => {
     expect(mocks.replace).toHaveBeenCalledWith("/delegates/l1-registration", {
       scroll: false,
     });
+  });
+
+  it("drops the draft for a linked pair that is already paired, after the link's query goes", async () => {
+    connect(VOTER);
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: VOTER });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const page = () => (
+      <QueryClientProvider client={client}>
+        <L1Registration />
+      </QueryClientProvider>
+    );
+    const view = render(page());
+    expect(await status()).toBe("paired");
+    expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+    // The router's replace lands: the link's params are gone from the URL.
+    mocks.params = new URLSearchParams();
+    view.rerender(page());
+    expect(await status()).toBe("paired");
+    expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
   });
 
   it("ignores a session draft that isn't a pair of addresses", async () => {
@@ -1261,5 +1354,73 @@ describe("Safe approvals", () => {
         ALICE
       )
     );
+  });
+
+  it("executes with the on-chain approvals while the Safe service is down", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
+    await renderPrepared();
+    expect(await screen.findByTestId("safe-service-error")).toBeTruthy();
+    const execute = screen.getByTestId("safe-execute") as HTMLButtonElement;
+    expect(execute.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+
+    const exec = mocks.writeContractAsync.mock.calls.find(
+      ([args]) => args.functionName === "execTransaction"
+    )?.[0];
+    expect(exec?.args.at(-1)).toBe(prevalidatedSignatures([BOB], ALICE));
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    await renderPrepared();
+    const approve = await screen.findByTestId("safe-approve");
+    // The Safe's nonce moves while Alice approves: the panel re-reads a new hash.
+    const nextHash = `0x${"6b".repeat(32)}` as Hex;
+    mocks.readSafeTx.mockResolvedValue({
+      ...safeState,
+      nonce: BigInt(4),
+      safeTxHash: nextHash,
+    });
+    await act(async () => {
+      fireEvent.click(approve);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("safe-tx-hash").textContent).toBe(nextHash)
+    );
+    expect(await screen.findByTestId("safe-approve")).toBeTruthy();
+    expect(screen.queryByText(/View transaction/)).toBeNull();
+  });
+
+  it("keeps the Safe transaction open when the wallet replaced the execution with a different one", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
+    mocks.replaced = "replaced";
+    await renderPrepared();
+    const execute = await waitFor(() => {
+      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "The transaction was replaced in your wallet by a different one.",
+        expect.anything()
+      )
+    );
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(screen.getByTestId("l1-reg-safe")).toBeTruthy();
+    expect(
+      (screen.getByTestId("safe-execute") as HTMLButtonElement).disabled
+    ).toBe(false);
   });
 });

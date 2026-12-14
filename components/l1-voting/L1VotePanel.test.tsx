@@ -563,6 +563,19 @@ describe("ready to vote", () => {
     );
   });
 
+  it("gives each contract-call popover an accessible name matching its trigger", async () => {
+    mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
+    renderPanel();
+    const trigger = await screen.findByTestId("l1-vote-step-calls-claim");
+    const name = trigger.getAttribute("aria-label");
+    expect(name).toMatch(/^Contract calls for step \d+$/);
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: name! });
+    expect(dialog.getAttribute("data-testid")).toBe(
+      "l1-vote-step-calls-claim-content"
+    );
+  });
+
   it("lists a single proof call without a multicall", async () => {
     mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
     Object.assign(voterState(VOTER), {
@@ -743,7 +756,7 @@ describe("which delegate", () => {
     ).toBe(`/delegates/l1-registration?arbitrum=${VOTER}&ethereum=${VOTER}`);
   });
 
-  it("offers a delegate that named this address on Arbitrum One, and votes for it once picked", async () => {
+  it("offers a delegate the indexer suggests, and votes for it once picked", async () => {
     mocks.registrations.mockResolvedValue([
       { l2Delegate: DELEGATE.toLowerCase(), l1Address: VOTER.toLowerCase() },
       { l2Delegate: addr(0xe1), l1Address: OTHER_ACCOUNT },
@@ -754,6 +767,9 @@ describe("which delegate", () => {
     expect(offers.map((b) => b.getAttribute("data-delegate"))).toEqual([
       DELEGATE,
     ]);
+    expect(screen.getByTestId("l1-vote-suggested").textContent).toMatch(
+      /^The indexer says 0x.+ named this address as its Ethereum address\. Voting checks this on Arbitrum One before anything is sent\./
+    );
     // Only a suggestion: nothing is read for it until the voter picks it.
     expect(
       mocks.readLaterVote.mock.calls.every(([, i]) => i.delegate === VOTER)

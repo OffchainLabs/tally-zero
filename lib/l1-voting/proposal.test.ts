@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   decodeActions,
   hashProposal,
+  ProposalNotFoundError,
   scanBack,
   verifyProposal,
 } from "./proposal";
@@ -65,12 +66,17 @@ const SCAN = { chunk: n(50_000) };
 
 /**
  * An L1 client that serves one ProposalCreated log at CREATED, as an RPC would (honest or not),
- * and records every eth_getLogs range it is asked for.
+ * and records every eth_getLogs range it is asked for. `heads` are the block numbers it reports,
+ * one per call, the last repeated.
  */
-function l1Serving(args: Record<string, unknown>) {
+function l1Serving(args: Record<string, unknown>, heads = [n(120_000)]) {
   const ranges: [bigint, bigint][] = [];
+  const headReads: unknown[] = [];
   const client = {
-    getBlockNumber: async () => n(120_000),
+    getBlockNumber: async (opts?: unknown) => {
+      headReads.push(opts);
+      return heads[Math.min(headReads.length, heads.length) - 1]!;
+    },
     getContractEvents: async ({
       fromBlock,
       toBlock,
@@ -90,7 +96,7 @@ function l1Serving(args: Record<string, unknown>) {
         : [];
     },
   } as unknown as PublicClient;
-  return Object.assign(client, { ranges });
+  return Object.assign(client, { ranges, headReads });
 }
 const event = (overrides: Record<string, unknown> = {}) => ({
   proposalId: id,
@@ -138,9 +144,81 @@ describe("verifyProposal", () => {
   });
 
   it("throws when no event exists", async () => {
+    const miss = verifyProposal(
+      l1Serving(event()),
+      deployment,
+      id + n(1),
+      SCAN
+    );
+    await expect(miss).rejects.toThrow(/no ProposalCreated/);
+    await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+  });
+
+  it("does not report a forged log as a missing one", async () => {
     await expect(
-      verifyProposal(l1Serving(event()), deployment, id + n(1), SCAN)
-    ).rejects.toThrow(/no ProposalCreated/);
+      verifyProposal(
+        l1Serving(event({ description: "# Harmless housekeeping" })),
+        deployment,
+        id,
+        SCAN
+      )
+    ).rejects.not.toBeInstanceOf(ProposalNotFoundError);
+  });
+
+  it("reads the head again when the hint is above it, then reads only the hinted block", async () => {
+    const l1 = l1Serving(event(), [CREATED - n(1), CREATED]);
+    const p = await verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+    expect(l1.headReads).toEqual([undefined, { cacheTime: 0 }]);
+    expect(l1.ranges).toEqual([[CREATED, CREATED]]);
+  });
+
+  it("marks a miss as retryable only when the hint stayed above the head", async () => {
+    const above = verifyProposal(
+      l1Serving(event(), [CREATED - n(1)]),
+      deployment,
+      id,
+      { chunk: n(1_000), createdBlockHint: CREATED }
+    );
+    await expect(above).rejects.toBeInstanceOf(ProposalNotFoundError);
+    await expect(above).rejects.toMatchObject({ hintAboveHead: true });
+
+    for (const createdBlockHint of [undefined, CREATED - n(5)]) {
+      const miss = verifyProposal(l1Serving(event()), deployment, id + n(1), {
+        chunk: n(50_000),
+        createdBlockHint,
+      });
+      await expect(miss).rejects.toMatchObject({ hintAboveHead: false });
+    }
+  });
+
+  it("reads the head once when the hint is at or below it", async () => {
+    const l1 = l1Serving(event());
+    await verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(l1.headReads).toHaveLength(1);
+  });
+
+  it("stops scanning once the signal is aborted", async () => {
+    const controller = new AbortController();
+    const l1 = l1Serving(event());
+    const read = l1.getContractEvents.bind(l1);
+    l1.getContractEvents = (async (...a: Parameters<typeof read>) => {
+      controller.abort();
+      return read(...a);
+    }) as typeof read;
+    await expect(
+      verifyProposal(l1, deployment, id + n(1), {
+        chunk: n(1_000),
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(/abort/i);
+    expect(l1.ranges).toHaveLength(1);
   });
 
   it("reads only the hinted block when the event is there", async () => {
