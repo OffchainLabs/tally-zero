@@ -364,6 +364,13 @@ function VotePanel({
   // re-pair an address that names a Safe.
   const linkedDelegate =
     claimedOnL1 && claimedOnL1 !== zeroAddress ? getAddress(claimedOnL1) : null;
+  // The Change box is open on something that isn't an address: the reads stay on the fallback
+  // delegate, so the vote waits instead of going out with votes the voter didn't pick.
+  const typedInvalid =
+    choosingDelegate &&
+    !linkedDelegate &&
+    delegateInput !== "" &&
+    !typedDelegate;
   // The voter opened its own signing link (a reload, or a new tab): the link's delegate is its
   // choice until it pairs on Ethereum. Only a preselection; the reads decide what is offered.
   const signLinkDelegate =
@@ -384,9 +391,24 @@ function VotePanel({
         null);
   // Authorizing, the connected EOA delegate proves for another Ethereum address.
   const voter: Address | undefined = authorizeFor ?? address;
+  // A step queued, and the rows shown, for one delegate and voter say nothing about another pair:
+  // a new pair starts with none.
+  const runFor = forDelegate && voter ? `${forDelegate}:${voter}` : null;
+  const [runShownFor, setRunShownFor] = useState(runFor);
+  if (runFor && runFor !== runShownFor) {
+    setRunShownFor(runFor);
+    setQueuedStep(null);
+    setRows([]);
+    setPlan(null);
+  }
   // Both sides of the pairing, read now: for a linked delegate, on Arbitrum One it has to name
   // this address too (or sign for it); before the snapshot locks, what voting will need.
-  const { data: pairing, isLoading: pairingLoading } = useL1Pairing({
+  const {
+    data: pairing,
+    isLoading: pairingLoading,
+    error: pairingError,
+    refetch: refetchPairing,
+  } = useL1Pairing({
     l1,
     l2,
     deployment,
@@ -405,6 +427,9 @@ function VotePanel({
     !!pairing &&
     !pairing.arbitrumSigns &&
     !(pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, voter));
+  // Until the pairing read answers, that is unknown: a contract's pairing blocker waits for it
+  // instead of asking this address to name itself.
+  const ownPairingUnknown = ownVotes && !pairing;
   // A contract on Ethereum (a Safe, not an EIP-7702 account) queues each transaction for its
   // owners instead of sending it, so the run sends one step and waits for the chain.
   // Unknown until it settles: the vote button waits, and a failed read is shown, not guessed.
@@ -426,6 +451,8 @@ function VotePanel({
   const arbitrumContractSelf =
     arbitrumContract && codeStatus === "success" && !voterIsContract;
   const arbitrumContractUnknown = arbitrumContract && codeStatus !== "success";
+  // Not known to be a contract on Ethereum too: nothing tells it to pair with itself.
+  const maybeArbitrumOnly = arbitrumContractSelf || arbitrumContractUnknown;
 
   const stopReason =
     deployment === null
@@ -518,8 +545,8 @@ function VotePanel({
     retry: 1,
   });
 
-  // The delegate's power at the snapshot, once the read knows it: on a ready vote, and on a vote
-  // that only waits for the delegate's Arbitrum One pairing.
+  // The delegate's power at the snapshot, once the read knows it: on a ready vote, and on a
+  // contract delegate's NEEDS_L2_CLAIM read, where only the wallet it named then (if any) can use it.
   const snapshotPower: SnapshotPowerValue | null =
     vote?.status === "ready"
       ? { votingPower: vote.votingPower, l2Block: vote.l2Block }
@@ -527,6 +554,7 @@ function VotePanel({
         ? {
             votingPower: vote.blocker.votingPower,
             l2Block: vote.blocker.l2Block,
+            onlyFrom: vote.blocker.claimed,
           }
         : null;
   // Before the first vote there is no snapshot block to read: show the delegate's power now, as a
@@ -714,7 +742,19 @@ function VotePanel({
           error instanceof QueuedInWalletError
         )
           throw error;
-        if (stillNeeded(await fresh())) throw error;
+        const again = await fresh();
+        // A smaller proofs bundle means another account proved part of it first: the next round
+        // sends the rest. After a timed-out wait the bundle may still be pending, so not then.
+        const rest = kind === "proofs" ? proofsFor(again) : null;
+        if (
+          rest &&
+          (rest.to !== tx.to || rest.data !== tx.data) &&
+          !(error instanceof WaitForTransactionReceiptTimeoutError)
+        ) {
+          setRow(kind, "todo");
+          return;
+        }
+        if (stillNeeded(again)) throw error;
         setRow(kind, "done");
       }
     };
@@ -899,6 +939,11 @@ function VotePanel({
   const authorizeDone =
     !!authorizeFor &&
     (authorized || (!!ready_?.votesProven && ready_.addressProven));
+  // The link's voter has voted: every step of the link is behind it.
+  const linkVoted =
+    !!authorizeFor &&
+    vote?.status === "blocked" &&
+    vote.blocker.code === "ALREADY_VOTED";
   // Before the delegate signs: the Ethereum address it names on Arbitrum One now, when that isn't
   // the link's. Unknown (read pending or failed) shows nothing.
   const signingOverrides =
@@ -938,6 +983,17 @@ function VotePanel({
     !arbitrumContractSelf &&
     !arbitrumContractUnknown &&
     !(ownVotes && pairingLoading);
+  const codeReadError = codeStatus === "error" && (
+    <div data-testid="l1-vote-code-error" className="space-y-2">
+      <p className="text-sm text-destructive">
+        Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
+        {codeError.message}
+      </p>
+      <Button variant="outline" onClick={() => void refetchCode()}>
+        Try again
+      </Button>
+    </div>
+  );
 
   return (
     <div
@@ -964,8 +1020,8 @@ function VotePanel({
             me="delegate"
             delegate={address}
             voter={authorizeFor}
-            at={authorizeDone ? 3 : 2}
-            namesNow={signingOverrides}
+            at={linkVoted ? 4 : authorizeDone ? 3 : 2}
+            namesNow={linkVoted ? null : signingOverrides}
           />
           {!running && (
             <button
@@ -992,7 +1048,15 @@ function VotePanel({
           atSnapshot={
             vote?.status === "blocked" && vote.blocker.code === "NEEDS_L2_CLAIM"
               ? { claimed: vote.blocker.claimed }
-              : null
+              : vote?.status === "blocked" &&
+                  vote.blocker.code === "OTHER_L1_ADDRESS"
+                ? { claimed: vote.blocker.registered }
+                : null
+          }
+          noVote={
+            vote?.status === "blocked" &&
+            (vote.blocker.code === "CLOSED" ||
+              vote.blocker.code === "NO_VOTING_POWER")
           }
           power={shownPower}
         />
@@ -1070,8 +1134,8 @@ function VotePanel({
           </p>
           <p className="text-muted-foreground">
             Tell <Addr value={authorizeFor} on="ethereum" /> to open this
-            proposal: its panel shows step 3, pairing (once) and voting, ready
-            to go.
+            proposal from this same signing link: its panel then shows step 3,
+            pairing (once) and voting, ready to go.
           </p>
         </div>
       ) : voteTx ? (
@@ -1110,26 +1174,53 @@ function VotePanel({
         </p>
       ) : vote.status === "blocked" &&
         vote.blocker.code === "NEEDS_L2_CLAIM" &&
-        arbitrumContractSelf ? null : vote.status === "blocked" && !running ? (
+        vote.blocker.delegateIsContract &&
+        ownPairingUnknown ? (
+        pairingError ? (
+          <div data-testid="l1-vote-pairing-error" className="space-y-2">
+            <p className="text-sm text-destructive">
+              Couldn&apos;t read this address&apos;s pairing on Arbitrum One:{" "}
+              {pairingError.message}
+            </p>
+            <Button variant="outline" onClick={() => void refetchPairing()}>
+              Try again
+            </Button>
+          </div>
+        ) : (
+          <p
+            data-testid="l1-vote-pairing-loading"
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+          >
+            <Loader2 className="h-4 w-4 animate-spin" /> Checking this address
+            on Arbitrum One…
+          </p>
+        )
+      ) : arbitrumContractUnknown && codeReadError && !running ? (
+        // Until the read settles, this contract may not exist on Ethereum: no blocker, which would
+        // ask it to pair with itself.
+        codeReadError
+      ) : vote.status === "blocked" &&
+        vote.blocker.code === "NEEDS_L2_CLAIM" &&
+        maybeArbitrumOnly ? null : vote.status === "blocked" && !running ? (
         <Blocked
           blocker={vote.blocker}
           ctx={ctx}
-          // Its readiness copy is about pairing this address, which can't vote from here.
-          pairing={arbitrumContractSelf ? null : pairingNow}
+          // Its readiness copy is about pairing this address, which can't vote from here, or may
+          // not (the Ethereum code read hasn't settled).
+          pairing={maybeArbitrumOnly ? null : pairingNow}
+          contractOnEthereum={codeStatus === "success" && !!voterIsContract}
           onOpenRpcSettings={() => openSettings("rpc")}
         />
       ) : needsOtherSigner && !running ? (
-        <NeedsDelegateSignature ctx={ctx} />
-      ) : codeStatus === "error" && !running ? (
-        <div data-testid="l1-vote-code-error" className="space-y-2">
-          <p className="text-sm text-destructive">
-            Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
-            {codeError.message}
-          </p>
-          <Button variant="outline" onClick={() => void refetchCode()}>
-            Try again
-          </Button>
-        </div>
+        <NeedsDelegateSignature
+          ctx={ctx}
+          namedSince={
+            !!pairing?.arbitrumNames &&
+            isAddressEqual(pairing.arbitrumNames, ctx.voter)
+          }
+        />
+      ) : codeReadError && !running ? (
+        codeReadError
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"
@@ -1161,6 +1252,7 @@ function VotePanel({
           running={running}
           authorize={!!authorizeFor}
           codePending={codeStatus !== "success"}
+          inputInvalid={typedInvalid}
           queued={queued}
           queuedPlan={queuedWaiting ? (queuedStep?.from ?? null) : null}
           onResend={queuedWaiting ? () => void runVote(true) : undefined}
@@ -1231,7 +1323,7 @@ function VoteRoute({
           </span>
           {power && (
             <span className="block text-xs text-muted-foreground">
-              <PowerDetail power={power} />
+              <PowerDetail power={power} voter={voter} />
             </span>
           )}
         </dd>
@@ -1249,6 +1341,7 @@ function ArbitrumContractSelf({
   address,
   names,
   atSnapshot,
+  noVote,
   power,
 }: {
   address: Address;
@@ -1256,6 +1349,8 @@ function ArbitrumContractSelf({
   names: Address | null;
   /** Once the snapshot is locked: the Ethereum address it named there, if any. */
   atSnapshot: { claimed: Address | null } | null;
+  /** No wallet can vote with it on this proposal (closed, or no voting power): nothing to do. */
+  noVote: boolean;
   power: ShownPower | null;
 }) {
   // No query: for a connected contract the page leaves the Ethereum side empty.
@@ -1271,8 +1366,8 @@ function ArbitrumContractSelf({
       data-testid="l1-vote-arbitrum-contract-since"
       className="text-xs text-muted-foreground"
     >
-      It names <Addr value={namedSince} on="ethereum" /> now. That pairing was
-      made after this proposal&apos;s snapshot, so it applies to later
+      It names <Addr value={namedSince} on="ethereum" /> now. That pairing came
+      too late for this proposal&apos;s snapshot, so it applies to later
       proposals, not this one.
     </p>
   );
@@ -1280,7 +1375,9 @@ function ArbitrumContractSelf({
     <div data-testid="l1-vote-arbitrum-contract" className="space-y-2 text-sm">
       <VoteRoute
         voter={voting}
-        noVoter={atSnapshot ? "None at this proposal's snapshot" : undefined}
+        noVoter={
+          atSnapshot ? "None in time for this proposal's snapshot" : undefined
+        }
         delegate={address}
         power={power}
         action={
@@ -1295,7 +1392,7 @@ function ArbitrumContractSelf({
           )
         }
       />
-      {voting ? (
+      {noVote ? null : voting ? (
         <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2">
           <p className="font-medium">
             Connect <Addr value={voting} on="ethereum" /> to vote
@@ -1310,7 +1407,8 @@ function ArbitrumContractSelf({
       ) : atSnapshot ? (
         <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
           <p className="font-medium">
-            No Ethereum wallet was paired at this proposal&apos;s snapshot
+            No Ethereum wallet was paired in time for this proposal&apos;s
+            snapshot
           </p>
           <p className="text-xs text-muted-foreground">
             A contract wallet like a Safe exists only on Arbitrum One, so it
@@ -1394,6 +1492,8 @@ function VotingAs({
     ? []
     : suggested.filter((d) => !isAddressEqual(d, delegate));
   const invalid = open && input !== "" && !isAddress(input);
+  // 40 hex characters whose mixed case fails the checksum: a typo, or a letter in the wrong case.
+  const badChecksum = invalid && isAddress(input, { strict: false });
 
   return (
     <div
@@ -1553,7 +1653,9 @@ function VotingAs({
                 data-testid="l1-vote-delegate-invalid"
                 className="block text-destructive"
               >
-                Enter a full address: 0x followed by 40 hex characters.
+                {badChecksum
+                  ? "This address doesn't match its checksum. Check it for a typo."
+                  : "Enter a full address: 0x followed by 40 hex characters."}
               </span>
             )}
           </label>
@@ -1643,6 +1745,16 @@ const PAIRING_WAIT = `about ${ARBITRUM_CONFIRMATION_DAYS} days`;
 const named = (a: Address, ctx: CopyCtx) =>
   isAddressEqual(a, ctx.connected) ? "this address" : short(a);
 
+/** One sentence for each proposal state that ends voting. */
+const CLOSED_BODY: Partial<Record<string, string>> = {
+  Canceled: "This proposal was canceled.",
+  Defeated: "This proposal was defeated.",
+  Succeeded: "This proposal passed.",
+  Queued: "This proposal passed and is queued for execution.",
+  Expired: "This proposal expired before it was executed.",
+  Executed: "This proposal passed and was executed.",
+};
+
 /** What to tell the voter when the chain says the vote can't go ahead. All of it is this app's text. */
 export function blockerCopy(
   blocker: LaterVoteBlocker,
@@ -1671,7 +1783,8 @@ export function blockerCopy(
         body:
           blocker.state === ENDED_UNLOCKED
             ? "Voting ended without a first vote, so the snapshot was never locked and no votes count."
-            : `This proposal is ${blocker.state.toLowerCase()}.`,
+            : (CLOSED_BODY[blocker.state] ??
+              `This proposal is ${blocker.state.toLowerCase()}.`),
       };
     case "ALREADY_VOTED": {
       const self = isAddressEqual(ctx.voter, ctx.connected);
@@ -1790,16 +1903,29 @@ function Blocked({
   blocker,
   ctx,
   pairing,
+  contractOnEthereum,
   onOpenRpcSettings,
 }: {
   blocker: LaterVoteBlocker;
   ctx: CopyCtx;
   pairing: PairingNow | null;
+  /** The connected address reads as a contract on Ethereum (not pending, not failed). */
+  contractOnEthereum: boolean;
   onOpenRpcSettings: () => void;
 }) {
   const copy = blockerCopy(blocker, ctx);
   const early = blocker.code === "NOT_STARTED" || blocker.code === "NOT_LOCKED";
   const readiness = early && pairing ? readinessCopy(pairing, ctx) : null;
+  // A contract on Arbitrum One voting as itself is sent to a pair with itself only when it's a
+  // contract on Ethereum too (a Safe on both chains). Else, opened with no pair, the page starts
+  // from the connected contract and asks for the Ethereum side.
+  const pairHref =
+    isAddressEqual(ctx.delegate, ctx.voter) &&
+    !contractOnEthereum &&
+    ((blocker.code === "NEEDS_L2_CLAIM" && blocker.delegateIsContract) ||
+      (!!pairing && !pairing.arbitrumSigns))
+      ? REGISTRATION_PATH
+      : registrationHref({ arbitrum: ctx.delegate, ethereum: ctx.voter });
   return (
     <div
       data-testid="l1-vote-blocked"
@@ -1821,28 +1947,14 @@ function Blocked({
           <p>{readiness.text}</p>
           {readiness.tone === "warn" && (
             <Button asChild size="sm" variant="outline">
-              <Link
-                href={registrationHref({
-                  arbitrum: ctx.delegate,
-                  ethereum: ctx.voter,
-                })}
-              >
-                Pair on Arbitrum One
-              </Link>
+              <Link href={pairHref}>Pair on Arbitrum One</Link>
             </Button>
           )}
         </div>
       )}
       {copy.registration && (
         <Button asChild variant="outline">
-          <Link
-            href={registrationHref({
-              arbitrum: ctx.delegate,
-              ethereum: ctx.voter,
-            })}
-          >
-            Finish pairing
-          </Link>
+          <Link href={pairHref}>Finish pairing</Link>
         </Button>
       )}
       {copy.rpc && (
@@ -1860,7 +1972,14 @@ function Blocked({
  * snapshot. Only the delegate's key can sign, so the voter sends it a link that opens this panel
  * signing for the voter; then the voter pairs on Ethereum and votes.
  */
-function NeedsDelegateSignature({ ctx }: { ctx: CopyCtx }) {
+function NeedsDelegateSignature({
+  ctx,
+  namedSince,
+}: {
+  ctx: CopyCtx;
+  /** The delegate names this address on Arbitrum One now: it did so after the snapshot. */
+  namedSince: boolean;
+}) {
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(
@@ -1877,14 +1996,26 @@ function NeedsDelegateSignature({ ctx }: { ctx: CopyCtx }) {
         {short(ctx.delegate)} has to sign for this address first
       </p>
       <p className="text-muted-foreground">
-        {short(ctx.delegate)} hasn&apos;t named this address on Arbitrum One, so
-        for this proposal it signs a free message instead. Here is how:
+        {namedSince ? (
+          <>
+            {short(ctx.delegate)} named this address on Arbitrum One too late
+            for this proposal&apos;s snapshot, so for this one it signs a free
+            message instead. Here is how:
+          </>
+        ) : (
+          <>
+            {short(ctx.delegate)} hasn&apos;t named this address on Arbitrum
+            One, so for this proposal it signs a free message instead. Here is
+            how:
+          </>
+        )}
       </p>
       <SigningLinkSteps
         me="voter"
         delegate={ctx.delegate}
         voter={ctx.voter}
         at={1}
+        paired={namedSince}
         copy={
           <Button
             type="button"
@@ -1911,6 +2042,7 @@ function SigningLinkSteps({
   at,
   copy,
   namesNow,
+  paired,
 }: {
   me: "voter" | "delegate";
   delegate: Address;
@@ -1919,6 +2051,8 @@ function SigningLinkSteps({
   copy?: ReactNode;
   /** The delegate's own side: another Ethereum address it names on Arbitrum One now. */
   namesNow?: Address | null;
+  /** The delegate names the voter on Arbitrum One already: nothing to pair for later proposals. */
+  paired?: boolean;
 }) {
   const d = me === "delegate" ? "you" : short(delegate);
   const v = me === "voter" ? "you" : short(voter);
@@ -1959,13 +2093,13 @@ function SigningLinkSteps({
     ),
     me === "voter" ? (
       <>
-        Come back here with this address to pair (once) and vote. This panel
-        updates by itself when {d} is done.
+        Once {d} is done, come back through the same link with this address to
+        pair (once) and vote. If you keep this page open, it updates by itself.
       </>
     ) : (
       <>
-        {v} opens this proposal, pairs with your address on Ethereum (once) and
-        votes.
+        {v} opens this proposal from this link, pairs with your address on
+        Ethereum (once) and votes.
       </>
     ),
   ];
@@ -2007,23 +2141,34 @@ function SigningLinkSteps({
           );
         })}
       </ol>
-      <p className="text-xs text-muted-foreground">
-        To skip this on future proposals, {short(delegate)} names {short(voter)}{" "}
-        on Arbitrum One. That takes {PAIRING_WAIT} to count on Ethereum.{" "}
-        <Link
-          href={registrationHref({ arbitrum: delegate, ethereum: voter })}
-          className="underline"
-        >
-          Pair on Arbitrum One
-        </Link>
-      </p>
+      {!paired && (
+        <p className="text-xs text-muted-foreground">
+          To skip this on future proposals, {short(delegate)} names{" "}
+          {short(voter)} on Arbitrum One. That takes {PAIRING_WAIT} to count on
+          Ethereum.{" "}
+          <Link
+            href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+            className="underline"
+          >
+            Pair on Arbitrum One
+          </Link>
+        </p>
+      )}
     </div>
   );
 }
 
 const arb = (wei: bigint) => Number(formatUnits(wei, 18)).toLocaleString();
 
-type SnapshotPowerValue = { votingPower: bigint; l2Block: bigint };
+type SnapshotPowerValue = {
+  votingPower: bigint;
+  l2Block: bigint;
+  /**
+   * Set on a NEEDS_L2_CLAIM read: the Ethereum wallet the delegate named at the snapshot, the only
+   * one that can vote with this power on this proposal, or null for none.
+   */
+  onlyFrom?: Address | null;
+};
 
 /**
  * The delegate's voting power as the panel shows it: at the snapshot's Arbitrum One block (what
@@ -2044,12 +2189,34 @@ function PowerAmount({ power }: { power: ShownPower }) {
   );
 }
 
-function PowerDetail({ power }: { power: ShownPower }) {
+function PowerDetail({
+  power,
+  voter,
+}: {
+  power: ShownPower;
+  /** The voting wallet shown beside it, if any. */
+  voter?: Address | null;
+}) {
+  // Not counted for the voting wallet shown when only another wallet, or none, can use it.
+  const elsewhere =
+    power.kind === "snapshot" &&
+    power.onlyFrom !== undefined &&
+    !(power.onlyFrom && voter && isAddressEqual(power.onlyFrom, voter));
   return power.kind === "snapshot" ? (
     <span data-testid="l1-vote-power-at">
-      Counted at Arbitrum One block {power.l2Block.toLocaleString()}
+      {elsewhere ? "Voting power" : "Counted"} at Arbitrum One block{" "}
+      {power.l2Block.toLocaleString()}
       {power.l2BlockTime ? ` (${power.l2BlockTime.toLocaleDateString()})` : ""},
-      this proposal&apos;s snapshot
+      the block this proposal&apos;s snapshot uses
+      {elsewhere &&
+        (power.onlyFrom ? (
+          <>
+            . Only <Addr value={power.onlyFrom} on="ethereum" /> can vote with
+            it on this proposal.
+          </>
+        ) : (
+          ". No Ethereum wallet can vote with it on this proposal."
+        ))}
     </span>
   ) : (
     <span data-testid="l1-vote-power-now-note">
@@ -2262,6 +2429,7 @@ function Ready({
   running,
   authorize,
   codePending,
+  inputInvalid,
   queued,
   queuedPlan,
   onResend,
@@ -2280,6 +2448,8 @@ function Ready({
   authorize: boolean;
   /** Whether this address is a contract on Ethereum isn't known yet; a Safe runs differently. */
   codePending: boolean;
+  /** The Change box holds something that isn't an address. */
+  inputInvalid: boolean;
   /** A step went to a contract wallet's queue (a Safe) and hasn't run yet. */
   queued: boolean;
   /** The read the queued step was built from, while it waits: its calls are what was queued. */
@@ -2425,7 +2595,13 @@ function Ready({
         <Button
           data-testid="l1-vote-submit"
           onClick={onVote}
-          disabled={running || codePending || !vote || prompts.length === 0}
+          disabled={
+            running ||
+            codePending ||
+            inputInvalid ||
+            !vote ||
+            prompts.length === 0
+          }
         >
           {running
             ? authorize

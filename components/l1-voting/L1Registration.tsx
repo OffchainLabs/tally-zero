@@ -862,7 +862,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
-        toast.success("Named on Arbitrum One");
+        toast.success(
+          ethereum === zeroAddress
+            ? "Removed on Arbitrum One"
+            : "Named on Arbitrum One"
+        );
       }
     );
   };

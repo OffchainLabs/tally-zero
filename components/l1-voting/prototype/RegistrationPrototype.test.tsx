@@ -111,4 +111,44 @@ describe("RegistrationPrototype Safes", () => {
     });
     expect(screen.queryByText(/^Delegate the/)).toBeNull();
   });
+
+  it("does not carry the tick over to another address typed after clearing", () => {
+    render(<RegistrationPrototype />);
+    click("Another Arbitrum One address…");
+    const input = screen.getByPlaceholderText("0x…");
+    fireEvent.change(input, { target: { value: "0xBBB" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.change(input, { target: { value: "0xCCC" } });
+    expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+    expect(screen.queryByText(/^Delegate the/)).toBeNull();
+  });
+
+  it("drops the tick when the typed address is edited", () => {
+    render(<RegistrationPrototype />);
+    click("Another Arbitrum One address…");
+    const input = screen.getByPlaceholderText("0x…");
+    fireEvent.change(input, { target: { value: "0xBBB" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.change(input, { target: { value: "0xBBC" } });
+    expect(screen.getByRole("checkbox")).toHaveProperty("checked", false);
+    expect(screen.queryByText(/^Delegate the/)).toBeNull();
+  });
+});
+
+describe("RegistrationPrototype Safe segment of the bar", () => {
+  it("leaves the Safe out of the bar until Find my Safes is clicked", () => {
+    render(<RegistrationPrototype />);
+    click("Owns a Safe that names nobody");
+    expect(screen.getByRole("img").getAttribute("aria-label")).not.toMatch(
+      /Safe/
+    );
+    expect(screen.queryByText("Safe's voting power")).toBeNull();
+
+    click("Find my Safes");
+    expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(
+      /Safe's, not used: 5M ARB/
+    );
+    expect(screen.getByText("Safe's voting power")).toBeTruthy();
+  });
 });
