@@ -59,10 +59,16 @@ export async function scanBack<T>(
 
 /**
  * No ProposalCreated event for the id between the governor's deploy block and the head. Reading
- * the same range again finds nothing new, so callers should not retry it.
+ * the same range again finds nothing new, so callers should not retry it, unless
+ * `hintAboveHead`: the hinted block was above the head that was read, so a later read, once the
+ * RPC has caught up, can still find the event there.
  */
 export class ProposalNotFoundError extends Error {
-  constructor(proposalId: bigint, governor: Address) {
+  constructor(
+    proposalId: bigint,
+    governor: Address,
+    readonly hintAboveHead = false
+  ) {
     super(`no ProposalCreated event for proposal ${proposalId} on ${governor}`);
     this.name = "ProposalNotFoundError";
   }
@@ -93,11 +99,13 @@ export function hashProposal(
 /**
  * The proposal's content from its ProposalCreated event. Looks in `createdBlockHint` first (the
  * indexer's record of the block), then scans back from the head to the governor's deploy block in
- * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. Throws
- * ProposalNotFoundError if no event matches, and a plain Error if the event's content does not
- * hash to the proposal id (an RPC returning forged logs). Only the targets, values, calldatas and
- * description are proven that way; the proposer, startBlock and endBlock are the log's,
- * unchecked. An aborted `signal` stops the scan before its next log read.
+ * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. A hint above the
+ * head makes it read the head once more, uncached; if the hint is still above it, the scan runs
+ * without it. Throws ProposalNotFoundError if no event matches (with `hintAboveHead` set when the
+ * hint was above the range read), and a plain Error if the event's content does not hash to the
+ * proposal id (an RPC returning forged logs). Only the targets, values, calldatas and description
+ * are proven that way; the proposer, startBlock and endBlock are the log's, unchecked. An aborted
+ * `signal` stops the scan before its next log read.
  */
 export async function verifyProposal(
   l1: PublicClient,
@@ -139,7 +147,12 @@ export async function verifyProposal(
       scan.chunk,
       created
     ));
-  if (!log) throw new ProposalNotFoundError(proposalId, deployment.governor);
+  if (!log)
+    throw new ProposalNotFoundError(
+      proposalId,
+      deployment.governor,
+      hint != null && hint > head
+    );
   const {
     proposer,
     targets,

@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { getAddress } from "viem";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
+import { hashProposal, ProposalNotFoundError } from "@/lib/l1-voting/proposal";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
 import { useVerifiedProposal } from "./use-l1-voting-trust";
@@ -31,11 +31,11 @@ const deployment = {
 
 type Props = { h: number | null | undefined; id?: string };
 
-function mount(hint: number | null | undefined) {
+function mount(hint: number | null | undefined, id?: string) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const initialProps: Props = { h: hint };
+  const initialProps: Props = { h: hint, id };
   return renderHook(
     ({ h, id = "42" }: Props) => useVerifiedProposal(id, deployment, h),
     {
@@ -49,6 +49,7 @@ function mount(hint: number | null | undefined) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.l1 = {};
   mocks.settings = { l1ChunkSize: 1_000, isHydrated: true };
   mocks.verifyProposal.mockResolvedValue({
     targets: [],
@@ -203,4 +204,90 @@ it("never shows one proposal's verified result under another proposal's id", asy
   await waitFor(() => expect(mocks.verifyProposal).toHaveBeenCalledTimes(2));
   expect(mocks.verifyProposal.mock.calls[1][2]).toBe(BigInt(43));
   expect(result.current.data).toBeUndefined();
+});
+
+describe("with the real check against an RPC that lags the indexer", () => {
+  const CREATED = 100;
+  const content = {
+    targets: [] as `0x${string}`[],
+    values: [] as bigint[],
+    calldatas: [] as `0x${string}`[],
+    description: "# L1-AIP: a proposal",
+  };
+  const id = hashProposal(
+    content.targets,
+    content.values,
+    content.calldatas,
+    content.description
+  );
+
+  /** Reports `heads` in turn (the last repeated) and serves one ProposalCreated log at CREATED. */
+  function lagging(heads: number[]) {
+    let reads = 0;
+    const ranges: [bigint, bigint][] = [];
+    return {
+      ranges,
+      getBlockNumber: async () =>
+        BigInt(heads[Math.min(reads++, heads.length - 1)]!),
+      getContractEvents: async ({
+        fromBlock,
+        toBlock,
+      }: {
+        fromBlock: bigint;
+        toBlock: bigint;
+      }) => {
+        ranges.push([fromBlock, toBlock]);
+        const at = BigInt(CREATED);
+        return fromBlock <= at && at <= toBlock
+          ? [
+              {
+                args: {
+                  proposalId: id,
+                  proposer: deployment.governor,
+                  ...content,
+                  signatures: [],
+                  startBlock: BigInt(1),
+                  endBlock: BigInt(2),
+                },
+                blockNumber: at,
+                transactionHash: `0x${"11".repeat(32)}`,
+              },
+            ]
+          : [];
+      },
+    };
+  }
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<
+      typeof import("@/lib/l1-voting/proposal")
+    >("@/lib/l1-voting/proposal");
+    mocks.verifyProposal.mockImplementation(actual.verifyProposal);
+  });
+
+  it("retries a miss while the head is below the hint, and finds the event once it catches up", async () => {
+    // First attempt: the head and its uncached re-read are both a block short.
+    const l1 = lagging([CREATED - 1, CREATED - 1, CREATED]);
+    mocks.l1 = l1;
+    const { result } = mount(CREATED, id.toString());
+    await waitFor(() => expect(result.current.isSuccess).toBe(true), {
+      timeout: 3_000,
+    });
+    expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
+    expect(result.current.data?.proposal.createdBlock).toBe(BigInt(CREATED));
+    expect(l1.ranges.at(-1)).toEqual([BigInt(CREATED), BigInt(CREATED)]);
+  });
+
+  it("does not retry a miss whose range covered the hint, or one with no hint", async () => {
+    for (const hint of [null, CREATED]) {
+      mocks.verifyProposal.mockClear();
+      mocks.l1 = lagging([CREATED + 10]);
+      // An id with no event
+      const { result, unmount } = mount(hint, (id + BigInt(1)).toString());
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.error).toBeInstanceOf(ProposalNotFoundError);
+      expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+      unmount();
+    }
+  });
 });

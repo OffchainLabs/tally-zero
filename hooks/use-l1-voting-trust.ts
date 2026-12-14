@@ -85,8 +85,10 @@ export function useVerifiedProposal(
     enabled:
       !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,
-    // A scan that found no event would find none again; only read errors are worth a retry.
+    // A scan that found no event would find none again, unless the indexer's block was above the
+    // head it read. Read errors and that case are retried.
     retry: (failureCount, error) =>
-      failureCount < 2 && !(error instanceof ProposalNotFoundError),
+      failureCount < 2 &&
+      !(error instanceof ProposalNotFoundError && !error.hintAboveHead),
   });
 }

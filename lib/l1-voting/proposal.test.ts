@@ -176,6 +176,25 @@ describe("verifyProposal", () => {
     expect(l1.ranges).toEqual([[CREATED, CREATED]]);
   });
 
+  it("marks a miss as retryable only when the hint stayed above the head", async () => {
+    const above = verifyProposal(
+      l1Serving(event(), [CREATED - n(1)]),
+      deployment,
+      id,
+      { chunk: n(1_000), createdBlockHint: CREATED }
+    );
+    await expect(above).rejects.toBeInstanceOf(ProposalNotFoundError);
+    await expect(above).rejects.toMatchObject({ hintAboveHead: true });
+
+    for (const createdBlockHint of [undefined, CREATED - n(5)]) {
+      const miss = verifyProposal(l1Serving(event()), deployment, id + n(1), {
+        chunk: n(50_000),
+        createdBlockHint,
+      });
+      await expect(miss).rejects.toMatchObject({ hintAboveHead: false });
+    }
+  });
+
   it("reads the head once when the hint is at or below it", async () => {
     const l1 = l1Serving(event());
     await verifyProposal(l1, deployment, id, {
