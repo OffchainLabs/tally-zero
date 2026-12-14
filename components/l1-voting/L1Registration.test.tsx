@@ -294,6 +294,11 @@ async function type(testId: string, value: string) {
   fireEvent.click(screen.getByTestId(`${testId}-continue`));
 }
 
+/** Asks the Safe Transaction Service for this wallet's Safes, as a user does with a click. */
+async function findSafes() {
+  fireEvent.click(await screen.findByTestId("l1-reg-find-safes"));
+}
+
 /** A row of the "Voting power from" list, by the Arbitrum One address it uses. */
 async function source(arbitrum: Address) {
   return waitFor(() => {
@@ -1191,9 +1196,99 @@ describe("pairing states", () => {
         : json(404)
     );
     renderPage();
+    await findSafes();
     expect(
       await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
     ).toBeTruthy();
+  });
+
+  it("sends nothing to the Safe Transaction Service until asked to find this wallet's Safes", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
+    renderPage();
+    expect(await status()).toBe("same");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
+    expect(screen.getByTestId("l1-reg-find-safes-note").textContent).toBe(
+      "Looks for Safes that list this wallet as a signer. This sends this wallet's address to the Safe Transaction Service."
+    );
+
+    await findSafes();
+    expect(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    ).toBeTruthy();
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.fetch.mock.calls[0]![0]).toBe(
+      `${SERVICE}/api/v1/owners/${ALICE}/safes/`
+    );
+    expect((await source(SAFE)).textContent).toMatch(/You are 1 of 2 signers/);
+    // Found: the picker lists them, and the control goes.
+    expect(screen.queryByTestId("l1-reg-find-safes")).toBeNull();
+  });
+
+  it("doesn't send another wallet's address until that wallet asks", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const page = () => (
+      <QueryClientProvider client={client}>
+        <L1Registration />
+      </QueryClientProvider>
+    );
+    const view = render(page());
+    await findSafes();
+    expect(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    ).toBeTruthy();
+
+    connect(BOB);
+    view.rerender(page());
+    expect(await screen.findByTestId("l1-reg-find-safes")).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
+    expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+      `${SERVICE}/api/v1/owners/${ALICE}/safes/`,
+    ]);
+
+    await findSafes();
+    expect(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    ).toBeTruthy();
+    expect(mocks.fetch).toHaveBeenLastCalledWith(
+      `${SERVICE}/api/v1/owners/${BOB}/safes/`,
+      expect.anything()
+    );
+  });
+
+  it("says when the Safe lookup failed, and lets it run again", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    renderPage();
+    await findSafes();
+    expect(
+      (await screen.findByTestId("l1-reg-find-safes-error")).textContent
+    ).toMatch(/^Couldn't look for Safes: Safe Transaction Service 500/);
+
+    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
+    await findSafes();
+    expect(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    ).toBeTruthy();
+    expect(screen.queryByTestId("l1-reg-find-safes-error")).toBeNull();
+  });
+
+  it("says when the Safe lookup found none", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(200, { safes: [] }));
+    renderPage();
+    await findSafes();
+    expect(
+      (await screen.findByTestId("l1-reg-find-safes-none")).textContent
+    ).toBe("Found no Safes that list this wallet as a signer.");
+    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
   });
 
   it("checks the Safes the service lists a few at a time, and lists ten until asked for more", async () => {
@@ -1214,6 +1309,7 @@ describe("pairing states", () => {
     mocks.ownersGate = new Promise<void>((r) => (release = r));
     renderPage();
     expect(await status()).toBe("same");
+    await findSafes();
     // Several owner reads run at once, not one after another, and not all of them at once.
     await waitFor(() => expect(mocks.ownersReads).toBeGreaterThan(1));
     await act(async () => {
@@ -1288,6 +1384,7 @@ describe("pairing states", () => {
     ]);
     renderPage();
     expect(await status()).toBe("same");
+    await findSafes();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
   });

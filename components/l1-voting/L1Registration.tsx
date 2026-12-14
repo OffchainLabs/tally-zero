@@ -313,21 +313,25 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     [draft.arbitrum, draft.ethereum].some(
       (side) => isAddress(side) && isAddressEqual(side, address)
     );
-  // Safes this wallet may own, from: the Safe Transaction Service's list for this owner; the
-  // session's Safes, the one acted as, and the saved pair's; and, where there's no hosted service
+  // Safes this wallet may own, from: the Safe Transaction Service's list for this owner, asked only
+  // after "Find my Safes" (it sends the service this wallet's address); the session's Safes, the one acted as, and the saved pair's; and, where there's no hosted service
   // to ask (the local chains), every Arbitrum One address that has paired. Each is offered under
   // "Whose Arbitrum One voting power?" only once Arbitrum One confirms this wallet is an owner.
   const safeService = useMemo(() => {
     const url = safeTxServiceUrl(l2Id);
     return url ? safeTxServiceClient(url) : null;
   }, [l2Id]);
+  // In memory only. The flow remounts for each wallet, so another wallet starts unasked.
+  const [findSafesAsked, setFindSafesAsked] = useState(false);
   const serviceSafes = useQuery({
     queryKey: ["l1-voting", "service-safes", l2Id, address],
     queryFn: () => safeService!.safesOf(address),
-    enabled: !!safeService,
+    enabled: !!safeService && findSafesAsked,
     staleTime: 60_000,
     retry: false,
   });
+  // A list cached from an earlier click on this wallet counts only after a new one.
+  const serviceSafesList = findSafesAsked ? serviceSafes.data : undefined;
   const pairedAddresses = useMemo(
     () =>
       isLocalChainsEnabled() || !safeService
@@ -338,7 +342,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const safeCandidates = useMemo(() => {
     const out: Address[] = [];
     for (const value of [
-      ...(serviceSafes.data ?? []),
+      ...(serviceSafesList ?? []),
       ...(session?.safes ?? []),
       actingAs,
       draft?.arbitrum,
@@ -350,7 +354,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     }
     return out;
   }, [
-    serviceSafes.data,
+    serviceSafesList,
     session?.safes,
     actingAs,
     draft?.arbitrum,
@@ -1126,6 +1130,70 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             Show more ({hiddenSafes} not shown)
           </button>
         )}
+      </div>
+    );
+  };
+
+  // "Find my Safes": the service hears this wallet's address only after this click.
+  const findSafes = () => {
+    if (!safeService) return null;
+    const found = safes.some((safe) =>
+      serviceSafesList?.some((listed) => isAddressEqual(listed, safe))
+    );
+    const looking =
+      serviceSafes.isFetching ||
+      (!!serviceSafesList?.length && ownedSafes.isFetching);
+    if (findSafesAsked && !looking && serviceSafes.isSuccess && found)
+      return null;
+    if (findSafesAsked && looking)
+      return (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="l1-reg-find-safes-loading"
+        >
+          Looking for Safes…
+        </p>
+      );
+    if (findSafesAsked && serviceSafes.isSuccess)
+      return (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="l1-reg-find-safes-none"
+        >
+          Found no Safes that list this wallet as a signer.
+        </p>
+      );
+    return (
+      <div className="space-y-2">
+        {findSafesAsked && serviceSafes.isError && (
+          <p
+            className="text-sm text-destructive"
+            data-testid="l1-reg-find-safes-error"
+          >
+            Couldn&apos;t look for Safes: {serviceSafes.error.message}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <Button
+            variant="outline"
+            size="sm"
+            data-testid="l1-reg-find-safes"
+            onClick={() =>
+              findSafesAsked
+                ? void serviceSafes.refetch()
+                : setFindSafesAsked(true)
+            }
+          >
+            Find my Safes
+          </Button>
+          <span
+            className="text-xs text-muted-foreground"
+            data-testid="l1-reg-find-safes-note"
+          >
+            Looks for Safes that list this wallet as a signer. This sends this
+            wallet&apos;s address to the Safe Transaction Service.
+          </span>
+        </div>
       </div>
     );
   };
@@ -1964,6 +2032,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       <Card variant="glass">
         <CardContent className="space-y-5 pt-6">
           {setUpFor()}
+          {findSafes()}
           {today && (
             <p
               className={`flex items-start gap-2 rounded-md px-3 py-2 text-sm ${
