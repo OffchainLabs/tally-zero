@@ -973,6 +973,11 @@ function VotePanel({
         <ArbitrumContractSelf
           address={forDelegate}
           names={pairing?.arbitrumNames ?? null}
+          atSnapshot={
+            vote?.status === "blocked" && vote.blocker.code === "NEEDS_L2_CLAIM"
+              ? { claimed: vote.blocker.claimed }
+              : null
+          }
           power={shownPower}
         />
       )}
@@ -1164,12 +1169,15 @@ function VoteRoute({
   delegate,
   power,
   action,
+  noVoter = "None yet",
 }: {
   /** Null: no Ethereum wallet is named yet. */
   voter: Address | null;
   delegate: Address;
   power: ShownPower | null;
   action?: ReactNode;
+  /** Shown in place of a null `voter`. */
+  noVoter?: string;
 }) {
   const label = "w-28 shrink-0 text-xs text-muted-foreground";
   return (
@@ -1185,7 +1193,7 @@ function VoteRoute({
           {voter ? (
             <AddressName address={voter} on="ethereum" />
           ) : (
-            <span className="text-muted-foreground">None yet</span>
+            <span className="text-muted-foreground">{noVoter}</span>
           )}
         </dd>
       </div>
@@ -1224,19 +1232,39 @@ function VoteRoute({
 function ArbitrumContractSelf({
   address,
   names,
+  atSnapshot,
   power,
 }: {
   address: Address;
   /** The Ethereum address it names on Arbitrum One now. */
   names: Address | null;
+  /** Once the snapshot is locked: the Ethereum address it named there, if any. */
+  atSnapshot: { claimed: Address | null } | null;
   power: ShownPower | null;
 }) {
   // No query: for a connected contract the page leaves the Ethereum side empty.
   const pairHref = REGISTRATION_PATH;
+  // On a locked proposal the wallet named at the snapshot votes; one named since counts later.
+  const voting = atSnapshot ? atSnapshot.claimed : names;
+  const namedSince =
+    atSnapshot && names && !(voting && isAddressEqual(voting, names))
+      ? names
+      : null;
+  const since = namedSince && (
+    <p
+      data-testid="l1-vote-arbitrum-contract-since"
+      className="text-xs text-muted-foreground"
+    >
+      It names <Addr value={namedSince} on="ethereum" /> now. That pairing was
+      made after this proposal&apos;s snapshot, so it applies to later
+      proposals, not this one.
+    </p>
+  );
   return (
     <div data-testid="l1-vote-arbitrum-contract" className="space-y-2 text-sm">
       <VoteRoute
-        voter={names}
+        voter={voting}
+        noVoter={atSnapshot ? "None at this proposal's snapshot" : undefined}
         delegate={address}
         power={power}
         action={
@@ -1251,16 +1279,40 @@ function ArbitrumContractSelf({
           )
         }
       />
-      {names ? (
+      {voting ? (
         <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2">
           <p className="font-medium">
-            Connect <Addr value={names} on="ethereum" /> to vote
+            Connect <Addr value={voting} on="ethereum" /> to vote
           </p>
           <p className="text-xs text-muted-foreground">
             A contract wallet like a Safe exists only on Arbitrum One, so its
             votes are cast from the Ethereum wallet it names. A change takes{" "}
             {PAIRING_WAIT} to count.
           </p>
+          {since}
+        </div>
+      ) : atSnapshot ? (
+        <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+          <p className="font-medium">
+            No Ethereum wallet was paired at this proposal&apos;s snapshot
+          </p>
+          <p className="text-xs text-muted-foreground">
+            A contract wallet like a Safe exists only on Arbitrum One, so it
+            votes through an Ethereum wallet it names there.
+            {!names &&
+              ` A pairing takes ${PAIRING_WAIT} to count on Ethereum, so one made now applies to later proposals.`}
+          </p>
+          {since}
+          {!names && (
+            <Button asChild size="sm" variant="outline">
+              <Link
+                href={pairHref}
+                data-testid="l1-vote-arbitrum-contract-pair"
+              >
+                Pair on Arbitrum One
+              </Link>
+            </Button>
+          )}
         </div>
       ) : (
         <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
