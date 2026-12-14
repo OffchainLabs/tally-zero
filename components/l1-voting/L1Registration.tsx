@@ -1040,7 +1040,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       if (!ethereumToday) return null;
       return {
         warn: ethereumToday.counts === false,
-        text: <EthereumTodayText today={ethereumToday} />,
+        text: (
+          <EthereumTodayText
+            today={ethereumToday}
+            signing={todayStatus === "signing"}
+          />
+        ),
       };
     }
     if (
@@ -2179,7 +2184,14 @@ function Call({ children }: { children: ReactNode }) {
 }
 
 /** What the connected wallet votes with on Ethereum now, in one line. */
-function EthereumTodayText({ today }: { today: EthereumToday }) {
+function EthereumTodayText({
+  today,
+  signing,
+}: {
+  today: EthereumToday;
+  /** The source is an EOA that names nobody: it signs for this wallet on each proposal. */
+  signing: boolean;
+}) {
   const amount = (
     <span className="font-medium">
       {today.votes === undefined
@@ -2198,6 +2210,15 @@ function EthereumTodayText({ today }: { today: EthereumToday }) {
         This wallet names {X} on Ethereum, but {X} doesn&apos;t name it back on
         Arbitrum One, so its votes on Ethereum don&apos;t count on new
         proposals.
+      </>
+    );
+  if (signing)
+    return (
+      <>
+        This wallet votes on Ethereum with {X}&apos;s voting power: {amount},
+        but only on proposals {X} signs for. Send {X} each proposal&apos;s
+        signing link from the vote panel. Once {X} names this wallet on Arbitrum
+        One, no signature is needed.
       </>
     );
   return (

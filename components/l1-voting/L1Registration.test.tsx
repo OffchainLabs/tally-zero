@@ -570,9 +570,10 @@ describe("pairing states", () => {
     expect(screen.getByTestId("l1-reg-status").textContent).toBe(
       "Signs per proposal"
     );
+    // Its votes count only on proposals the EOA signs for, and Today says so.
     await waitFor(() =>
       expect(todayText()).toMatch(
-        /This wallet votes on Ethereum with 0x\S+'s voting power: 5M ARB\./
+        /^TodayThis wallet votes on Ethereum with 0x\S+'s voting power: 5M ARB, but only on proposals 0x\S+ signs for\. Send 0x\S+ each proposal's signing link from the vote panel\. Once 0x\S+ names this wallet on Arbitrum One, no signature is needed\.$/
       )
     );
     expect(todayText()).not.toMatch(/don't count/);
