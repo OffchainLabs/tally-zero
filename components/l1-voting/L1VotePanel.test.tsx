@@ -705,6 +705,20 @@ describe("when voting can't go ahead", () => {
     }
   );
 
+  it.each([
+    ["Canceled", "This proposal was canceled."],
+    ["Defeated", "This proposal was defeated."],
+    ["Succeeded", "This proposal passed."],
+    ["Queued", "This proposal passed and is queued for execution."],
+    ["Expired", "This proposal expired before it was executed."],
+    ["Executed", "This proposal passed and was executed."],
+  ])("%s: says what happened to the proposal", async (state, body) => {
+    chain.blocker = { code: "CLOSED", state };
+    renderPanel();
+    const shown = await screen.findByTestId("l1-vote-blocked");
+    expect(shown.textContent).toContain(body);
+  });
+
   it("sends a voter whose delegate hasn't named it on Arbitrum One to registration", async () => {
     chain.blocker = {
       code: "NEEDS_L2_CLAIM",
@@ -785,7 +799,7 @@ describe("when voting can't go ahead", () => {
     await voteWhenReady();
     await waitFor(() =>
       expect(mocks.toast.error).toHaveBeenCalledWith(
-        "This proposal is defeated.",
+        "This proposal was defeated.",
         expect.anything()
       )
     );
@@ -1006,6 +1020,65 @@ describe("run lifetime and repeated sends", () => {
       deployment.stateMirror,
       deployment.l1DelegateMapping,
     ]);
+  });
+
+  describe("a proofs bundle that reverts", () => {
+    beforeEach(() => {
+      // Two proofs left, so they go out as one Multicall3 aggregate3.
+      Object.assign(voterState(VOTER), {
+        votesProven: false,
+        registered: false,
+        signs: false,
+      });
+    });
+
+    it("sends the rest when another account proved part of it first", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(async () => {
+        voterState(VOTER).votesProven = true;
+        chain.head += BigInt(1);
+        return { status: "reverted" as const, blockNumber: chain.head };
+      });
+      renderPanel();
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-done");
+      expect(sends().map((s) => s.to)).toEqual([
+        deployment.multicall3,
+        deployment.stateMirror,
+        deployment.l1DelegateMapping,
+      ]);
+      expect(mocks.toast.error).not.toHaveBeenCalled();
+    });
+
+    it("stops with an error when the same proofs are still needed", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(async () => {
+        chain.head += BigInt(1);
+        return { status: "reverted" as const, blockNumber: chain.head };
+      });
+      renderPanel();
+      await voteWhenReady();
+      await waitFor(() =>
+        expect(mocks.toast.error).toHaveBeenCalledWith(
+          "The transaction failed on Ethereum.",
+          expect.anything()
+        )
+      );
+      expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing more while a bundle whose wait timed out may still be pending", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(
+        async ({ hash }) => {
+          voterState(VOTER).votesProven = true;
+          throw new WaitForTransactionReceiptTimeoutError({ hash });
+        }
+      );
+      renderPanel();
+      await voteWhenReady();
+      await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+      expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps the page up when the panel fails to render", async () => {

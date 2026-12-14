@@ -500,7 +500,19 @@ function VotePanel({
       } catch (error) {
         if (isUserRejectedError(error) || error instanceof RunCancelledError)
           throw error;
-        if (stillNeeded(await fresh())) throw error;
+        const again = await fresh();
+        // A smaller proofs bundle means another account proved part of it first: the next round
+        // sends the rest. After a timed-out wait the bundle may still be pending, so not then.
+        const rest = kind === "proofs" ? proofsFor(again) : null;
+        if (
+          rest &&
+          (rest.to !== tx.to || rest.data !== tx.data) &&
+          !(error instanceof WaitForTransactionReceiptTimeoutError)
+        ) {
+          setRow(kind, "todo");
+          return;
+        }
+        if (stillNeeded(again)) throw error;
         setRow(kind, "done");
       }
     };
@@ -912,6 +924,16 @@ type CopyCtx = {
 
 const short = (a: Address) => shortenAddress(a);
 
+/** One sentence for each proposal state that ends voting. */
+const CLOSED_BODY: Partial<Record<string, string>> = {
+  Canceled: "This proposal was canceled.",
+  Defeated: "This proposal was defeated.",
+  Succeeded: "This proposal passed.",
+  Queued: "This proposal passed and is queued for execution.",
+  Expired: "This proposal expired before it was executed.",
+  Executed: "This proposal passed and was executed.",
+};
+
 /** What to tell the voter when the chain says the vote can't go ahead. All of it is this app's text. */
 export function blockerCopy(
   blocker: LaterVoteBlocker,
@@ -940,7 +962,8 @@ export function blockerCopy(
         body:
           blocker.state === ENDED_UNLOCKED
             ? "Voting ended without a first vote, so the snapshot was never locked and no votes count."
-            : `This proposal is ${blocker.state.toLowerCase()}.`,
+            : (CLOSED_BODY[blocker.state] ??
+              `This proposal is ${blocker.state.toLowerCase()}.`),
       };
     case "ALREADY_VOTED":
       return {

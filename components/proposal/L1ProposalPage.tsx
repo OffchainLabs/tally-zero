@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -36,6 +37,7 @@ import {
   l1ProposalView,
   snapshotLockExplanation,
 } from "@/lib/l1-proposal";
+import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 import { proposalSanitizeSchema } from "@/lib/sanitize-schema";
 import { findStateByValue } from "@/lib/state-utils";
@@ -47,6 +49,21 @@ type L1ProposalTab = "description" | "actions" | "stages" | "voters";
 
 /** How long the Ethereum check waits for the indexer's creation block before starting without it. */
 const INDEXER_HINT_WAIT_MS = 3_000;
+
+// How RPCs word a cap on eth_getLogs ranges: the range part of shouldSplitLogRangeError
+// (hooks/use-my-delegators.ts), which also matches rate limits and server faults.
+const LOG_RANGE_CAP =
+  /block range|response size exceeded|more than|exceeds limit/i;
+const RATE_LIMIT = /status: 429|too many requests|rate limit|rate exceeded/i;
+
+/** Whether a smaller L1 block range could get the Ethereum check past this error. */
+function isLogRangeCap(error: Error): boolean {
+  return (
+    !(error instanceof ProposalNotFoundError) &&
+    LOG_RANGE_CAP.test(error.message) &&
+    !RATE_LIMIT.test(error.message)
+  );
+}
 
 /**
  * The detail page of a proposal on the L1 voting governor. Tallies, voters and
@@ -103,6 +120,11 @@ function L1ProposalPageBody({
   const { entry, voteSummary, onChain, currentBlock, isLoading, error } =
     useL1Proposal({ proposalId, governorAddress, chainId });
   const [activeTab, setActiveTab] = useState<L1ProposalTab>("description");
+  // The RPC settings sheet renders only in dev mode, read the same way SettingsSheet reads it.
+  const searchParams = useSearchParams();
+  const isDevMode = Array.from(searchParams.entries()).some(
+    ([key, value]) => key.toLowerCase() === "devmode" && value === "true"
+  );
   // The indexer's creation block only says where to look first; the content is still checked
   // against the proposal id. Wait briefly for the entry so the search can start there, but not
   // through the indexer's retries when it is down.
@@ -217,10 +239,12 @@ function L1ProposalPageBody({
             >
               Could not confirm this proposal on Ethereum:{" "}
               {verification.error.message}
-              <span className="block text-muted-foreground">
-                If your Ethereum RPC limits log ranges, lower the L1 block range
-                in RPC settings.
-              </span>
+              {isDevMode && isLogRangeCap(verification.error) ? (
+                <span className="block text-muted-foreground">
+                  If your Ethereum RPC limits log ranges, lower the L1 block
+                  range in RPC settings.
+                </span>
+              ) : null}
             </p>
           ) : null}
         </div>
