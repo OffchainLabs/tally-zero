@@ -21,7 +21,11 @@ import {
 } from "vitest";
 
 import { STORAGE_KEYS } from "@/config/storage-keys";
-import { mergedSignatures, type SafeTxState } from "@/lib/l1-voting/safe";
+import {
+  mergedSignatures,
+  prevalidatedSignatures,
+  type SafeTxState,
+} from "@/lib/l1-voting/safe";
 
 import { L1Registration } from "./L1Registration";
 
@@ -822,5 +826,24 @@ describe("Safe approvals", () => {
         ALICE
       )
     );
+  });
+
+  it("executes with the on-chain approvals while the Safe service is down", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
+    await renderPrepared();
+    expect(await screen.findByTestId("safe-service-error")).toBeTruthy();
+    const execute = screen.getByTestId("safe-execute") as HTMLButtonElement;
+    expect(execute.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+
+    const exec = mocks.writeContractAsync.mock.calls.find(
+      ([args]) => args.functionName === "execTransaction"
+    )?.[0];
+    expect(exec?.args.at(-1)).toBe(prevalidatedSignatures([BOB], ALICE));
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 });

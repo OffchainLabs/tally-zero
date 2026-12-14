@@ -186,11 +186,14 @@ export function SafeApprovals({
       async (sent) => {
         await ensureL2();
         const fresh = await readSafeTx(l2, safe, call);
-        // Off-chain signatures only count for the transaction they signed.
+        // Off-chain signatures only count for the transaction they signed. With the service
+        // unreachable, the on-chain approvals alone decide.
         const signatures =
           service && fresh.safeTxHash === safeTx!.safeTxHash
             ? await verifiedConfirmations(
-                (await service.confirmations(fresh.safeTxHash)) ?? [],
+                (await service
+                  .confirmations(fresh.safeTxHash)
+                  .catch(() => null)) ?? [],
                 fresh.safeTxHash
               )
             : [];
