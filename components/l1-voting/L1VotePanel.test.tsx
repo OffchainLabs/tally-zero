@@ -1291,6 +1291,69 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(screen.queryByTestId("l1-vote-power")).toBeNull();
   });
 
+  describe("when the delegate names another Ethereum address on Arbitrum One now", () => {
+    const NAMED = addr(0xe1);
+    const openLink = () =>
+      window.history.replaceState(
+        null,
+        "",
+        `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
+      );
+    // The pairing read has answered once the step list shows the button.
+    const settled = async () => {
+      await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(VOTER));
+      await screen.findByTestId("l1-vote-authorize-as");
+      await act(async () => {});
+    };
+
+    it("warns that signing lets the link's address vote, not the one it names", async () => {
+      mocks.l2Claimed.mockResolvedValue(NAMED);
+      openLink();
+      renderPanel();
+      const warning = await screen.findByTestId("l1-vote-sign-overrides");
+      expect(warning.textContent).toBe(
+        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x0000...00b2 vote on this proposal, not 0x0000...00e1."
+      );
+      expect(
+        [...warning.querySelectorAll("a")].map((a) => a.getAttribute("title"))
+      ).toEqual([NAMED, OTHER_ACCOUNT, NAMED]);
+      // With step 2, where the cost of signing is stated.
+      expect(warning.closest("li")?.getAttribute("data-state")).toBe("now");
+    });
+
+    it.each([
+      ["names nobody", zeroAddress],
+      ["names the link's address", OTHER_ACCOUNT],
+    ])("says nothing when it %s", async (_, named) => {
+      mocks.l2Claimed.mockResolvedValue(named);
+      openLink();
+      renderPanel();
+      await settled();
+      expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    });
+
+    it("says nothing while today's pairing can't be read", async () => {
+      mocks.l2Claimed.mockRejectedValue(new Error("rpc down"));
+      openLink();
+      renderPanel();
+      await settled();
+      expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    });
+
+    it("drops it once the delegate's part is done", async () => {
+      mocks.l2Claimed.mockResolvedValue(NAMED);
+      Object.assign(voterState(OTHER_ACCOUNT), {
+        votesProven: true,
+        registered: true,
+      });
+      openLink();
+      renderPanel();
+      await screen.findByTestId("l1-vote-authorized");
+      await settled();
+      expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    });
+  });
+
   it("signs for its own Arbitrum One votes even when paired on Ethereum with another delegate", async () => {
     mocks.readContract.mockResolvedValue(DELEGATE);
     window.history.replaceState(
