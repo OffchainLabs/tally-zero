@@ -59,6 +59,9 @@ const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
 let ALICE_SIG: Hex;
 let BOB_SIG: Hex;
 const SERVICE = "https://safe.test";
+/** The hash the wallet sends, and the hash mined after a speed-up. */
+const SENT_HASH = `0x${"cd".repeat(32)}` as Hex;
+const REPRICED_HASH = `0x${"ef".repeat(32)}` as Hex;
 
 const safeState: SafeTxState = {
   safe: SAFE,
@@ -225,11 +228,17 @@ vi.mock("wagmi", () => ({
       throw new Error(`unexpected read ${functionName}`);
     },
     waitForTransactionReceipt: async ({
+      hash,
       onReplaced,
     }: {
+      hash: Hex;
       onReplaced?: (r: { reason: string; transactionReceipt: object }) => void;
     }) => {
-      const receipt = { status: "success" };
+      // A sped-up transaction is mined under the repriced copy's hash.
+      const receipt = {
+        status: "success",
+        transactionHash: mocks.replaced === "repriced" ? REPRICED_HASH : hash,
+      };
       if (mocks.replaced)
         onReplaced?.({ reason: mocks.replaced, transactionReceipt: receipt });
       return receipt;
@@ -631,6 +640,72 @@ describe("pairing states", () => {
       /Name 0x\S+ as your Ethereum address/
     );
     expect(step.textContent).not.toMatch(/View transaction/);
+  });
+
+  describe("after the wallet sped a transaction up, links the mined one", () => {
+    // The chain read hasn't caught up yet, so each step still shows its button and link.
+    beforeEach(() => {
+      mocks.replaced = "repriced";
+      mocks.writeContractAsync.mockResolvedValue(SENT_HASH);
+    });
+    const linkIn = async (testId: string) =>
+      waitFor(() => {
+        const link = within(screen.getByTestId(testId)).getByText(
+          /View transaction/
+        );
+        return link.closest("a")!.getAttribute("href");
+      });
+
+    it("step 1", async () => {
+      renderPage();
+      await status();
+      await type("l1-reg-l1-voter", VOTER);
+      await act(async () => {
+        fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+      });
+      const href = await linkIn("l1-reg-step-arbitrum");
+      expect(href).toContain(REPRICED_HASH);
+      expect(href).not.toContain(SENT_HASH);
+    });
+
+    it("step 2", async () => {
+      connect(VOTER);
+      chain.l2.set(SAFE.toLowerCase(), VOTER);
+      mocks.registrations.mockResolvedValue([
+        { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
+      ]);
+      renderPage();
+      fireEvent.click(await source(SAFE));
+      await act(async () => {
+        fireEvent.click(await screen.findByTestId("l1-reg-l1-submit"));
+      });
+      const href = await linkIn("l1-reg-step-ethereum");
+      expect(href).toContain(REPRICED_HASH);
+      expect(href).not.toContain(SENT_HASH);
+    });
+
+    it("the delegate step", async () => {
+      const M = BigInt(10) ** BigInt(24);
+      mocks.sessionSafes = [SAFE.toLowerCase()];
+      chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
+      chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
+      chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
+      chain.l2.set(SAFE.toLowerCase(), ALICE);
+      renderPage();
+      await status();
+      fireEvent.click(await source(SAFE));
+      fireEvent.click(
+        within(await screen.findByTestId("l1-reg-combine")).getByRole(
+          "checkbox"
+        )
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("l1-reg-delegate-to-arbitrum"));
+      });
+      const href = await linkIn("l1-reg-step-delegate");
+      expect(href).toContain(REPRICED_HASH);
+      expect(href).not.toContain(SENT_HASH);
+    });
   });
 
   it("doesn't count step 1 as done when the wallet cancelled the transaction", async () => {
@@ -2224,6 +2299,25 @@ describe("Safe approvals", () => {
     )?.[0];
     expect(exec?.args.at(-1)).toBe(prevalidatedSignatures([BOB], ALICE));
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("links the mined approval after the wallet sped it up", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    await renderPrepared();
+    mocks.replaced = "repriced";
+    mocks.writeContractAsync.mockResolvedValue(SENT_HASH);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("safe-approve"));
+    });
+    const href = await waitFor(() =>
+      screen
+        .getByText(/View transaction/)
+        .closest("a")!
+        .getAttribute("href")
+    );
+    expect(href).toContain(REPRICED_HASH);
+    expect(href).not.toContain(SENT_HASH);
   });
 
   it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {

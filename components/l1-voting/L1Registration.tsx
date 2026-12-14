@@ -785,6 +785,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         });
         sent(hash);
         const receipt = await waitForSentTx(l2!, hash);
+        // After a speed-up the repriced copy is the one mined: link that.
+        if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         toast.success("Named on Arbitrum One");
@@ -812,6 +814,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         });
         sent(hash);
         const receipt = await waitForSentTx(l1!, hash);
+        // After a speed-up the repriced copy is the one mined: link that.
+        if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         toast.success("Named on Ethereum");
@@ -841,6 +845,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         });
         sent(hash);
         const receipt = await waitForSentTx(l2!, hash);
+        // After a speed-up the repriced copy is the one mined: link that.
+        if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         void queryClient.invalidateQueries({

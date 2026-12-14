@@ -143,8 +143,10 @@ export function SafeApprovals({
     });
   }
 
-  async function waitL2(hash: Hex) {
+  async function waitL2(hash: Hex, sent: (mined: Hex) => void) {
     const receipt = await waitForSentTx(l2, hash);
+    // After a speed-up the repriced copy is the one mined: link that.
+    if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
     if (receipt.status !== "success")
       throw new Error("Transaction failed on chain");
   }
@@ -160,7 +162,7 @@ export function SafeApprovals({
         chainId: l2ChainId,
       });
       sent(hash);
-      await waitL2(hash);
+      await waitL2(hash, sent);
       await refetchSafeTx();
     });
 
@@ -234,7 +236,7 @@ export function SafeApprovals({
           chainId: l2ChainId,
         });
         sent(hash);
-        await waitL2(hash);
+        await waitL2(hash, sent);
         setPrepared(false);
         toast.success("The Safe named its Ethereum address on Arbitrum One");
         onExecuted();
