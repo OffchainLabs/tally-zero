@@ -291,6 +291,39 @@ describe("verifyProposal", () => {
     }
   });
 
+  it("with a retry to come, ends an attempt whose hint stayed above the head without a scan", async () => {
+    const l1 = l1Serving(event(), [CREATED - n(1)]);
+    const miss = verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+      willRetry: true,
+    });
+    await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+    await expect(miss).rejects.toMatchObject({ hintAboveHead: true });
+    expect(l1.ranges).toEqual([]);
+    expect(l1.stateReads).toEqual([]);
+  });
+
+  it("scans as before when the hint is at or below the head, or on the last attempt", async () => {
+    // A hint that misses below the head, with a retry to come
+    const below = l1Serving(event());
+    const p = await verifyProposal(below, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: CREATED + n(5),
+      willRetry: true,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+
+    // A wrong hint far above the head, on the last attempt
+    const last = l1Serving(event());
+    const q = await verifyProposal(last, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: n(500_000),
+      willRetry: false,
+    });
+    expect(q.createdBlock).toBe(CREATED);
+  });
+
   it("reads the head once when the hint is at or below it", async () => {
     const l1 = l1Serving(event());
     await verifyProposal(l1, deployment, id, {

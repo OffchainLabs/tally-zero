@@ -31,6 +31,9 @@ export interface ProposalVerification {
   actions: DecodedCall[];
 }
 
+/** How many times a failed check is tried again. */
+const VERIFY_RETRIES = 2;
+
 /**
  * The proposal's content as Ethereum records it, through the user's own L1 RPC, checked against
  * the proposal id. Independent of the indexer, which only shows it: the indexer's creation block
@@ -61,7 +64,10 @@ export function useVerifiedProposal(
       l1ChunkSize,
       hint,
     ],
-    queryFn: async ({ signal }): Promise<ProposalVerification> => {
+    queryFn: async ({ signal, queryKey }): Promise<ProposalVerification> => {
+      // The query records each failed attempt before it runs the next one.
+      const failures =
+        queryClient.getQueryState(queryKey)?.fetchFailureCount ?? 0;
       const proposal = await verifyProposal(
         l1!,
         deployment!,
@@ -70,6 +76,7 @@ export function useVerifiedProposal(
           chunk: BigInt(Math.max(1, Math.floor(l1ChunkSize))),
           createdBlockHint: hint === null ? null : BigInt(hint),
           signal,
+          willRetry: failures < VERIFY_RETRIES,
         }
       );
       return { proposal, actions: decodeActions(proposal) };
@@ -90,7 +97,7 @@ export function useVerifiedProposal(
     // A scan that found no event would find none again, unless the indexer's block was above the
     // head it read. Read errors and that case are retried.
     retry: (failureCount, error) =>
-      failureCount < 2 &&
+      failureCount < VERIFY_RETRIES &&
       !(error instanceof ProposalNotFoundError && !error.hintAboveHead),
   });
 }
