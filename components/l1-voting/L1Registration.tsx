@@ -1662,7 +1662,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           </div>
           {parts.length > 0 && (
             <PowerBar
-              theirsLabel={theirsLabel}
               parts={parts.map((p) => ({ ...p, amount: fmt(p.value) }))}
             />
           )}

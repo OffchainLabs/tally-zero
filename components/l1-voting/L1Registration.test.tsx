@@ -349,6 +349,13 @@ const barParts = () =>
       .getByTestId("l1-reg-power-bar")
       .querySelectorAll<HTMLElement>("[data-part]"),
   ].map((p) => [p.dataset.part, p.title]);
+/** The power bar's legend: each entry's part and label. */
+const legend = () =>
+  [
+    ...screen
+      .getByTestId("l1-reg-power-bar")
+      .parentElement!.querySelectorAll<HTMLElement>("li"),
+  ].map((li) => [li.dataset.part, li.textContent]);
 
 beforeAll(async () => {
   ALICE_SIG = await aliceKey.sign({ hash: SAFE_TX_HASH });
@@ -1579,6 +1586,35 @@ describe("pairing states", () => {
       ).toBe("done")
     );
     expect(screen.getByTestId("l1-reg-combine-done")).toBeTruthy();
+  });
+
+  it("names in the power bar's legend only the parts it draws, each by what it is", async () => {
+    const M = BigInt(10) ** BigInt(24);
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
+    chain.votes.set(SAFE.toLowerCase(), BigInt(5) * M);
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
+    chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    await status();
+    fireEvent.click(await source(SAFE));
+    const theirs = `${shortenAddress(SAFE)}'s voting power`;
+    // Not ticked: the wallet's voting power goes unused, and nothing is drawn as held ARB.
+    await waitFor(() => expect(barParts().length).toBe(2));
+    expect(legend()).toEqual([
+      ["unused", "Not used on Ethereum"],
+      ["theirs", theirs],
+    ]);
+    fireEvent.click(
+      within(await screen.findByTestId("l1-reg-combine")).getByRole("checkbox")
+    );
+    await waitFor(() => expect(barParts().length).toBe(3));
+    expect(legend()).toEqual([
+      ["yours", "The ARB you hold"],
+      ["theirs", theirs],
+      ["unused", "Not used on Ethereum"],
+    ]);
   });
 
   describe("offers to delegate the ARB the wallet holds to a Safe only when it's clearly the wallet's", () => {
