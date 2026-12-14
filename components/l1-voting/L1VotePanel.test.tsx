@@ -1594,14 +1594,62 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     renderPanel();
     const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereumNone yetVoting power fromArbitrum OneConnected wallet/
+      /^Voting walletEthereumNone at this proposal's snapshotVoting power fromArbitrum OneConnected wallet/
     );
     expect(notice.textContent).toMatch(
-      /Name an Ethereum wallet to voteA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\. Pairing takes about 7 days to count\./
+      /No Ethereum wallet was paired at this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\. A pairing takes about 7 days to count on Ethereum, so one made now applies to later proposals\.Pair on Arbitrum One$/
     );
     expect(
       screen.getByTestId("l1-vote-arbitrum-contract-pair").textContent
     ).toBe("Pair on Arbitrum One");
+  });
+
+  it("names no voting wallet for a locked proposal when the Safe paired only after its snapshot", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: OTHER_ACCOUNT,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
+    renderPanel();
+    const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
+    await screen.findByTestId("l1-vote-power");
+    expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
+      /^Voting walletEthereumNone at this proposal's snapshotVoting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
+    );
+    expect(notice.textContent).toMatch(
+      /No Ethereum wallet was paired at this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\.It names 0x0000\.\.\.00b2 now\. That pairing was made after this proposal's snapshot, so it applies to later proposals, not this one\.$/
+    );
+    expect(notice.textContent).not.toMatch(/Connect 0x.* to vote/);
+    expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
+  });
+
+  it("names the wallet paired at a locked proposal's snapshot, and the one paired since", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: DELEGATE,
+      claimedNow: OTHER_ACCOUNT,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
+    renderPanel();
+    const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
+    await screen.findByTestId("l1-vote-power");
+    const route = screen.getByTestId("l1-vote-as-route");
+    expect(route.textContent).toMatch(
+      /^Voting walletEthereum0x0000\.\.\.00d1Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
+    );
+    expect(route.querySelector("a[target=_blank]")!.getAttribute("href")).toBe(
+      `https://etherscan.io/address/${DELEGATE}`
+    );
+    expect(notice.textContent).toMatch(
+      /Connect 0x0000\.\.\.00d1 to voteA contract wallet like a Safe exists only on Arbitrum One, so its votes are cast from the Ethereum wallet it names\. A change takes about 7 days to count\.It names 0x0000\.\.\.00b2 now\. That pairing was made after this proposal's snapshot, so it applies to later proposals, not this one\.$/i
+    );
   });
 
   it("before the snapshot, previews the Safe's power and says nothing about pairing this address", async () => {
@@ -1619,6 +1667,14 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
       VOTER
     );
     expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+    // No snapshot yet: the wallet it names now is the one that votes.
+    expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
+      /^Voting walletEthereum0x0000\.\.\.00b2Voting power fromArbitrum One/i
+    );
+    expect(screen.getByTestId("l1-vote-arbitrum-contract").textContent).toMatch(
+      /Connect 0x0000\.\.\.00b2 to vote/
+    );
+    expect(screen.queryByTestId("l1-vote-arbitrum-contract-since")).toBeNull();
   });
 
   it("keeps the usual header for a contract that names its own address (on both chains)", async () => {
