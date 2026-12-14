@@ -1777,6 +1777,112 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     );
     expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
   });
+
+  describe("a step queued for one delegate and voter, then another pair", () => {
+    const D2 = addr(0xd2);
+    const status = () =>
+      Object.fromEntries(
+        [...screen.getByTestId("l1-vote-steps").querySelectorAll("li")].map(
+          (li) => [li.getAttribute("data-kind"), li.getAttribute("data-status")]
+        )
+      );
+    const proofsFor = (i: number) =>
+      decodeFunctionData({ abi: multicall3Abi, data: sends()[i]!.data })
+        .args[0].map((c) =>
+          decodeFunctionData({ abi: L2StateMirrorAbi, data: c.callData })
+        )
+        .map((c) => c.args?.[1]);
+
+    it("starts the new delegate's steps afresh, and the vote button sends its proofs", async () => {
+      Object.assign(voterState(VOTER), { signs: false });
+      renderPanel();
+      fireEvent.click(await screen.findByTestId("l1-vote-change"));
+      fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
+        target: { value: DELEGATE },
+      });
+      await waitFor(() =>
+        expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ delegate: DELEGATE })
+        )
+      );
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-queued");
+      expect(proofsFor(0)).toEqual([DELEGATE, DELEGATE]);
+
+      // Nothing was sent for D2: its steps are still to do, and the button votes.
+      fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
+        target: { value: D2 },
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId("l1-vote-steps").textContent).toMatch(
+          /0x0000\.\.\.00d2/i
+        )
+      );
+      expect(status()).toEqual({
+        votes: "todo",
+        address: "todo",
+        claim: "todo",
+        vote: "todo",
+      });
+      expect(screen.queryByTestId("l1-vote-queued")).toBeNull();
+      expect(screen.queryByTestId("l1-vote-send-again")).toBeNull();
+      expect(screen.getByTestId("l1-vote-submit").textContent).toBe("Vote For");
+
+      await voteWhenReady();
+      await waitFor(() => expect(sends()).toHaveLength(2));
+      expect(proofsFor(1)).toEqual([D2, D2]);
+      expect(mocks.toast.info).not.toHaveBeenCalled();
+    });
+
+    it("starts over when a delegate cancels a signing link it queued proofs for", async () => {
+      // VOTER is a Safe on Ethereum, and the delegate in OTHER_ACCOUNT's link.
+      Object.assign(voterState(OTHER_ACCOUNT), { signs: false });
+      Object.assign(voterState(VOTER), { signs: false });
+      window.history.replaceState(
+        null,
+        "",
+        `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
+      );
+      renderPanel();
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-queued");
+      expect(sends()).toHaveLength(1);
+
+      fireEvent.click(screen.getByTestId("l1-vote-authorize-cancel"));
+      await waitFor(() =>
+        expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
+          expect.anything(),
+          expect.objectContaining({ delegate: VOTER, l1Voter: VOTER })
+        )
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("l1-vote-submit").textContent).toBe(
+          "Vote For"
+        )
+      );
+      expect(status()).toMatchObject({ votes: "todo", address: "todo" });
+      expect(screen.queryByTestId("l1-vote-queued")).toBeNull();
+      expect(screen.queryByTestId("l1-vote-send-again")).toBeNull();
+    });
+
+    it("starts over for another connected wallet", async () => {
+      Object.assign(voterState(VOTER), { signs: false });
+      const view = renderPanel();
+      await voteWhenReady();
+      await screen.findByTestId("l1-vote-queued");
+
+      mocks.l1Code.mockResolvedValue("0x");
+      connect(OTHER_ACCOUNT);
+      view.rerenderPanel();
+      await waitFor(() =>
+        expect(screen.getByTestId("l1-vote-submit").textContent).toBe(
+          "Vote For"
+        )
+      );
+      expect(screen.queryByTestId("l1-vote-queued")).toBeNull();
+    });
+  });
 });
 
 describe("run lifetime and repeated sends", () => {

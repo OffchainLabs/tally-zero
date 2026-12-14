@@ -384,6 +384,16 @@ function VotePanel({
         null);
   // Authorizing, the connected EOA delegate proves for another Ethereum address.
   const voter: Address | undefined = authorizeFor ?? address;
+  // A step queued, and the rows shown, for one delegate and voter say nothing about another pair:
+  // a new pair starts with none.
+  const runFor = forDelegate && voter ? `${forDelegate}:${voter}` : null;
+  const [runShownFor, setRunShownFor] = useState(runFor);
+  if (runFor && runFor !== runShownFor) {
+    setRunShownFor(runFor);
+    setQueuedStep(null);
+    setRows([]);
+    setPlan(null);
+  }
   // Both sides of the pairing, read now: for a linked delegate, on Arbitrum One it has to name
   // this address too (or sign for it); before the snapshot locks, what voting will need.
   const { data: pairing, isLoading: pairingLoading } = useL1Pairing({
