@@ -614,6 +614,26 @@ describe("pairing states", () => {
     );
   });
 
+  it("doesn't say a wallet votes from itself while it names another address on Ethereum", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    renderPage();
+    expect(await status()).toBe("paired");
+    fireEvent.click(await source(VOTER));
+    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(VOTER));
+    // Another wallet to vote with this wallet's voting power: the holder layout.
+    fireEvent.click(screen.getByTestId("l1-reg-l1-voter-change"));
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /^TodayThis wallet names no other Ethereum wallet, but on Ethereum it names 0x5afe.*, so its votes there don't use its own voting power\.$/i
+      )
+    );
+    const itself = voters().find((v) => v.ethereum === VOTER)!;
+    expect(itself.text).toMatch(/^This wallet itself/);
+    expect(itself.text).not.toMatch(/Current/);
+  });
+
   it("drops the draft once a change finished by step 1 is paired", async () => {
     // ALICE is paired with VOTER; OTHER already names ALICE on Ethereum.
     chain.l2.set(ALICE.toLowerCase(), VOTER);

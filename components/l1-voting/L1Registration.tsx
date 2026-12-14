@@ -1026,6 +1026,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     );
   };
 
+  // What the wallet names on Ethereum: an EOA naming another address there doesn't vote from
+  // itself, whatever it names on Arbitrum One.
+  const ownEthereumNames = nonZero(ownEthereumSide.data);
+  const ownNamesOtherOnEthereum =
+    !!ownEthereumNames && !isAddressEqual(ownEthereumNames, address);
+
   // What's in place today, before any change.
   const today = (() => {
     if (mode === "voter") {
@@ -1046,7 +1052,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           Ethereum wallet.
         </>
       ) : arbitrumIsWallet && signsWithOwnKey(ownArbitrumCode.data) ? (
-        "This wallet names no other Ethereum wallet: it votes on Ethereum from itself."
+        ownNamesOtherOnEthereum ? (
+          <>
+            This wallet names no other Ethereum wallet, but on Ethereum it names{" "}
+            <AddressName address={ownEthereumNames!} on="arbitrum" />, so its
+            votes there don&apos;t use its own voting power.
+          </>
+        ) : (
+          "This wallet names no other Ethereum wallet: it votes on Ethereum from itself."
+        )
       ) : (
         <>
           {holder} names no Ethereum wallet, so its voting power isn&apos;t used
@@ -1220,7 +1234,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         address,
         label: "This wallet itself",
         tags:
-          !arbitrumNamesNow || isAddressEqual(arbitrumNamesNow, address)
+          (!arbitrumNamesNow || isAddressEqual(arbitrumNamesNow, address)) &&
+          !ownNamesOtherOnEthereum
             ? [current]
             : [],
         sub: "It votes on Ethereum from itself.",
