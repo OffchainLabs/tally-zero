@@ -164,6 +164,7 @@ export function RegistrationPrototype() {
                       setVoter("none");
                       setSource("own");
                       setCombine(false);
+                      setTyped("");
                     }}
                     className={`rounded px-3 py-1 text-sm ${
                       subject === key
