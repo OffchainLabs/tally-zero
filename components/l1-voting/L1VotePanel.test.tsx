@@ -1647,16 +1647,31 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
       expect(screen.queryByTestId("l1-vote-pairing-error")).toBeNull();
     });
 
-    it("never links to a pair with this contract on both sides", async () => {
+    it("never links an Arbitrum One-only contract to a pair with itself on both sides", async () => {
       // The pairing read is newer than the vote read: it names this address, the snapshot didn't.
       mocks.l2Claimed.mockResolvedValue(VOTER);
       renderPanel();
       const blocked = await screen.findByTestId("l1-vote-blocked");
       expect(blocked.textContent).toMatch(/is a contract/);
+      await waitFor(() => expect(mocks.l1Code).toHaveBeenCalled());
+      await act(async () => {});
       expect(screen.getByText("Finish pairing").getAttribute("href")).toBe(
         "/delegates/l1-registration"
       );
       expect(pairLinks()).toEqual([]);
+    });
+
+    it("keeps the pair with itself for a contract on both chains", async () => {
+      // A Safe at the same address on Ethereum can pair with itself.
+      mocks.l1Code.mockResolvedValue(CONTRACT_CODE);
+      mocks.l2Claimed.mockResolvedValue(VOTER);
+      renderPanel();
+      await screen.findByTestId("l1-vote-blocked");
+      await waitFor(() =>
+        expect(screen.getByText("Finish pairing").getAttribute("href")).toBe(
+          pairThis
+        )
+      );
     });
   });
 });

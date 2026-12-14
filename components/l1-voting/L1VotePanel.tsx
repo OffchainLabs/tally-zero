@@ -1096,6 +1096,7 @@ function VotePanel({
           ctx={ctx}
           // Its readiness copy is about pairing this address, which can't vote from here.
           pairing={arbitrumContractSelf ? null : pairingNow}
+          contractOnEthereum={codeStatus === "success" && !!voterIsContract}
           onOpenRpcSettings={() => openSettings("rpc")}
         />
       ) : needsOtherSigner && !running ? (
@@ -1654,21 +1655,25 @@ function Blocked({
   blocker,
   ctx,
   pairing,
+  contractOnEthereum,
   onOpenRpcSettings,
 }: {
   blocker: LaterVoteBlocker;
   ctx: CopyCtx;
   pairing: PairingNow | null;
+  /** The connected address reads as a contract on Ethereum (not pending, not failed). */
+  contractOnEthereum: boolean;
   onOpenRpcSettings: () => void;
 }) {
   const copy = blockerCopy(blocker, ctx);
   const early = blocker.code === "NOT_STARTED" || blocker.code === "NOT_LOCKED";
   const readiness = early && pairing ? readinessCopy(pairing, ctx) : null;
-  // A contract on Arbitrum One voting as itself is never sent to a pair with itself on both
-  // sides. Opened with no pair, the page starts from the connected contract and asks for the
-  // Ethereum side.
+  // A contract on Arbitrum One voting as itself is sent to a pair with itself only when it's a
+  // contract on Ethereum too (a Safe on both chains). Else, opened with no pair, the page starts
+  // from the connected contract and asks for the Ethereum side.
   const pairHref =
     isAddressEqual(ctx.delegate, ctx.voter) &&
+    !contractOnEthereum &&
     ((blocker.code === "NEEDS_L2_CLAIM" && blocker.delegateIsContract) ||
       (!!pairing && !pairing.arbitrumSigns))
       ? REGISTRATION_PATH
