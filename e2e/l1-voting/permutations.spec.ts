@@ -354,9 +354,12 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   // Revoke: claiming the zero address leaves nothing provable for the Safe. Confirm it, so the
   // next snapshot sees it.
   await safeClaim(ZERO);
-  await expect(owner.getByTestId("l1-reg-l2-claim")).toContainText("removed", {
-    timeout: 120_000,
-  });
+  // Once the removal lands, step 1 is done and leaves the To do list.
+  await expect(owner.getByTestId("l1-reg-nothing")).toHaveText(
+    "Nothing to do. On Arbitrum One, this address names no Ethereum address.",
+    { timeout: 120_000 }
+  );
+  await expect(owner.getByTestId("l1-reg-step-arbitrum")).toHaveCount(0);
   await sc("settle");
 
   // A proposal locks while the Safe has no voting address...
