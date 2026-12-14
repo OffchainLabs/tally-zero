@@ -1286,6 +1286,30 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
   });
 
+  it("shows every step as behind it once the link's voter has voted", async () => {
+    voterState(OTHER_ACCOUNT).voted = true;
+    // It names another address now: no warning about signing, since nothing is left to sign.
+    mocks.l2Claimed.mockResolvedValue(addr(0xe1));
+    window.history.replaceState(
+      null,
+      "",
+      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
+    );
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-blocked")).getAttribute("data-code")
+    ).toBe("ALREADY_VOTED");
+    await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(VOTER));
+    await act(async () => {});
+    expect(
+      [
+        ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
+      ].map((li) => li.getAttribute("data-state"))
+    ).toEqual(["done", "done", "done"]);
+    expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
+  });
+
   describe("when the delegate names another Ethereum address on Arbitrum One now", () => {
     const NAMED = addr(0xe1);
     const openLink = () =>

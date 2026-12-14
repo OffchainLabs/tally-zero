@@ -888,6 +888,11 @@ function VotePanel({
   const authorizeDone =
     !!authorizeFor &&
     (authorized || (!!ready_?.votesProven && ready_.addressProven));
+  // The link's voter has voted: every step of the link is behind it.
+  const linkVoted =
+    !!authorizeFor &&
+    vote?.status === "blocked" &&
+    vote.blocker.code === "ALREADY_VOTED";
   // Before the delegate signs: the Ethereum address it names on Arbitrum One now, when that isn't
   // the link's. Unknown (read pending or failed) shows nothing.
   const signingOverrides =
@@ -930,8 +935,8 @@ function VotePanel({
             me="delegate"
             delegate={address}
             voter={authorizeFor}
-            at={authorizeDone ? 3 : 2}
-            namesNow={signingOverrides}
+            at={linkVoted ? 4 : authorizeDone ? 3 : 2}
+            namesNow={linkVoted ? null : signingOverrides}
           />
           {!running && (
             <button
