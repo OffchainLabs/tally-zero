@@ -50,6 +50,7 @@ import { l1VotingApi } from "@/lib/l1-voting/api";
 import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
+import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import {
   ARBITRUM_CONFIRMATION_DAYS,
   ARBITRUM_CONFIRMATION_WORST_DAYS,
@@ -310,10 +311,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   );
 
   // A link's pair moves into the session, and the link's query goes, so a later wallet switch
-  // restores the pair as edited rather than as linked.
+  // restores the pair as edited rather than as linked. Saved once per mount: the URL change re-runs
+  // the effect below, and a pair already paired has cleared the draft by then.
+  useEffect(() => {
+    if (linkPair) saveDraft(linkPair);
+  }, [linkPair]);
   useEffect(() => {
     if (!linkPair) return;
-    saveDraft(linkPair);
     const rest = new URLSearchParams(params.toString());
     rest.delete("arbitrum");
     rest.delete("ethereum");
@@ -555,7 +559,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     void queryClient.invalidateQueries({ queryKey: ["l1-voting", "l1-claim"] });
     void queryClient.invalidateQueries({ queryKey: ["l1-voting", "l2-claim"] });
   }, [refetchPairing, refetchIndexed, queryClient]);
-  const { states, busy, run } = useTxActions(onSettled);
+  const { states, busy, run } = useTxActions(
+    onSettled,
+    `${arbitrum}-${ethereum}`
+  );
 
   // An action keeps the pair through the wallet switch that usually follows.
   const pinCurrent = () => {
@@ -581,7 +588,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           chainId: l2Id,
         });
         sent(hash);
-        const receipt = await l2!.waitForTransactionReceipt({ hash });
+        const receipt = await waitForSentTx(l2!, hash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         toast.success("Named on Arbitrum One");
@@ -608,7 +615,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           chainId: l1Id,
         });
         sent(hash);
-        const receipt = await l1!.waitForTransactionReceipt({ hash });
+        const receipt = await waitForSentTx(l1!, hash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         setChanging(false);
