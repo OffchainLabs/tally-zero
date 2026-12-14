@@ -1112,6 +1112,7 @@ function StepCalls({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        aria-label={`Contract calls for step ${n}`}
         className="w-auto max-w-sm space-y-2 bg-popover/90 text-xs backdrop-blur-xl"
         data-testid={`l1-vote-step-calls-${kind}-content`}
       >

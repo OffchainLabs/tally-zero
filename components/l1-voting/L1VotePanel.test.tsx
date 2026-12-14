@@ -452,6 +452,19 @@ describe("ready to vote", () => {
     );
   });
 
+  it("gives each contract-call popover an accessible name matching its trigger", async () => {
+    mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
+    renderPanel();
+    const trigger = await screen.findByTestId("l1-vote-step-calls-claim");
+    const name = trigger.getAttribute("aria-label");
+    expect(name).toMatch(/^Contract calls for step \d+$/);
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: name! });
+    expect(dialog.getAttribute("data-testid")).toBe(
+      "l1-vote-step-calls-claim-content"
+    );
+  });
+
   it("lists a single proof call without a multicall", async () => {
     mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
     Object.assign(voterState(VOTER), {
