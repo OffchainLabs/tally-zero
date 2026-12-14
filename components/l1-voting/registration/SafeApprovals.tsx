@@ -196,12 +196,14 @@ export function SafeApprovals({
         const fresh = await readSafeTx(l2, safe, call);
         // Off-chain signatures only count for the transaction they signed. With the service
         // unreachable, the on-chain approvals alone decide.
+        let serviceUnreachable = false;
         const signatures =
           service && fresh.safeTxHash === safeTx!.safeTxHash
             ? await verifiedConfirmations(
-                (await service
-                  .confirmations(fresh.safeTxHash)
-                  .catch(() => null)) ?? [],
+                (await service.confirmations(fresh.safeTxHash).catch(() => {
+                  serviceUnreachable = true;
+                  return null;
+                })) ?? [],
                 fresh.safeTxHash
               )
             : [];
@@ -218,7 +220,9 @@ export function SafeApprovals({
           throw new Error(
             fresh.safeTxHash !== safeTx!.safeTxHash
               ? "The Safe's nonce changed since these approvals were collected. The owners need to approve the new transaction."
-              : "Not enough owners have approved yet."
+              : serviceUnreachable
+                ? "Couldn't reach the Safe service to collect the owners' signatures. Try again, or have them approve on chain."
+                : "Not enough owners have approved yet."
           );
         }
         const hash = await writeContractAsync({

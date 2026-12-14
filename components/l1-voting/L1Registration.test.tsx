@@ -929,6 +929,42 @@ describe("Safe approvals", () => {
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
+  it("says the Safe service couldn't be reached when Execute needs signatures only it holds", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    let up = true;
+    mocks.fetch.mockImplementation(async () =>
+      up
+        ? json(200, {
+            confirmations: [
+              { owner: BOB, signature: BOB_SIG, signatureType: "EOA" },
+            ],
+          })
+        : json(502, { detail: "Bad gateway" })
+    );
+    await renderPrepared();
+    const execute = await waitFor(() => {
+      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    expect(ownerStatus(BOB)).toBe("signed");
+    up = false;
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "Couldn't reach the Safe service to collect the owners' signatures. Try again, or have them approve on chain.",
+        expect.anything()
+      )
+    );
+    expect(
+      mocks.writeContractAsync.mock.calls.some(
+        ([args]) => args.functionName === "execTransaction"
+      )
+    ).toBe(false);
+  });
+
   it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {
     mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
