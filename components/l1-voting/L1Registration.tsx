@@ -591,7 +591,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         const receipt = await waitForSentTx(l2!, hash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
-        toast.success("Named on Arbitrum One");
+        toast.success(
+          ethereum === zeroAddress
+            ? "Removed on Arbitrum One"
+            : "Named on Arbitrum One"
+        );
       }
     );
   };
