@@ -475,13 +475,27 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     draftArbitrum,
   ]);
   const restored = draftHasWallet && picked === undefined ? draft : null;
-  const pair =
+  const chosenPair =
     userPair ??
     (picked !== undefined
       ? forSafe
         ? safePair
         : defaultPair
       : (restored ?? (forSafe ? safePair : defaultPair)));
+  // The wallet on both sides means "votes with its own voting power", which needs its own key on
+  // Ethereum. A contract wallet (a Safe) has none there, so its Ethereum side is still to choose.
+  const bothWallet =
+    !!chosenPair &&
+    [chosenPair.arbitrum, chosenPair.ethereum].every(
+      (side) => isAddress(side) && isAddressEqual(side, address)
+    );
+  const pair: Pair | null = !bothWallet
+    ? chosenPair
+    : ownArbitrumCode.isPending
+      ? null
+      : !ownArbitrumCode.isError && !signsWithOwnKey(ownArbitrumCode.data)
+        ? { arbitrum: address, ethereum: "" }
+        : chosenPair;
 
   const edit = (next: Pair) => {
     setUserPair(next);

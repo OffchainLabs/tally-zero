@@ -1400,6 +1400,45 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-status")).toBeNull();
   });
 
+  for (const link of [
+    { arbitrum: SAFE },
+    { arbitrum: SAFE, ethereum: SAFE },
+  ] as Record<string, string>[])
+    it(`connected as a Safe, opens ?${new URLSearchParams(link)} with the Ethereum side to choose`, async () => {
+      connect(SAFE);
+      mocks.params = new URLSearchParams(link);
+      renderPage();
+      // A Safe has no key on Ethereum, so it can't vote there with its own voting power.
+      await waitFor(() =>
+        expect(voters().map((v) => v.ethereum)).toEqual([""])
+      );
+      expect(voters()[0]).toMatchObject({ checked: true });
+      expect(voters()[0]!.text).toMatch(/^None yetCurrent/);
+      expect(shown("l1-reg-delegate")).toBe(SAFE);
+      expect(todayText()).toMatch(
+        /names no Ethereum wallet, so its voting power isn't used on Ethereum\./
+      );
+      expect(screen.queryByTestId("l1-reg-status")).toBeNull();
+      expect(screen.getByTestId("l1-reg-nothing").textContent).toBe(
+        "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
+      );
+    });
+
+  it("connected as a Safe that names a wallet, a link with only the Safe leaves the choice open", async () => {
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    connect(SAFE);
+    mocks.params = new URLSearchParams({ arbitrum: SAFE });
+    renderPage();
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /names 0x0000.*00e1 as its Ethereum wallet\./i
+      )
+    );
+    expect(voters().map((v) => v.ethereum)).toEqual([VOTER]);
+    expect(screen.queryByText(/this wallet names itself/)).toBeNull();
+    expect(screen.queryByText(/This pairing is set up/)).toBeNull();
+  });
+
   it("connected as a Safe that names an Ethereum address, shows that pair", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     connect(SAFE);
