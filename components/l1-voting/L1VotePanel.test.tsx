@@ -608,6 +608,20 @@ describe("when voting can't go ahead", () => {
     }
   );
 
+  it.each([
+    ["Canceled", "This proposal was canceled."],
+    ["Defeated", "This proposal was defeated."],
+    ["Succeeded", "This proposal passed."],
+    ["Queued", "This proposal passed and is queued for execution."],
+    ["Expired", "This proposal expired before it was executed."],
+    ["Executed", "This proposal passed and was executed."],
+  ])("%s: says what happened to the proposal", async (state, body) => {
+    chain.blocker = { code: "CLOSED", state };
+    renderPanel();
+    const shown = await screen.findByTestId("l1-vote-blocked");
+    expect(shown.textContent).toContain(body);
+  });
+
   it("sends a voter whose delegate hasn't named it on Arbitrum One to registration", async () => {
     chain.blocker = {
       code: "NEEDS_L2_CLAIM",
@@ -688,7 +702,7 @@ describe("when voting can't go ahead", () => {
     await voteWhenReady();
     await waitFor(() =>
       expect(mocks.toast.error).toHaveBeenCalledWith(
-        "This proposal is defeated.",
+        "This proposal was defeated.",
         expect.anything()
       )
     );
