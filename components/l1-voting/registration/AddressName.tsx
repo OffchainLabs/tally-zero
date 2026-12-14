@@ -31,16 +31,42 @@ export function addressExplorerHref(
 export function AddressName({
   address,
   on,
+  link = true,
 }: {
   address: Address;
   /** Which chain's explorer to link to. */
   on: "ethereum" | "arbitrum";
+  /** False inside a control (a radio's label): the name only, with the address as its tooltip. */
+  link?: boolean;
 }) {
   const { address: connected } = useAccount();
   const record = useAddressDisplayRecord(address);
   const short = shortenAddress(address);
   const isConnected = !!connected && isAddressEqual(connected, address);
   const href = addressExplorerHref(address, on);
+  if (!link)
+    return isConnected ? (
+      <span
+        title={address}
+        data-connected-wallet=""
+        className="inline-flex items-center rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 align-middle text-xs font-medium text-primary"
+      >
+        Connected wallet
+      </span>
+    ) : (
+      <span title={address}>
+        {record?.label ? (
+          <>
+            {record.label}{" "}
+            <span className="font-mono text-xs text-muted-foreground">
+              {short}
+            </span>
+          </>
+        ) : (
+          <span className="font-mono">{short}</span>
+        )}
+      </span>
+    );
   if (isConnected)
     return (
       <a

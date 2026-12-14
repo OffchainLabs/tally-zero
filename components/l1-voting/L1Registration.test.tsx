@@ -510,6 +510,33 @@ describe("pairing states", () => {
     );
   });
 
+  it("opens a row's explorer link without picking that row", async () => {
+    connect(VOTER);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
+    ]);
+    renderPage();
+    expect(await status()).toBe("same");
+    const safe = await source(SAFE);
+    const link = safe.parentElement!.querySelector<HTMLAnchorElement>(
+      `a[href="https://arbiscan.io/address/${SAFE}"]`
+    )!;
+    expect(link).toBeTruthy();
+    // The link sits beside the radio, not in it, so it stays its own tab stop.
+    expect(safe.contains(link)).toBe(false);
+    expect(safe.querySelector("a")).toBeNull();
+    expect(link.getAttribute("target")).toBe("_blank");
+    fireEvent.keyDown(link, { key: "Enter" });
+    fireEvent.click(link);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(safe.getAttribute("aria-checked")).toBe("false");
+    expect(await status()).toBe("same");
+    expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+  });
+
   it("walks an EOA through naming a separate Ethereum address, then says which wallet does step 2", async () => {
     renderPage();
     await status();

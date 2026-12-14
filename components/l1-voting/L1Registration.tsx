@@ -1115,7 +1115,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     sources.push({ address: a, label, tags: tag ? [tag] : [], ...extra });
   };
   const current = { text: "Current", strong: true };
-  const nameOf = (a: Address) => <AddressName address={a} on="arbitrum" />;
+  const nameOf = (a: Address) => (
+    <AddressName address={a} on="arbitrum" link={false} />
+  );
   if (mode === "voter") {
     addSource(
       address,
@@ -1270,13 +1272,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     if (arbitrumNamesNow)
       addVoter({
         address: arbitrumNamesNow,
-        label: <AddressName address={arbitrumNamesNow} on="ethereum" />,
+        label: (
+          <AddressName address={arbitrumNamesNow} on="ethereum" link={false} />
+        ),
         tags: [current],
       });
     if (!arbitrumIsWallet)
       addVoter({
         address,
-        label: <AddressName address={address} on="ethereum" />,
+        label: <AddressName address={address} on="ethereum" link={false} />,
         tags: [],
       });
     if (ethereum)
@@ -1286,7 +1290,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           ethereum === zeroAddress ? (
             "None (removes it)"
           ) : (
-            <AddressName address={ethereum} on="ethereum" />
+            <AddressName address={ethereum} on="ethereum" link={false} />
           ),
         tags: [],
       });
@@ -1905,6 +1909,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                           sub={o.sub}
                           warn={o.warn}
                           disabled={!!busy || picking}
+                          explorer={
+                            isAddressEqual(o.address, address)
+                              ? undefined
+                              : { address: o.address, on: "arbitrum" }
+                          }
                         >
                           {selected && !isAddressEqual(o.address, address)
                             ? combineSection
@@ -1967,6 +1976,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                           tags={o.tags}
                           sub={o.sub}
                           disabled={!!busy || picking}
+                          explorer={
+                            o.address === null ||
+                            o.address === zeroAddress ||
+                            isAddressEqual(o.address, address)
+                              ? undefined
+                              : { address: o.address, on: "ethereum" }
+                          }
                         />
                       );
                     })}

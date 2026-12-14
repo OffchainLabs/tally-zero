@@ -1,13 +1,15 @@
 "use client";
 
-import { Check } from "lucide-react";
+import { Check, ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
+import type { Address } from "viem";
 
 import {
   type Chain,
   ChainLogo,
   chainName,
 } from "@/components/l1-voting/ChainLogo";
+import { addressExplorerHref } from "@/components/l1-voting/registration/AddressName";
 
 /** A labelled row of the choice card: the label on the left, its value or choices beside it. */
 export function ChoiceRow({
@@ -63,6 +65,7 @@ export function Choice({
   sub,
   warn,
   disabled,
+  explorer,
   children,
   ...data
 }: {
@@ -75,6 +78,11 @@ export function Choice({
   sub?: ReactNode;
   warn?: boolean;
   disabled?: boolean;
+  /**
+   * The address to link to on its explorer. The link sits beside the radio, not inside it, so
+   * following it doesn't pick the row.
+   */
+  explorer?: { address: Address; on: "ethereum" | "arbitrum" };
   /** Shown under the choice: an input, or what the choice adds. */
   children?: ReactNode;
   "data-testid"?: string;
@@ -83,45 +91,59 @@ export function Choice({
 }) {
   return (
     <div className={`px-3 py-2.5 ${selected ? "bg-primary/5" : ""}`}>
-      <button
-        type="button"
-        role="radio"
-        aria-checked={selected}
-        disabled={disabled}
-        onClick={onSelect}
-        className="flex w-full items-center gap-3 rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
-        {...data}
-      >
-        <span
-          aria-hidden
-          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-            selected ? "border-primary" : "border-muted-foreground/50"
-          }`}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={selected}
+          disabled={disabled}
+          onClick={onSelect}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+          {...data}
         >
-          {selected && <span className="h-2 w-2 rounded-full bg-primary" />}
-        </span>
-        <ChainLogo chain={chain} />
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-2 text-sm">
-            {label}
-            {tags.map((t) => (
-              <Tag key={t.text} strong={t.strong}>
-                {t.text}
-              </Tag>
-            ))}
+          <span
+            aria-hidden
+            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+              selected ? "border-primary" : "border-muted-foreground/50"
+            }`}
+          >
+            {selected && <span className="h-2 w-2 rounded-full bg-primary" />}
           </span>
-          {sub && (
-            <span
-              className={`block text-xs ${warn ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
-            >
-              {sub}
+          <ChainLogo chain={chain} />
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-2 text-sm">
+              {label}
+              {tags.map((t) => (
+                <Tag key={t.text} strong={t.strong}>
+                  {t.text}
+                </Tag>
+              ))}
             </span>
+            {sub && (
+              <span
+                className={`block text-xs ${warn ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
+              >
+                {sub}
+              </span>
+            )}
+          </span>
+          {amount && (
+            <span className="shrink-0 text-sm font-semibold">{amount}</span>
           )}
-        </span>
-        {amount && (
-          <span className="shrink-0 text-sm font-semibold">{amount}</span>
+        </button>
+        {explorer && (
+          <a
+            href={addressExplorerHref(explorer.address, explorer.on)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={explorer.address}
+            aria-label={`View ${explorer.address} on ${explorer.on === "ethereum" ? "Etherscan" : "Arbiscan"}`}
+            className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+          </a>
         )}
-      </button>
+      </div>
       {children && <div className="pl-[3.25rem]">{children}</div>}
     </div>
   );
