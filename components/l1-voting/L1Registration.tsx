@@ -720,7 +720,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // The pair on screen already reads that pairing when it's the pair's own Arbitrum One side.
   const namesPairSide =
     namesOther && !!arbitrum && isAddressEqual(namesToday!, arbitrum);
-  const { data: todayPairing } = useL1Pairing({
+  const {
+    data: todayPairing,
+    error: todayPairingError,
+    refetch: refetchTodayPairing,
+  } = useL1Pairing({
     l1,
     l2,
     deployment,
@@ -739,6 +743,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     enabled: !!l2 && !!token && !!namesToday,
   });
   const todayStatus = namesPairSide ? pairing?.status : todayPairing?.status;
+  // Whether today's pairing counts couldn't be read: the page says so instead of guessing.
+  const todayFailed = !namesPairSide && !todayPairing && !!todayPairingError;
   const ethereumToday: EthereumToday | null = namesToday
     ? {
         source: namesToday,
@@ -1272,6 +1278,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           <EthereumTodayText
             today={ethereumToday}
             signing={todayStatus === "signing"}
+            failed={todayFailed}
           />
         ),
       };
@@ -1362,7 +1369,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       addSource(
         ethereumToday.source,
         nameOf(ethereumToday.source),
-        current,
+        ethereumToday.counts === undefined ? undefined : current,
         ethereumToday.counts === false
           ? {
               sub: "Doesn't count today: it doesn't name this wallet back on Arbitrum One.",
@@ -2132,6 +2139,23 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </span>
             </p>
           )}
+          {mode === "voter" && ethereumToday && todayFailed && (
+            <div className="space-y-2" data-testid="l1-reg-today-error">
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read whether{" "}
+                <AddressName address={ethereumToday.source} on="arbitrum" />{" "}
+                names this wallet back on Arbitrum One:{" "}
+                {todayPairingError?.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetchTodayPairing()}
+              >
+                Try again
+              </Button>
+            </div>
+          )}
 
           <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
             {mode === "voter" ? (
@@ -2487,10 +2511,13 @@ function Call({ children }: { children: ReactNode }) {
 function EthereumTodayText({
   today,
   signing,
+  failed,
 }: {
   today: EthereumToday;
   /** The source is an EOA that names nobody: it signs for this wallet on each proposal. */
   signing: boolean;
+  /** Whether the source names this wallet back couldn't be read. */
+  failed: boolean;
 }) {
   const amount = (
     <span className="font-medium">
@@ -2504,6 +2531,14 @@ function EthereumTodayText({
       <>This wallet votes on Ethereum with its own voting power: {amount}.</>
     );
   const X = <AddressName address={today.source} on="arbitrum" />;
+  // Not known yet whether the source counts: no claim either way.
+  if (today.counts === undefined)
+    return (
+      <>
+        This wallet names {X} on Ethereum.
+        {!failed && <> Checking whether {X} names it back on Arbitrum One…</>}
+      </>
+    );
   if (today.counts === false)
     return (
       <>

@@ -111,6 +111,8 @@ const mocks = vi.hoisted(() => ({
    */
   claimedReads: 0,
   failClaimed: null as ((n: number, who: string) => boolean) | null,
+  /** While it returns a promise for `who`, DelegateMapping.claimed reads for `who` wait for it. */
+  claimedGate: null as ((who: string) => Promise<void> | null) | null,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
@@ -205,6 +207,8 @@ vi.mock("wagmi", () => ({
       args?: string[];
     }) => {
       if (functionName === "claimed") {
+        const gate = mocks.claimedGate?.(args![0]!);
+        if (gate) await gate;
         if (mocks.failClaimed?.(mocks.claimedReads++, args![0]!))
           throw new Error("RPC rate limited");
         const map =
@@ -359,6 +363,7 @@ beforeEach(() => {
   mocks.sessionSafes = [];
   mocks.claimedReads = 0;
   mocks.failClaimed = null;
+  mocks.claimedGate = null;
   mocks.ownersGate = null;
   mocks.failOwners = false;
   mocks.ownersReads = 0;
@@ -1825,6 +1830,54 @@ describe("pairing states", () => {
     expect((await source(OTHER)).textContent).toMatch(
       /CurrentDoesn't count today/
     );
+  });
+
+  describe("doesn't say what the wallet's votes count with until it's read", () => {
+    beforeEach(() => {
+      sessionStorage.setItem(
+        STORAGE_KEYS.L1_PAIRING_DRAFT,
+        JSON.stringify({ arbitrum: SAFE, ethereum: ALICE })
+      );
+      chain.l2.set(SAFE.toLowerCase(), ALICE);
+      // ALICE names OTHER on Ethereum; OTHER names BOB, so her votes don't count.
+      chain.l1.set(ALICE.toLowerCase(), OTHER);
+      chain.l2.set(OTHER.toLowerCase(), BOB);
+    });
+    const checking =
+      /^TodayThis wallet names 0x.* on Ethereum\. Checking whether 0x.* names it back on Arbitrum One…$/;
+
+    it("while it's read", async () => {
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      mocks.claimedGate = (who) =>
+        who.toLowerCase() === OTHER.toLowerCase() ? held : null;
+      renderPage();
+      await waitFor(() => expect(todayText()).toMatch(checking));
+      expect((await source(OTHER)).textContent).not.toMatch(/Current/);
+      await act(async () => release());
+      await waitFor(() => expect(todayText()).toMatch(/doesn't name it back/));
+      expect((await source(OTHER)).textContent).toMatch(
+        /CurrentDoesn't count today/
+      );
+    });
+
+    it("when the read failed, with a way to try again", async () => {
+      mocks.failClaimed = (_n, who) =>
+        who.toLowerCase() === OTHER.toLowerCase();
+      renderPage();
+      const error = await screen.findByTestId("l1-reg-today-error");
+      expect(error.textContent).toMatch(
+        /^Couldn't read whether 0x.* names this wallet back on Arbitrum One: RPC rate limited/
+      );
+      expect(todayText()).toMatch(
+        /^TodayThis wallet names 0x.* on Ethereum\.$/
+      );
+      expect((await source(OTHER)).textContent).not.toMatch(/Current/);
+      mocks.failClaimed = null;
+      fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(todayText()).toMatch(/doesn't name it back/));
+      expect(screen.queryByTestId("l1-reg-today-error")).toBeNull();
+    });
   });
 
   it("picking its own voting power is the reset: it drops the saved pair", async () => {
