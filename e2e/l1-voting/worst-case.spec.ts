@@ -143,8 +143,11 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
 
   // Once Arbitrum confirms the block, Ethereum can see the claim.
   await scenario("settle");
-  // The reloaded page restores the pair from the session: now paired, so read-only.
+  // A reload opens the owner on its own pairing (the saved pair isn't this wallet's), so choose
+  // the Safe and its voter again: now paired.
   await owner.reload();
+  await chooseSide(owner, "l1-reg-delegate", safe);
+  await chooseSide(owner, "l1-reg-l1-voter", safeVoter.address);
   await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",
     "paired",
