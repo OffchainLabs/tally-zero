@@ -1053,7 +1053,13 @@ function VotePanel({
           onOpenRpcSettings={() => openSettings("rpc")}
         />
       ) : needsOtherSigner && !running ? (
-        <NeedsDelegateSignature ctx={ctx} />
+        <NeedsDelegateSignature
+          ctx={ctx}
+          namedSince={
+            !!pairing?.arbitrumNames &&
+            isAddressEqual(pairing.arbitrumNames, ctx.voter)
+          }
+        />
       ) : codeStatus === "error" && !running ? (
         <div data-testid="l1-vote-code-error" className="space-y-2">
           <p className="text-sm text-destructive">
@@ -1672,7 +1678,14 @@ function Blocked({
  * snapshot. Only the delegate's key can sign, so the voter sends it a link that opens this panel
  * signing for the voter; then the voter pairs on Ethereum and votes.
  */
-function NeedsDelegateSignature({ ctx }: { ctx: CopyCtx }) {
+function NeedsDelegateSignature({
+  ctx,
+  namedSince,
+}: {
+  ctx: CopyCtx;
+  /** The delegate names this address on Arbitrum One now: it did so after the snapshot. */
+  namedSince: boolean;
+}) {
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(
@@ -1689,14 +1702,27 @@ function NeedsDelegateSignature({ ctx }: { ctx: CopyCtx }) {
         {short(ctx.delegate)} has to sign for this address first
       </p>
       <p className="text-muted-foreground">
-        {short(ctx.delegate)} hasn&apos;t named this address on Arbitrum One, so
-        for this proposal it signs a free message instead. Here is how:
+        {namedSince ? (
+          <>
+            {short(ctx.delegate)} named this address on Arbitrum One after this
+            proposal&apos;s snapshot, so the pairing counts from the next
+            proposal. For this one, it signs a free message instead. Here is
+            how:
+          </>
+        ) : (
+          <>
+            {short(ctx.delegate)} hasn&apos;t named this address on Arbitrum
+            One, so for this proposal it signs a free message instead. Here is
+            how:
+          </>
+        )}
       </p>
       <SigningLinkSteps
         me="voter"
         delegate={ctx.delegate}
         voter={ctx.voter}
         at={1}
+        paired={namedSince}
         copy={
           <Button
             type="button"
@@ -1723,6 +1749,7 @@ function SigningLinkSteps({
   at,
   copy,
   namesNow,
+  paired,
 }: {
   me: "voter" | "delegate";
   delegate: Address;
@@ -1731,6 +1758,8 @@ function SigningLinkSteps({
   copy?: ReactNode;
   /** The delegate's own side: another Ethereum address it names on Arbitrum One now. */
   namesNow?: Address | null;
+  /** The delegate names the voter on Arbitrum One already: nothing to pair for later proposals. */
+  paired?: boolean;
 }) {
   const d = me === "delegate" ? "you" : short(delegate);
   const v = me === "voter" ? "you" : short(voter);
@@ -1819,16 +1848,19 @@ function SigningLinkSteps({
           );
         })}
       </ol>
-      <p className="text-xs text-muted-foreground">
-        To skip this on future proposals, {short(delegate)} names {short(voter)}{" "}
-        on Arbitrum One. That takes {PAIRING_WAIT} to count on Ethereum.{" "}
-        <Link
-          href={registrationHref({ arbitrum: delegate, ethereum: voter })}
-          className="underline"
-        >
-          Pair on Arbitrum One
-        </Link>
-      </p>
+      {!paired && (
+        <p className="text-xs text-muted-foreground">
+          To skip this on future proposals, {short(delegate)} names{" "}
+          {short(voter)} on Arbitrum One. That takes {PAIRING_WAIT} to count on
+          Ethereum.{" "}
+          <Link
+            href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+            className="underline"
+          >
+            Pair on Arbitrum One
+          </Link>
+        </p>
+      )}
     </div>
   );
 }

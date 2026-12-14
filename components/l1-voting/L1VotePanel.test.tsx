@@ -1130,6 +1130,24 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     }
   });
 
+  it("says a delegate that named this address after the snapshot signs for this proposal, without asking it to pair", async () => {
+    // V names D on Ethereum; D names V on Arbitrum One now, but didn't at the snapshot.
+    mocks.readContract.mockResolvedValue(DELEGATE);
+    mocks.l2Claimed.mockResolvedValue(VOTER);
+    renderPanel();
+    const notice = await screen.findByTestId("l1-vote-needs-delegate");
+    await waitFor(() =>
+      expect(notice.textContent).toMatch(
+        /0x0000\.\.\.00d1 named this address on Arbitrum One after this proposal's snapshot, so the pairing counts from the next proposal\. For this one, it signs a free message instead\./i
+      )
+    );
+    expect(notice.textContent).not.toMatch(/hasn't named this address/);
+    expect(notice.textContent).not.toMatch(/To skip this on future proposals/);
+    expect(screen.queryByText("Pair on Arbitrum One")).toBeNull();
+    // Still the signing link for this proposal.
+    expect(screen.getByTestId("l1-vote-copy-sign-link")).toBeTruthy();
+  });
+
   it("says a broken link still works while the EOA delegate signs for this address", async () => {
     mocks.readContract.mockResolvedValue(DELEGATE);
     mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
