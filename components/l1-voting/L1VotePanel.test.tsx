@@ -1127,7 +1127,7 @@ describe("before the snapshot locks", () => {
       CONTRACT_CODE,
       VOTER,
       "ok",
-      /names this address as its Ethereum address/,
+      /^On Arbitrum One, 0x0000\.\.\.00d1 names this address as its Ethereum address now\. This proposal's snapshot decides: a pairing takes about 7 days to count on Ethereum, so a newer one applies to later proposals\.$/i,
     ],
     [
       "a contract that hasn't named it",

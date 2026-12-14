@@ -1434,10 +1434,11 @@ export function readinessCopy(
   ctx: CopyCtx
 ): { tone: "ok" | "warn"; text: string } {
   const voter = named(ctx.voter, ctx);
+  // Read now, not at the snapshot: a claim made in the last few days may not count yet.
   if (pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, ctx.voter))
     return {
       tone: "ok",
-      text: `Ready: on Arbitrum One, ${short(ctx.delegate)} names ${voter} as its Ethereum address.`,
+      text: `On Arbitrum One, ${short(ctx.delegate)} names ${voter} as its Ethereum address now. This proposal's snapshot decides: a pairing takes ${PAIRING_WAIT} to count on Ethereum, so a newer one applies to later proposals.`,
     };
   if (pairing.arbitrumSigns && isAddressEqual(ctx.delegate, ctx.voter))
     return {
