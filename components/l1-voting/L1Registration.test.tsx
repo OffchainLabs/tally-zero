@@ -94,6 +94,8 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
   ownersGate: null as Promise<void> | null,
+  /** While set, every receipt wait reports the sent transaction replaced for this reason. */
+  replaced: null as "cancelled" | "replaced" | "repriced" | null,
 }));
 
 vi.mock("@/env", () => ({ env: mocks.env }));
@@ -187,7 +189,16 @@ vi.mock("wagmi", () => ({
         return BigInt(5) * BigInt(10) ** BigInt(24);
       throw new Error(`unexpected read ${functionName}`);
     },
-    waitForTransactionReceipt: async () => ({ status: "success" }),
+    waitForTransactionReceipt: async ({
+      onReplaced,
+    }: {
+      onReplaced?: (r: { reason: string; transactionReceipt: object }) => void;
+    }) => {
+      const receipt = { status: "success" };
+      if (mocks.replaced)
+        onReplaced?.({ reason: mocks.replaced, transactionReceipt: receipt });
+      return receipt;
+    },
   }),
   useWriteContract: () => ({ writeContractAsync: mocks.writeContractAsync }),
   useSignTypedData: () => ({ signTypedDataAsync: mocks.signTypedDataAsync }),
@@ -237,6 +248,7 @@ beforeEach(() => {
   mocks.claimedReads = 0;
   mocks.failClaimed = null;
   mocks.ownersGate = null;
+  mocks.replaced = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
   chain.l2.clear();
@@ -416,6 +428,30 @@ describe("pairing states", () => {
       /Name 0x\S+ as your Ethereum address/
     );
     expect(step.textContent).not.toMatch(/View transaction/);
+  });
+
+  it("doesn't count step 1 as done when the wallet cancelled the transaction", async () => {
+    // The cancel mines a transfer in its place, so the claim never lands.
+    mocks.replaced = "cancelled";
+    mocks.writeContractAsync.mockResolvedValue(`0x${"cd".repeat(32)}`);
+    renderPage();
+    await status();
+    type("l1-reg-l1-voter", VOTER);
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "The transaction was cancelled in your wallet.",
+        expect.anything()
+      )
+    );
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    const submit = screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    expect(screen.getByTestId("l1-reg-step-arbitrum").textContent).not.toMatch(
+      /View transaction/
+    );
   });
 
   it("shows a broken pairing and what each side names", async () => {
@@ -913,5 +949,32 @@ describe("Safe approvals", () => {
     );
     expect(await screen.findByTestId("safe-approve")).toBeTruthy();
     expect(screen.queryByText(/View transaction/)).toBeNull();
+  });
+
+  it("keeps the Safe transaction open when the wallet replaced the execution with a different one", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
+    mocks.replaced = "replaced";
+    await renderPrepared();
+    const execute = await waitFor(() => {
+      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "The transaction was replaced in your wallet by a different one.",
+        expect.anything()
+      )
+    );
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(screen.getByTestId("l1-reg-safe")).toBeTruthy();
+    expect(
+      (screen.getByTestId("safe-execute") as HTMLButtonElement).disabled
+    ).toBe(false);
   });
 });

@@ -33,6 +33,7 @@ import {
   safeTxServiceUrl,
   verifiedConfirmations,
 } from "@/lib/l1-voting/safe-tx-service";
+import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 
 import { type RunTx, scopeTx, TxButton, type TxState } from "./tx";
 
@@ -143,7 +144,7 @@ export function SafeApprovals({
   }
 
   async function waitL2(hash: Hex) {
-    const receipt = await l2.waitForTransactionReceipt({ hash });
+    const receipt = await waitForSentTx(l2, hash);
     if (receipt.status !== "success")
       throw new Error("Transaction failed on chain");
   }

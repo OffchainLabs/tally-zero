@@ -52,6 +52,7 @@ import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { type DelegateRegistration, l1VotingApi } from "@/lib/l1-voting/api";
 import type { Pairing, PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
+import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
 const GET_VOTES_ABI = parseAbi([
@@ -412,7 +413,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           chainId: l2Id,
         });
         sent(hash);
-        const receipt = await l2!.waitForTransactionReceipt({ hash });
+        const receipt = await waitForSentTx(l2!, hash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         toast.success("Named on Arbitrum One");
@@ -439,7 +440,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           chainId: l1Id,
         });
         sent(hash);
-        const receipt = await l1!.waitForTransactionReceipt({ hash });
+        const receipt = await waitForSentTx(l1!, hash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         setChanging(false);
