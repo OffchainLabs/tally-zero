@@ -559,7 +559,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   });
 
   // The Arbitrum One side's owners if it's a Safe (none for an EOA): an owner acts for it.
-  const { data: owners, isLoading: ownersLoading } = useQuery({
+  const {
+    data: owners,
+    isLoading: ownersLoading,
+    error: ownersError,
+    refetch: refetchOwners,
+  } = useQuery({
     queryKey: ["l1-voting", "safe-owners", arbitrum],
     queryFn: async () => {
       if (signsWithOwnKey(await l2!.getCode({ address: arbitrum! }))) return [];
@@ -1666,6 +1671,19 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             >
               Checking the Safe&apos;s owners…
             </p>
+          ) : ownersError ? (
+            <div className="space-y-2" data-testid="l1-reg-safe-owners-error">
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read who owns {A}: {ownersError.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetchOwners()}
+              >
+                Try again
+              </Button>
+            </div>
           ) : owners && owners.length > 0 ? (
             <SwitchWallet
               testId="l1-reg-switch-arbitrum"

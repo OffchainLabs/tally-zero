@@ -106,6 +106,8 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
   ownersGate: null as Promise<void> | null,
+  /** While true, Safe.getOwners rejects. */
+  failOwners: false,
   /** The wallet's network, if not the one each step needs. */
   walletChainId: null as number | null,
 }));
@@ -194,6 +196,7 @@ vi.mock("wagmi", () => ({
       }
       if (functionName === "getOwners") {
         if (mocks.ownersGate) await mocks.ownersGate;
+        if (mocks.failOwners) throw new Error("RPC rate limited");
         return chain.owners.get(address.toLowerCase()) ?? [];
       }
       if (functionName === "l2TokenAddress") return TOKEN;
@@ -309,6 +312,7 @@ beforeEach(() => {
   mocks.claimedReads = 0;
   mocks.failClaimed = null;
   mocks.ownersGate = null;
+  mocks.failOwners = false;
   mocks.walletChainId = null;
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   chain.l1.clear();
@@ -1596,6 +1600,22 @@ describe("Safe approvals", () => {
     expect(screen.queryByText(/can.t drive/)).toBeNull();
     await act(async () => release());
     expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+  });
+
+  it("says so when a Safe's owners can't be read, instead of calling it a contract it can't drive", async () => {
+    mocks.failOwners = true;
+    mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: VOTER });
+    renderPage();
+    const error = await screen.findByTestId("l1-reg-safe-owners-error");
+    expect(error.textContent).toMatch(
+      /^Couldn't read who owns 0x5afe.*: RPC rate limited/i
+    );
+    expect(screen.queryByText(/can't drive/)).toBeNull();
+
+    mocks.failOwners = false;
+    fireEvent.click(within(error).getByText("Try again"));
+    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    expect(screen.queryByTestId("l1-reg-safe-owners-error")).toBeNull();
   });
 
   it("tells a non-owner to connect an owner", async () => {
