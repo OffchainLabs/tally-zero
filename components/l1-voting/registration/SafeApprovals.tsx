@@ -32,9 +32,10 @@ import {
   safeTxServiceUrl,
   verifiedConfirmations,
 } from "@/lib/l1-voting/safe-tx-service";
+import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 
 import { AddressName } from "./AddressName";
-import { type RunTx, TxButton, type TxState } from "./tx";
+import { type RunTx, scopeTx, TxButton, type TxState } from "./tx";
 
 const SAFE_APP_PREFIX: Readonly<Record<number, string>> = {
   [ARBITRUM_CHAIN_ID]: "arb1",
@@ -55,8 +56,8 @@ export function SafeApprovals({
   l2ChainId,
   address,
   ensureL2,
-  run,
-  states,
+  run: pairRun,
+  states: pairStates,
   busy,
   onExecuted,
 }: {
@@ -123,6 +124,13 @@ export function SafeApprovals({
     refetchInterval: 15_000,
   });
   const offchainSigners = (serviceConfirmations ?? []).map((s) => s.owner);
+  // Action states belong to one Safe transaction: a new hash (the Safe's nonce moved) shows none
+  // of the old one's.
+  const { run, states } = scopeTx(
+    pairRun,
+    pairStates,
+    safeTx?.safeTxHash ?? ""
+  );
 
   const L2 = { chainName: "Arbitrum One", chainId: l2ChainId };
 
@@ -136,7 +144,7 @@ export function SafeApprovals({
   }
 
   async function waitL2(hash: Hex) {
-    const receipt = await l2.waitForTransactionReceipt({ hash });
+    const receipt = await waitForSentTx(l2, hash);
     if (receipt.status !== "success")
       throw new Error("Transaction failed on chain");
   }
@@ -186,11 +194,14 @@ export function SafeApprovals({
       async (sent) => {
         await ensureL2();
         const fresh = await readSafeTx(l2, safe, call);
-        // Off-chain signatures only count for the transaction they signed.
+        // Off-chain signatures only count for the transaction they signed. With the service
+        // unreachable, the on-chain approvals alone decide.
         const signatures =
           service && fresh.safeTxHash === safeTx!.safeTxHash
             ? await verifiedConfirmations(
-                (await service.confirmations(fresh.safeTxHash)) ?? [],
+                (await service
+                  .confirmations(fresh.safeTxHash)
+                  .catch(() => null)) ?? [],
                 fresh.safeTxHash
               )
             : [];

@@ -1,7 +1,7 @@
 "use client";
 
 import { ReloadIcon } from "@radix-ui/react-icons";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import type { Hex } from "viem";
 
@@ -26,9 +26,11 @@ export type RunTx = (
 /**
  * Wallet actions with visible progress: "wallet" while the wallet prompt is open, "confirming"
  * once a transaction is sent, "done" with its hash. A signature-only action goes straight from
- * "wallet" to "done". Errors toast, except a rejected prompt.
+ * "wallet" to "done". Errors toast, except a rejected prompt. Each action is recorded under the
+ * key it ran for (the pair on screen), and `states` holds only the current key's; `busy` counts
+ * every key, since a wallet prompt is open whichever pair it belongs to.
  */
-export function useTxActions(onSettled: () => void) {
+export function useTxActions(onSettled: () => void, key: string) {
   const [states, setStates] = useState<Record<string, TxState>>({});
   const busy =
     Object.entries(states).find(([, s]) => s.phase !== "done")?.[0] ?? null;
@@ -59,7 +61,28 @@ export function useTxActions(onSettled: () => void) {
     [onSettled]
   );
 
-  return { states, busy, run };
+  const scoped = useMemo(() => scopeTx(run, states, key), [run, states, key]);
+  return { states: scoped.states, busy, run: scoped.run };
+}
+
+/**
+ * Narrows actions to one key, such as one Safe transaction hash: `run` records each action under
+ * it, and `states` holds only the actions recorded under it.
+ */
+export function scopeTx(
+  run: RunTx,
+  states: Record<string, TxState>,
+  key: string
+): { run: RunTx; states: Record<string, TxState> } {
+  const prefix = `${key}:`;
+  return {
+    run: (id, opts, body) => run(prefix + id, opts, body),
+    states: Object.fromEntries(
+      Object.entries(states)
+        .filter(([id]) => id.startsWith(prefix))
+        .map(([id, state]) => [id.slice(prefix.length), state])
+    ),
+  };
 }
 
 /** A button that shows its action's progress, the chain it runs on, and its transaction once sent. */
