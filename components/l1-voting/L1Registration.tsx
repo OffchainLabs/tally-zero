@@ -874,11 +874,20 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const pairKey = `${arbitrum}-${ethereum}`;
   const step1Ready = !replacesArbitrumSide || replaceConfirmedFor === pairKey;
   const revoked = !arbitrumNamesNow && !!indexed?.l2Claim?.revoked;
+  // The indexer's record speaks for the claim on screen only when it names the same address:
+  // right after a new claim it can still describe the one before.
+  const indexedClaim =
+    indexed?.l2Claim &&
+    arbitrumNamesNow &&
+    isAddress(indexed.l2Claim.l1Address) &&
+    isAddressEqual(indexed.l2Claim.l1Address, arbitrumNamesNow)
+      ? indexed.l2Claim
+      : null;
+  const provable = indexedClaim ? indexed?.l2ClaimProvable : null;
   const visibleBy =
-    l2ChainId() === ARBITRUM_CHAIN_ID && indexed?.l2Claim?.timestamp
+    l2ChainId() === ARBITRUM_CHAIN_ID && indexedClaim?.timestamp
       ? new Date(
-          (indexed.l2Claim.timestamp + ARBITRUM_CONFIRMATION_DAYS * 86_400) *
-            1000
+          (indexedClaim.timestamp + ARBITRUM_CONFIRMATION_DAYS * 86_400) * 1000
         ).toLocaleDateString()
       : null;
   const E = ethereum ? <AddressName address={ethereum} on="ethereum" /> : null;
@@ -1542,9 +1551,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         <p className="text-xs text-muted-foreground">
           Confirmed on Ethereum <HowEthereumReads />:{" "}
           <span data-testid="l1-reg-provable">
-            {indexed?.l2ClaimProvable
+            {provable
               ? "Yes. Ethereum can read this step now."
-              : indexed?.l2ClaimProvable === false
+              : provable === false
                 ? `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${visibleBy ? `, around ${visibleBy}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
                 : "Unknown"}
           </span>

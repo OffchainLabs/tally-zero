@@ -1454,6 +1454,24 @@ describe("pairing states", () => {
     );
   });
 
+  it("doesn't confirm step 1 from the indexer's record of an older claim", async () => {
+    connect(VOTER);
+    chain.l2.set(VOTER.toLowerCase(), OTHER);
+    // The indexer hasn't seen the new claim yet: its record is of the one before.
+    mocks.registration.mockResolvedValue({
+      l2Claim: { l1Address: SAFE.toLowerCase(), timestamp: 1_700_000_000 },
+      l2ClaimProvable: true,
+      l1Claimers: [],
+    });
+    renderPage();
+    const provable = await screen.findByTestId("l1-reg-provable");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(mocks.registration).toHaveBeenCalled();
+    expect(provable.textContent).toBe("Unknown");
+  });
+
   it("lets a wallet named by several Arbitrum One addresses pick one", async () => {
     connect(VOTER);
     chain.l2.set(SAFE.toLowerCase(), VOTER);
