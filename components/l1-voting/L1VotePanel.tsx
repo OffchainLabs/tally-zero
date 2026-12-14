@@ -451,6 +451,8 @@ function VotePanel({
   const arbitrumContractSelf =
     arbitrumContract && codeStatus === "success" && !voterIsContract;
   const arbitrumContractUnknown = arbitrumContract && codeStatus !== "success";
+  // Not known to be a contract on Ethereum too: nothing tells it to pair with itself.
+  const maybeArbitrumOnly = arbitrumContractSelf || arbitrumContractUnknown;
 
   const stopReason =
     deployment === null
@@ -980,6 +982,17 @@ function VotePanel({
     !arbitrumContractSelf &&
     !arbitrumContractUnknown &&
     !(ownVotes && pairingLoading);
+  const codeReadError = codeStatus === "error" && (
+    <div data-testid="l1-vote-code-error" className="space-y-2">
+      <p className="text-sm text-destructive">
+        Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
+        {codeError.message}
+      </p>
+      <Button variant="outline" onClick={() => void refetchCode()}>
+        Try again
+      </Button>
+    </div>
+  );
 
   return (
     <div
@@ -1181,14 +1194,19 @@ function VotePanel({
             on Arbitrum One…
           </p>
         )
+      ) : arbitrumContractUnknown && codeReadError && !running ? (
+        // Until the read settles, this contract may not exist on Ethereum: no blocker, which would
+        // ask it to pair with itself.
+        codeReadError
       ) : vote.status === "blocked" &&
         vote.blocker.code === "NEEDS_L2_CLAIM" &&
-        arbitrumContractSelf ? null : vote.status === "blocked" && !running ? (
+        maybeArbitrumOnly ? null : vote.status === "blocked" && !running ? (
         <Blocked
           blocker={vote.blocker}
           ctx={ctx}
-          // Its readiness copy is about pairing this address, which can't vote from here.
-          pairing={arbitrumContractSelf ? null : pairingNow}
+          // Its readiness copy is about pairing this address, which can't vote from here, or may
+          // not (the Ethereum code read hasn't settled).
+          pairing={maybeArbitrumOnly ? null : pairingNow}
           contractOnEthereum={codeStatus === "success" && !!voterIsContract}
           onOpenRpcSettings={() => openSettings("rpc")}
         />
@@ -1200,16 +1218,8 @@ function VotePanel({
             isAddressEqual(pairing.arbitrumNames, ctx.voter)
           }
         />
-      ) : codeStatus === "error" && !running ? (
-        <div data-testid="l1-vote-code-error" className="space-y-2">
-          <p className="text-sm text-destructive">
-            Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
-            {codeError.message}
-          </p>
-          <Button variant="outline" onClick={() => void refetchCode()}>
-            Try again
-          </Button>
-        </div>
+      ) : codeReadError && !running ? (
+        codeReadError
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"

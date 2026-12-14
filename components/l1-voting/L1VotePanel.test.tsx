@@ -1957,11 +1957,20 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     let settle: (code: Hex) => void = () => {};
     mocks.l1Code.mockReturnValue(new Promise<Hex>((r) => (settle = r)));
     renderPanel();
-    await screen.findByTestId("l1-vote-blocked");
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("l1-vote-panel").getAttribute("data-state")
+      ).toBe("blocked")
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("l1-vote-pairing-loading")).toBeNull()
+    );
     expect(screen.queryByTestId("l1-vote-arbitrum-contract")).toBeNull();
     expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+    // Nor that it should name itself: on Ethereum it may have no code.
+    expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
     expect(screen.getByTestId("l1-vote-panel").textContent).not.toMatch(
-      /exists only on Arbitrum One/
+      /exists only on Arbitrum One|has to name this address/
     );
 
     await act(async () => settle("0x"));
@@ -1969,6 +1978,58 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
       (await screen.findByTestId("l1-vote-arbitrum-contract")).textContent
     ).toMatch(/exists only on Arbitrum One/);
   });
+
+  it("says so when the Ethereum code read fails, and tries again, without asking it to name itself", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.l1Code.mockRejectedValueOnce(new Error("rate limited"));
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-code-error")).textContent
+    ).toMatch(
+      /Couldn't read whether this address is a contract on Ethereum: rate limited/
+    );
+    expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
+    expect(screen.queryByText("Finish pairing")).toBeNull();
+    expect(screen.getByTestId("l1-vote-panel").textContent).not.toMatch(
+      /has to name this address/
+    );
+
+    fireEvent.click(screen.getByText("Try again"));
+    await screen.findByTestId("l1-vote-arbitrum-contract");
+    expect(screen.queryByTestId("l1-vote-code-error")).toBeNull();
+  });
+
+  it.each([
+    ["is pending", false, () => new Promise<Hex>(() => {})],
+    ["has failed", true, () => Promise.reject<Hex>(new Error("rate limited"))],
+  ] as const)(
+    "before the snapshot, gives no advice on pairing this address while the Ethereum code read %s",
+    async (_, failed, code) => {
+      chain.blocker = { code: "NOT_LOCKED" };
+      mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
+      mocks.l1Code.mockImplementation(code);
+      renderPanel();
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("l1-vote-panel").getAttribute("data-state")
+        ).toBe("blocked")
+      );
+      await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalled());
+      await act(async () => {});
+      if (failed) await screen.findByTestId("l1-vote-code-error");
+      expect(screen.queryByTestId("l1-vote-readiness")).toBeNull();
+      expect(screen.getByTestId("l1-vote-panel").textContent).not.toMatch(
+        /has to name this address/
+      );
+    }
+  );
 
   it("keeps the usual header for a contract that names its own address (on both chains)", async () => {
     mocks.l2Claimed.mockResolvedValue(VOTER);
