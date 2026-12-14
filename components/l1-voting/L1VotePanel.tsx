@@ -1750,10 +1750,9 @@ function NeedsDelegateSignature({
       <p className="text-muted-foreground">
         {namedSince ? (
           <>
-            {short(ctx.delegate)} named this address on Arbitrum One after this
-            proposal&apos;s snapshot, so the pairing counts from the next
-            proposal. For this one, it signs a free message instead. Here is
-            how:
+            {short(ctx.delegate)} named this address on Arbitrum One too late
+            for this proposal&apos;s snapshot, so for this one it signs a free
+            message instead. Here is how:
           </>
         ) : (
           <>

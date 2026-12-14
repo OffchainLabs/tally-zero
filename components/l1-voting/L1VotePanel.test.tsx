@@ -1147,9 +1147,12 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     mocks.l2Claimed.mockResolvedValue(VOTER);
     renderPanel();
     const notice = await screen.findByTestId("l1-vote-needs-delegate");
+    // No promise about the next proposal: a pairing counts only for snapshots after its wait.
     await waitFor(() =>
-      expect(notice.textContent).toMatch(
-        /0x0000\.\.\.00d1 named this address on Arbitrum One after this proposal's snapshot, so the pairing counts from the next proposal\. For this one, it signs a free message instead\./i
+      expect(
+        [...notice.querySelectorAll("p")].map((p) => p.textContent)
+      ).toContain(
+        "0x0000...00D1 named this address on Arbitrum One too late for this proposal's snapshot, so for this one it signs a free message instead. Here is how:"
       )
     );
     expect(notice.textContent).not.toMatch(/hasn't named this address/);
