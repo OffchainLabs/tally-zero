@@ -1294,6 +1294,28 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-find-safes-error")).toBeNull();
   });
 
+  it("says when Arbitrum One didn't confirm the Safes the service lists, and lets it run again", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
+    mocks.failOwners = true;
+    renderPage();
+    await findSafes();
+    expect(
+      (await screen.findByTestId("l1-reg-find-safes-unconfirmed")).textContent
+    ).toBe(
+      "Couldn't confirm on Arbitrum One that this wallet signs for the Safes the service lists."
+    );
+    expect(screen.queryByTestId("l1-reg-find-safes-none")).toBeNull();
+
+    mocks.failOwners = false;
+    await findSafes();
+    expect(
+      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
+    ).toBeTruthy();
+    expect(screen.queryByTestId("l1-reg-find-safes-unconfirmed")).toBeNull();
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("says when the Safe lookup found none", async () => {
     mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(200, { safes: [] }));

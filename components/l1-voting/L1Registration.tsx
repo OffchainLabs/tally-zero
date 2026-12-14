@@ -1197,7 +1197,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           Looking for Safes…
         </p>
       );
-    if (findSafesAsked && serviceSafes.isSuccess)
+    if (findSafesAsked && serviceSafes.isSuccess && !serviceSafesList?.length)
       return (
         <p
           className="text-sm text-muted-foreground"
@@ -1208,6 +1208,16 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       );
     return (
       <div className="space-y-2">
+        {findSafesAsked && serviceSafes.isSuccess && (
+          // Listed, but no owner check confirmed one: a failed read or a stale list.
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid="l1-reg-find-safes-unconfirmed"
+          >
+            Couldn&apos;t confirm on Arbitrum One that this wallet signs for the
+            Safes the service lists.
+          </p>
+        )}
         {findSafesAsked && serviceSafes.isError && (
           <p
             className="text-sm text-destructive"
@@ -1223,7 +1233,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             data-testid="l1-reg-find-safes"
             onClick={() =>
               findSafesAsked
-                ? void serviceSafes.refetch()
+                ? void Promise.all([
+                    serviceSafes.refetch(),
+                    ownedSafes.refetch(),
+                  ])
                 : setFindSafesAsked(true)
             }
           >
