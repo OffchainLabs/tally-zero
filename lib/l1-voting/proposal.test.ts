@@ -1,4 +1,7 @@
 import {
+  createPublicClient,
+  custom,
+  encodeErrorResult,
   encodeFunctionData,
   getAddress,
   type Hex,
@@ -72,10 +75,24 @@ const SCAN = { chunk: n(50_000) };
 function l1Serving(args: Record<string, unknown>, heads = [n(120_000)]) {
   const ranges: [bigint, bigint][] = [];
   const headReads: unknown[] = [];
+  const stateReads: unknown[] = [];
   const client = {
     getBlockNumber: async (opts?: unknown) => {
       headReads.push(opts);
       return heads[Math.min(headReads.length, heads.length) - 1]!;
+    },
+    // The governor knows the id (state Active), unless a test swaps this out.
+    readContract: async ({
+      address,
+      functionName,
+      args,
+    }: {
+      address: string;
+      functionName: string;
+      args: unknown[];
+    }) => {
+      stateReads.push({ address, functionName, args });
+      return 1;
     },
     getContractEvents: async ({
       fromBlock,
@@ -96,8 +113,32 @@ function l1Serving(args: Record<string, unknown>, heads = [n(120_000)]) {
         : [];
     },
   } as unknown as PublicClient;
-  return Object.assign(client, { ranges, headReads });
+  return Object.assign(client, { ranges, headReads, stateReads });
 }
+
+/** viem's readContract against a node that answers every eth_call with `error`. */
+const callAnswering = (error: unknown) =>
+  createPublicClient({
+    transport: custom(
+      {
+        request: async () => {
+          throw error;
+        },
+      },
+      { retryCount: 0 }
+    ),
+  }).readContract as PublicClient["readContract"];
+
+// How a node answers state(id) for an id the governor does not know
+const UNKNOWN_ID_REVERT = {
+  code: 3,
+  message: "execution reverted: Governor: unknown proposal id",
+  data: encodeErrorResult({
+    abi: parseAbi(["error Error(string)"]),
+    errorName: "Error",
+    args: ["Governor: unknown proposal id"],
+  }),
+};
 const event = (overrides: Record<string, unknown> = {}) => ({
   proposalId: id,
   proposer: addr(7),
@@ -154,6 +195,61 @@ describe("verifyProposal", () => {
     await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
   });
 
+  it("ends as not found without a scan when the governor has no proposal with the id", async () => {
+    for (const createdBlockHint of [undefined, CREATED - n(5)]) {
+      const l1 = l1Serving(event());
+      l1.readContract = callAnswering(UNKNOWN_ID_REVERT);
+      const miss = verifyProposal(l1, deployment, id + n(1), {
+        chunk: n(1_000),
+        createdBlockHint,
+      });
+      await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+      await expect(miss).rejects.toMatchObject({ hintAboveHead: false });
+      // Only the hinted block, if any, was read
+      expect(l1.ranges).toEqual(
+        createdBlockHint === undefined
+          ? []
+          : [[createdBlockHint, createdBlockHint]]
+      );
+    }
+  });
+
+  it.each([
+    ["an unreachable RPC", new Error("fetch failed"), /fetch failed/],
+    [
+      "a rate limit",
+      { code: -32005, message: "project ID request rate exceeded" },
+      /rate exceeded/,
+    ],
+  ])(
+    "keeps a governor read that failed on %s an error, not a missing proposal",
+    async (_label, failure, message) => {
+      const l1 = l1Serving(event());
+      l1.readContract = callAnswering(failure);
+      const read = verifyProposal(l1, deployment, id, { chunk: n(1_000) });
+      await expect(read).rejects.toThrow(message);
+      await expect(read).rejects.not.toBeInstanceOf(ProposalNotFoundError);
+    }
+  );
+
+  it("asks the governor about the id only when the hinted block misses", async () => {
+    const hit = l1Serving(event());
+    await verifyProposal(hit, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(hit.stateReads).toEqual([]);
+
+    const miss = l1Serving(event());
+    await verifyProposal(miss, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: CREATED + n(5),
+    });
+    expect(miss.stateReads).toEqual([
+      { address: deployment.governor, functionName: "state", args: [id] },
+    ]);
+  });
+
   it("does not report a forged log as a missing one", async () => {
     await expect(
       verifyProposal(
@@ -193,6 +289,39 @@ describe("verifyProposal", () => {
       });
       await expect(miss).rejects.toMatchObject({ hintAboveHead: false });
     }
+  });
+
+  it("with a retry to come, ends an attempt whose hint stayed above the head without a scan", async () => {
+    const l1 = l1Serving(event(), [CREATED - n(1)]);
+    const miss = verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+      willRetry: true,
+    });
+    await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+    await expect(miss).rejects.toMatchObject({ hintAboveHead: true });
+    expect(l1.ranges).toEqual([]);
+    expect(l1.stateReads).toEqual([]);
+  });
+
+  it("scans as before when the hint is at or below the head, or on the last attempt", async () => {
+    // A hint that misses below the head, with a retry to come
+    const below = l1Serving(event());
+    const p = await verifyProposal(below, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: CREATED + n(5),
+      willRetry: true,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+
+    // A wrong hint far above the head, on the last attempt
+    const last = l1Serving(event());
+    const q = await verifyProposal(last, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: n(500_000),
+      willRetry: false,
+    });
+    expect(q.createdBlock).toBe(CREATED);
   });
 
   it("reads the head once when the hint is at or below it", async () => {

@@ -662,6 +662,25 @@ describe("pairing states", () => {
     ).toBe("Remove it");
   });
 
+  it("says the Ethereum address was removed once the removal mines", async () => {
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    mocks.params = new URLSearchParams({
+      arbitrum: ALICE,
+      ethereum: zeroAddress,
+    });
+    renderPage();
+    fireEvent.click(
+      await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("l1-reg-l2-submit"));
+    });
+    await waitFor(() =>
+      expect(mocks.toastSuccess).toHaveBeenCalledWith("Removed on Arbitrum One")
+    );
+    expect(chain.l2.get(ALICE.toLowerCase())).toBe(zeroAddress);
+  });
+
   it("starts on Arbitrum One: step 2 has no button until step 1 is done", async () => {
     connect(VOTER);
     renderPage();
@@ -1373,6 +1392,73 @@ describe("Safe approvals", () => {
     )?.[0];
     expect(exec?.args.at(-1)).toBe(prevalidatedSignatures([BOB], ALICE));
     expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("says the Safe service couldn't be reached when Execute needs signatures only it holds", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    let up = true;
+    mocks.fetch.mockImplementation(async () =>
+      up
+        ? json(200, {
+            confirmations: [
+              { owner: BOB, signature: BOB_SIG, signatureType: "EOA" },
+            ],
+          })
+        : json(502, { detail: "Bad gateway" })
+    );
+    await renderPrepared();
+    const execute = await waitFor(() => {
+      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    expect(ownerStatus(BOB)).toBe("signed");
+    up = false;
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "Couldn't reach the Safe service to collect the owners' signatures. Try again, or have them approve on chain.",
+        expect.anything()
+      )
+    );
+    expect(
+      mocks.writeContractAsync.mock.calls.some(
+        ([args]) => args.functionName === "execTransaction"
+      )
+    ).toBe(false);
+  });
+
+  it("says the Safe removed its Ethereum address once a removal executes", async () => {
+    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
+    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
+    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    mocks.params = new URLSearchParams({
+      arbitrum: SAFE,
+      ethereum: zeroAddress,
+    });
+    renderPage();
+    fireEvent.click(
+      await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
+    );
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("l1-reg-safe-prepare"));
+    });
+    const execute = await waitFor(() => {
+      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+      return button;
+    });
+    await act(async () => {
+      fireEvent.click(execute);
+    });
+    await waitFor(() =>
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(
+        "The Safe removed its Ethereum address on Arbitrum One"
+      )
+    );
   });
 
   it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {

@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isL1VotingGovernor } from "@/config/governors";
 import type { UseL1ProposalResult } from "@/hooks/use-l1-proposal";
+import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
 
 import { L1ProposalVoters } from "./L1ProposalVoters";
 import { ProposalPage } from "./ProposalPage";
@@ -118,8 +119,8 @@ function l1Proposal(
   };
 }
 
-function renderPage(govId: string) {
-  mocks.searchParams = new URLSearchParams({ govId });
+function renderPage(govId: string, params: Record<string, string> = {}) {
+  mocks.searchParams = new URLSearchParams({ govId, ...params });
   return renderToStaticMarkup(<ProposalPage proposalId="42" />);
 }
 
@@ -325,21 +326,91 @@ describe("ProposalPage for an L1 voting proposal", () => {
     });
   });
 
-  it("says why the proposal could not be confirmed and what to try", () => {
-    mocks.verification = {
-      data: undefined,
-      isError: true,
-      isPending: false,
-      error: new Error("eth_getLogs is limited to a 500 block range"),
+  describe("when the proposal could not be confirmed", () => {
+    const ADVICE =
+      "If your Ethereum RPC limits log ranges, lower the L1 block range in RPC settings.";
+    const failWith = (error: Error) => {
+      mocks.verification = {
+        data: undefined,
+        isError: true,
+        isPending: false,
+        error,
+      };
     };
-    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
-    expect(html).toContain('data-testid="l1-proposal-unverified"');
-    expect(html).toContain(
-      "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
-    );
-    expect(html).toContain(
-      "If your Ethereum RPC limits log ranges, lower the L1 block range in RPC settings."
-    );
+
+    it("says why, and in dev mode what to try for a log range cap", () => {
+      failWith(new Error("eth_getLogs is limited to a 500 block range"));
+      const html = renderPage(`eip155:1337:${L1_GOVERNOR}`, {
+        devmode: "true",
+      });
+      expect(html).toContain('data-testid="l1-proposal-unverified"');
+      expect(html).toContain(
+        "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
+      );
+      expect(html).toContain(ADVICE);
+    });
+
+    it.each([
+      "Invalid parameters were provided to the RPC method.\n\nDetails: Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range",
+      "Request exceeds defined limit.\n\nDetails: query returned more than 10000 results",
+    ])("gives the advice for a provider's range cap: %s", (message) => {
+      failWith(new Error(message));
+      expect(
+        renderPage(`eip155:1337:${L1_GOVERNOR}`, { DevMode: "true" })
+      ).toContain(ADVICE);
+    });
+
+    it("gives no advice outside dev mode, where the RPC settings cannot be opened", () => {
+      failWith(new Error("eth_getLogs is limited to a 500 block range"));
+      for (const params of [{}, { devmode: "1" }] as Record<string, string>[]) {
+        const html = renderPage(`eip155:1337:${L1_GOVERNOR}`, params);
+        expect(html).toContain(
+          "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
+        );
+        expect(html).not.toContain(ADVICE);
+      }
+    });
+
+    it.each([
+      [
+        "a missing event",
+        new ProposalNotFoundError(BigInt(42), L1_GOVERNOR as `0x${string}`),
+      ],
+      [
+        "a missing event above the head",
+        new ProposalNotFoundError(
+          BigInt(42),
+          L1_GOVERNOR as `0x${string}`,
+          true
+        ),
+      ],
+      [
+        "a forged log",
+        new Error(
+          "ProposalCreated for 42 hashes to 7: the RPC's log is not genuine"
+        ),
+      ],
+      [
+        "a rate limit",
+        new Error(
+          'HTTP request failed.\n\nStatus: 429\nURL: https://rpc.example/\n\nDetails: "Too Many Requests"'
+        ),
+      ],
+      [
+        "a rate limit that mentions a count",
+        new Error(
+          "HTTP request failed.\n\nStatus: 429\n\nDetails: rate limit, no more than 10 requests per second"
+        ),
+      ],
+      ["a server fault", new Error("HTTP request failed.\n\nStatus: 503")],
+    ])("gives no range advice for %s, even in dev mode", (_label, error) => {
+      failWith(error);
+      const html = renderPage(`eip155:1337:${L1_GOVERNOR}`, {
+        devmode: "true",
+      });
+      expect(html).toContain("Could not confirm this proposal on Ethereum:");
+      expect(html).not.toContain(ADVICE);
+    });
   });
 
   it("reports a missing proposal", () => {
