@@ -1,6 +1,6 @@
 // The indexer's L1 voting surface, read through the same-origin proxy. Registration status is
-// read live from the chain by the indexer, so it is never cached. Votes don't use the indexer:
-// see lib/l1-voting/later-vote.ts.
+// read live from the chain by the indexer, so it is never cached. Votes read only the chain (see
+// lib/l1-voting/later-vote.ts); the vote panel takes suggested delegates from registrations().
 
 import type { Address, Hex } from "viem";
 

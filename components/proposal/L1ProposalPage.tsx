@@ -103,7 +103,7 @@ function L1ProposalPageBody({
   const verification = useVerifiedProposal(proposalId, deployment);
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
-  // vote panel never uses the indexer, so a delegate can vote while it is down.
+  // vote panel uses the indexer only to suggest delegates, so a delegate can vote while it is down.
   const view = l1ProposalView({
     proposalId,
     entry,
