@@ -1036,8 +1036,9 @@ function ArbitrumContractSelf({
         A new or changed pairing takes {PAIRING_WAIT} to count on Ethereum.
       </p>
       <Button asChild size="sm" variant="outline">
+        {/* No query: for a connected contract the page leaves the Ethereum side empty. */}
         <Link
-          href={registrationHref({ arbitrum: address })}
+          href={REGISTRATION_PATH}
           data-testid="l1-vote-arbitrum-contract-pair"
         >
           {names ? "Change it on Arbitrum One" : "Pair on Arbitrum One"}

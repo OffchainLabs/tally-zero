@@ -1185,7 +1185,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     ).toBe("Change it on Arbitrum One");
     expect(
       screen.getByTestId("l1-vote-arbitrum-contract-pair").getAttribute("href")
-    ).toBe(`/delegates/l1-registration?arbitrum=${VOTER}`);
+    ).toBe("/delegates/l1-registration");
     // No "the same address" header, no Change, and no blocker saying the same thing again.
     expect(screen.queryByTestId("l1-vote-as")).toBeNull();
     expect(screen.queryByTestId("l1-vote-blocked")).toBeNull();
