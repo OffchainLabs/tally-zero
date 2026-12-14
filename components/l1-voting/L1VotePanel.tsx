@@ -545,8 +545,8 @@ function VotePanel({
     retry: 1,
   });
 
-  // The delegate's power at the snapshot, once the read knows it: on a ready vote, and on a vote
-  // that only waits for the delegate's Arbitrum One pairing.
+  // The delegate's power at the snapshot, once the read knows it: on a ready vote, and on a
+  // contract delegate's NEEDS_L2_CLAIM read, where only the wallet it named then (if any) can use it.
   const snapshotPower: SnapshotPowerValue | null =
     vote?.status === "ready"
       ? { votingPower: vote.votingPower, l2Block: vote.l2Block }
@@ -554,6 +554,7 @@ function VotePanel({
         ? {
             votingPower: vote.blocker.votingPower,
             l2Block: vote.blocker.l2Block,
+            onlyFrom: vote.blocker.claimed,
           }
         : null;
   // Before the first vote there is no snapshot block to read: show the delegate's power now, as a
@@ -1322,7 +1323,7 @@ function VoteRoute({
           </span>
           {power && (
             <span className="block text-xs text-muted-foreground">
-              <PowerDetail power={power} />
+              <PowerDetail power={power} voter={voter} />
             </span>
           )}
         </dd>
@@ -2156,7 +2157,15 @@ function SigningLinkSteps({
 
 const arb = (wei: bigint) => Number(formatUnits(wei, 18)).toLocaleString();
 
-type SnapshotPowerValue = { votingPower: bigint; l2Block: bigint };
+type SnapshotPowerValue = {
+  votingPower: bigint;
+  l2Block: bigint;
+  /**
+   * Set on a NEEDS_L2_CLAIM read: the Ethereum wallet the delegate named at the snapshot, the only
+   * one that can vote with this power on this proposal, or null for none.
+   */
+  onlyFrom?: Address | null;
+};
 
 /**
  * The delegate's voting power as the panel shows it: at the snapshot's Arbitrum One block (what
@@ -2177,12 +2186,34 @@ function PowerAmount({ power }: { power: ShownPower }) {
   );
 }
 
-function PowerDetail({ power }: { power: ShownPower }) {
+function PowerDetail({
+  power,
+  voter,
+}: {
+  power: ShownPower;
+  /** The voting wallet shown beside it, if any. */
+  voter?: Address | null;
+}) {
+  // Not counted for the voting wallet shown when only another wallet, or none, can use it.
+  const elsewhere =
+    power.kind === "snapshot" &&
+    power.onlyFrom !== undefined &&
+    !(power.onlyFrom && voter && isAddressEqual(power.onlyFrom, voter));
   return power.kind === "snapshot" ? (
     <span data-testid="l1-vote-power-at">
-      Counted at Arbitrum One block {power.l2Block.toLocaleString()}
+      {elsewhere ? "Voting power" : "Counted"} at Arbitrum One block{" "}
+      {power.l2Block.toLocaleString()}
       {power.l2BlockTime ? ` (${power.l2BlockTime.toLocaleDateString()})` : ""},
       this proposal&apos;s snapshot
+      {elsewhere &&
+        (power.onlyFrom ? (
+          <>
+            . Only <Addr value={power.onlyFrom} on="ethereum" /> can vote with
+            it on this proposal.
+          </>
+        ) : (
+          ". No Ethereum wallet can vote with it on this proposal."
+        ))}
     </span>
   ) : (
     <span data-testid="l1-vote-power-now-note">
