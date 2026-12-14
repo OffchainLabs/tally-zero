@@ -393,15 +393,14 @@ function VotePanel({
     arbitrum: forDelegate,
     ethereum: voter,
   });
-  // Voting with this address's own votes, where on Arbitrum One it's a contract (a Safe) that
-  // doesn't name itself: a Safe lives on one chain, so its owners don't control this address on
-  // Ethereum. Its votes go through the Ethereum wallet it names instead.
   const ownVotes =
     !authorizeFor &&
     !!forDelegate &&
     !!voter &&
     isAddressEqual(forDelegate, voter);
-  const arbitrumContractSelf =
+  // Voting with this address's own votes, where on Arbitrum One it's a contract (a Safe) that
+  // doesn't name itself.
+  const arbitrumContract =
     ownVotes &&
     !!pairing &&
     !pairing.arbitrumSigns &&
@@ -421,6 +420,12 @@ function VotePanel({
     enabled: !!l1 && !!address,
     staleTime: Infinity,
   });
+  // That contract has no code on Ethereum: a Safe lives on one chain, so its owners don't control
+  // this address there, and its votes go through the Ethereum wallet it names instead. A contract
+  // on both chains gets the usual header. Until the code read settles, neither is shown.
+  const arbitrumContractSelf =
+    arbitrumContract && codeStatus === "success" && !voterIsContract;
+  const arbitrumContractUnknown = arbitrumContract && codeStatus !== "success";
 
   const stopReason =
     deployment === null
@@ -894,6 +899,15 @@ function VotePanel({
   const authorizeDone =
     !!authorizeFor &&
     (authorized || (!!ready_?.votesProven && ready_.addressProven));
+  // Before the delegate signs: the Ethereum address it names on Arbitrum One now, when that isn't
+  // the link's. Unknown (read pending or failed) shows nothing.
+  const signingOverrides =
+    authorizeFor &&
+    !authorizeDone &&
+    pairing?.arbitrumNames &&
+    !isAddressEqual(pairing.arbitrumNames, authorizeFor)
+      ? pairing.arbitrumNames
+      : null;
   // The delegate's signature is needed, and this wallet can't give it.
   const needsOtherSigner =
     !!ready_?.signer && !isAddressEqual(ready_.signer, address);
@@ -922,6 +936,7 @@ function VotePanel({
     !stopReason &&
     !authorizeFor &&
     !arbitrumContractSelf &&
+    !arbitrumContractUnknown &&
     !(ownVotes && pairingLoading);
 
   return (
@@ -950,6 +965,7 @@ function VotePanel({
             delegate={address}
             voter={authorizeFor}
             at={authorizeDone ? 3 : 2}
+            namesNow={signingOverrides}
           />
           {!running && (
             <button
@@ -1894,12 +1910,15 @@ function SigningLinkSteps({
   voter,
   at,
   copy,
+  namesNow,
 }: {
   me: "voter" | "delegate";
   delegate: Address;
   voter: Address;
   at: 1 | 2 | 3 | 4;
   copy?: ReactNode;
+  /** The delegate's own side: another Ethereum address it names on Arbitrum One now. */
+  namesNow?: Address | null;
 }) {
   const d = me === "delegate" ? "you" : short(delegate);
   const v = me === "voter" ? "you" : short(voter);
@@ -1920,6 +1939,17 @@ function SigningLinkSteps({
         You sign a free message and submit the proofs below: 1 signature and 1
         Ethereum transaction. Once you have, only {short(voter)} can vote with
         this voting power on this proposal, and that can&apos;t be undone.
+        {namesNow && (
+          <span
+            data-testid="l1-vote-sign-overrides"
+            className="mt-2 block rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-foreground"
+          >
+            On Arbitrum One you name <Addr value={namesNow} on="ethereum" /> as
+            your Ethereum address now. Signing lets{" "}
+            <Addr value={voter} on="ethereum" /> vote on this proposal, not{" "}
+            <Addr value={namesNow} on="ethereum" />.
+          </span>
+        )}
       </>
     ) : (
       <>
