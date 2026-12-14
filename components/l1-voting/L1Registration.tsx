@@ -631,8 +631,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     enabled: !!l2 && !!arbitrum,
     retry: false,
   });
-  // Whether this wallet's signature alone executes for the Safe on screen. Read only for a Safe it
-  // signs for, and only for the one picked.
+  // Whether this wallet's signature alone executes for the Safe on screen. Read only for the one
+  // picked, and only when this wallet is one of several owners: a sole owner's threshold is 1.
   const arbitrumThreshold = useQuery({
     queryKey: ["l1-voting", "safe-threshold", arbitrum],
     queryFn: async () =>
@@ -646,7 +646,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     enabled:
       !!l2 &&
       !!arbitrum &&
-      !!owners?.some((o) => isAddress(o) && isAddressEqual(o, address)),
+      !!owners &&
+      owners.length > 1 &&
+      owners.some((o) => isAddress(o) && isAddressEqual(o, address)),
     retry: false,
   });
 
@@ -1025,13 +1027,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ((!!typedArbitrum && isAddressEqual(typedArbitrum, arbitrum)) ||
       arbitrumFromSession ||
       (owners !== undefined &&
-        (owners.length === 0 || (isOwner && arbitrumThreshold.data === 1))));
+        (owners.length === 0 ||
+          (isOwner && (owners.length === 1 || arbitrumThreshold.data === 1)))));
   // A Safe not offered: say how to get the offer, once its threshold is known (or unreadable).
-  const otherSigners =
+  const combineHint =
     !offerCombine &&
     !!owners?.length &&
-    !(isOwner && arbitrumThreshold.isPending) &&
-    (!isOwner || owners.length > 1);
+    !(isOwner && arbitrumThreshold.isPending);
   // A tick counts only while it's offered and there's ARB to move: `delegate` moves the whole
   // balance, so with nothing movable the step would understate what it sends.
   const combine =
@@ -1411,15 +1413,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           vote on Ethereum with both.
         </span>
       </p>
-    ) : movable !== undefined && movable > BigInt(0) && otherSigners ? (
+    ) : movable !== undefined && movable > BigInt(0) && combineHint ? (
       <p
         className="mt-3 flex gap-2 text-xs text-muted-foreground"
         data-testid="l1-reg-combine-other-signers"
       >
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
         <span>
-          This Safe has other signers. To also delegate the ARB you hold to it,
-          enter its address under &quot;Another Arbitrum One address…&quot;.
+          {isOwner
+            ? "This Safe has other signers."
+            : "This wallet doesn't sign for this Safe."}{" "}
+          To also delegate the ARB you hold to it, enter its address under
+          &quot;Another Arbitrum One address…&quot;.
         </span>
       </p>
     ) : movable !== undefined && movable > BigInt(0) && offerCombine ? (

@@ -1613,6 +1613,27 @@ describe("pairing states", () => {
       expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
     });
 
+    it("not for a Safe this wallet doesn't sign for: it says how", async () => {
+      const M = BigInt(10) ** BigInt(24);
+      connect(VOTER);
+      chain.votes.set(VOTER.toLowerCase(), BigInt(100) * M);
+      chain.balances.set(VOTER.toLowerCase(), BigInt(80) * M);
+      chain.delegatesTo.set(VOTER.toLowerCase(), VOTER);
+      chain.l2.set(SAFE.toLowerCase(), VOTER);
+      mocks.registrations.mockResolvedValue([
+        { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
+      ]);
+      renderPage();
+      await status();
+      fireEvent.click(await source(SAFE));
+      expect(
+        (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
+      ).toBe(
+        'This wallet doesn\'t sign for this Safe. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
+      );
+      expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
+    });
+
     it("for a Safe from the session", async () => {
       holdsArb();
       mocks.sessionSafes = [SAFE.toLowerCase()];
@@ -1622,9 +1643,19 @@ describe("pairing states", () => {
       expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
     });
 
-    it("not while the Safe's threshold can't be read", async () => {
+    it("for a Safe whose only signer is the wallet, without its threshold", async () => {
       holdsArb();
       chain.owners.set(SAFE.toLowerCase(), [ALICE]);
+      mocks.failThreshold = true;
+      renderPage();
+      await status();
+      await findSafes();
+      fireEvent.click(await source(SAFE));
+      expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
+    });
+
+    it("not while the Safe's threshold can't be read", async () => {
+      holdsArb();
       mocks.failThreshold = true;
       renderPage();
       await status();
