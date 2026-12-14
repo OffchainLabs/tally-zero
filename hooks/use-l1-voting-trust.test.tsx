@@ -29,15 +29,17 @@ const deployment = {
   governorDeployBlock: BigInt(0),
 } as PinnedDeployment;
 
+type Props = { h: number | null | undefined; id?: string };
+
 function mount(hint: number | null | undefined) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const initialProps: Props = { h: hint };
   return renderHook(
-    ({ h }: { h: number | null | undefined }) =>
-      useVerifiedProposal("42", deployment, h),
+    ({ h, id = "42" }: Props) => useVerifiedProposal(id, deployment, h),
     {
-      initialProps: { h: hint },
+      initialProps,
       wrapper: ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       ),
@@ -128,4 +130,30 @@ it("aborts the check when the page goes away", async () => {
   expect(signal.aborted).toBe(false);
   unmount();
   expect(signal.aborted).toBe(true);
+});
+
+it("keeps a verified result when the indexer's creation block arrives later", async () => {
+  const { result, rerender } = mount(null);
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  const verified = result.current.data;
+
+  rerender({ h: 70_000 });
+  expect(result.current.data).toBe(verified);
+  expect(result.current.isSuccess).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(result.current.data).toBe(verified);
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+});
+
+it("never shows one proposal's verified result under another proposal's id", async () => {
+  const { result, rerender } = mount(null);
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+  mocks.verifyProposal.mockReturnValue(new Promise(() => {}));
+  rerender({ h: null, id: "43" });
+  expect(result.current.data).toBeUndefined();
+  expect(result.current.isPending).toBe(true);
+  await waitFor(() => expect(mocks.verifyProposal).toHaveBeenCalledTimes(2));
+  expect(mocks.verifyProposal.mock.calls[1][2]).toBe(BigInt(43));
+  expect(result.current.data).toBeUndefined();
 });

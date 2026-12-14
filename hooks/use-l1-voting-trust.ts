@@ -7,7 +7,7 @@ import {
   type VerifiedProposal,
   verifyProposal,
 } from "@/lib/l1-voting/proposal";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePublicClient } from "wagmi";
 
 import { l1VotingChainId } from "@/config/chains";
@@ -45,6 +45,7 @@ export function useVerifiedProposal(
   const chainId = l1VotingChainId();
   const l1 = usePublicClient({ chainId });
   const { l1ChunkSize, isHydrated } = useRpcSettings();
+  const queryClient = useQueryClient();
   const hint =
     createdBlockHint != null &&
     Number.isSafeInteger(createdBlockHint) &&
@@ -73,6 +74,14 @@ export function useVerifiedProposal(
       );
       return { proposal, actions: decodeActions(proposal) };
     },
+    // A verified result holds whatever the hint or range, so a new hint or range for the same
+    // proposal starts from it instead of checking again. The key prefix keeps proposals apart.
+    initialData: () =>
+      queryClient
+        .getQueriesData<ProposalVerification>({
+          queryKey: ["l1-voting", "verified-proposal", chainId, proposalId],
+        })
+        .find(([, data]) => data !== undefined)?.[1],
     enabled:
       !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,
