@@ -1291,6 +1291,69 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(screen.queryByTestId("l1-vote-power")).toBeNull();
   });
 
+  describe("when the delegate names another Ethereum address on Arbitrum One now", () => {
+    const NAMED = addr(0xe1);
+    const openLink = () =>
+      window.history.replaceState(
+        null,
+        "",
+        `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
+      );
+    // The pairing read has answered once the step list shows the button.
+    const settled = async () => {
+      await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(VOTER));
+      await screen.findByTestId("l1-vote-authorize-as");
+      await act(async () => {});
+    };
+
+    it("warns that signing lets the link's address vote, not the one it names", async () => {
+      mocks.l2Claimed.mockResolvedValue(NAMED);
+      openLink();
+      renderPanel();
+      const warning = await screen.findByTestId("l1-vote-sign-overrides");
+      expect(warning.textContent).toBe(
+        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x0000...00b2 vote on this proposal, not 0x0000...00e1."
+      );
+      expect(
+        [...warning.querySelectorAll("a")].map((a) => a.getAttribute("title"))
+      ).toEqual([NAMED, OTHER_ACCOUNT, NAMED]);
+      // With step 2, where the cost of signing is stated.
+      expect(warning.closest("li")?.getAttribute("data-state")).toBe("now");
+    });
+
+    it.each([
+      ["names nobody", zeroAddress],
+      ["names the link's address", OTHER_ACCOUNT],
+    ])("says nothing when it %s", async (_, named) => {
+      mocks.l2Claimed.mockResolvedValue(named);
+      openLink();
+      renderPanel();
+      await settled();
+      expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    });
+
+    it("says nothing while today's pairing can't be read", async () => {
+      mocks.l2Claimed.mockRejectedValue(new Error("rpc down"));
+      openLink();
+      renderPanel();
+      await settled();
+      expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    });
+
+    it("drops it once the delegate's part is done", async () => {
+      mocks.l2Claimed.mockResolvedValue(NAMED);
+      Object.assign(voterState(OTHER_ACCOUNT), {
+        votesProven: true,
+        registered: true,
+      });
+      openLink();
+      renderPanel();
+      await screen.findByTestId("l1-vote-authorized");
+      await settled();
+      expect(screen.queryByTestId("l1-vote-sign-overrides")).toBeNull();
+    });
+  });
+
   it("signs for its own Arbitrum One votes even when paired on Ethereum with another delegate", async () => {
     mocks.readContract.mockResolvedValue(DELEGATE);
     window.history.replaceState(
@@ -1675,6 +1738,86 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
       /Connect 0x0000\.\.\.00b2 to vote/
     );
     expect(screen.queryByTestId("l1-vote-arbitrum-contract-since")).toBeNull();
+  });
+
+  it("gives a contract on both chains the usual header, Change and the indexer's suggestions", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.l1Code.mockResolvedValue(CONTRACT_CODE);
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: DELEGATE, l1Address: VOTER },
+    ]);
+    renderPanel();
+    const offers = await screen.findAllByTestId("l1-vote-use-suggested");
+    expect(offers.map((b) => b.getAttribute("data-delegate"))).toEqual([
+      DELEGATE,
+    ]);
+    expect(screen.getByTestId("l1-vote-as")).toBeTruthy();
+    expect(screen.getByTestId("l1-vote-change")).toBeTruthy();
+    expect(screen.queryByTestId("l1-vote-arbitrum-contract")).toBeNull();
+    const panel = screen.getByTestId("l1-vote-panel").textContent;
+    expect(panel).not.toMatch(/exists only on Arbitrum One/);
+    expect(panel).not.toMatch(/owners/);
+
+    fireEvent.click(offers[0]!);
+    await waitFor(() =>
+      expect(mocks.readLaterVote).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ delegate: DELEGATE, l1Voter: VOTER })
+      )
+    );
+  });
+
+  it("keeps the notice, without suggestions, for a contract only on Arbitrum One", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: DELEGATE, l1Address: VOTER },
+    ]);
+    renderPanel();
+    expect(
+      (await screen.findByTestId("l1-vote-arbitrum-contract")).textContent
+    ).toMatch(/A contract wallet like a Safe exists only on Arbitrum One/);
+    await waitFor(() => expect(mocks.registrations).toHaveBeenCalled());
+    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+    expect(screen.queryByTestId("l1-vote-use-suggested")).toBeNull();
+  });
+
+  it("says nothing about where the contract exists until the Ethereum code read settles", async () => {
+    chain.blocker = {
+      code: "NEEDS_L2_CLAIM",
+      claimed: null,
+      claimedNow: null,
+      delegateIsContract: true,
+      votingPower: POWER,
+      l2Block: BigInt(5000),
+    };
+    let settle: (code: Hex) => void = () => {};
+    mocks.l1Code.mockReturnValue(new Promise<Hex>((r) => (settle = r)));
+    renderPanel();
+    await screen.findByTestId("l1-vote-blocked");
+    expect(screen.queryByTestId("l1-vote-arbitrum-contract")).toBeNull();
+    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
+    expect(screen.getByTestId("l1-vote-panel").textContent).not.toMatch(
+      /exists only on Arbitrum One/
+    );
+
+    await act(async () => settle("0x"));
+    expect(
+      (await screen.findByTestId("l1-vote-arbitrum-contract")).textContent
+    ).toMatch(/exists only on Arbitrum One/);
   });
 
   it("keeps the usual header for a contract that names its own address (on both chains)", async () => {
