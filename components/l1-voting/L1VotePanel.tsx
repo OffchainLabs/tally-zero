@@ -906,7 +906,7 @@ function VotePanel({
     !!forDelegate &&
     !stopReason &&
     !voteTx &&
-    !(authorized && authorizeFor) &&
+    !authorizeDone &&
     claimStatus !== "error";
   const shownPower: ShownPower | null = !showPower
     ? null

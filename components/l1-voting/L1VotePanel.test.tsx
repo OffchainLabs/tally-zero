@@ -1278,13 +1278,17 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     renderPanel();
     expect(
       (await screen.findByTestId("l1-vote-authorized")).textContent
-    ).toMatch(/Done\. 0x0000\.\.\.00b2 can now vote/);
+    ).toMatch(
+      /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
+    );
     expect(
       [
         ...screen.getByTestId("l1-vote-signing-steps").querySelectorAll("li"),
       ].map((li) => li.getAttribute("data-state"))
     ).toEqual(["done", "done", "now"]);
     expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
+    // The done message names the power; the power line above it is gone.
+    expect(screen.queryByTestId("l1-vote-power")).toBeNull();
   });
 
   it("signs for its own Arbitrum One votes even when paired on Ethereum with another delegate", async () => {
