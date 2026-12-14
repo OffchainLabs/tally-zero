@@ -114,9 +114,9 @@ const MAX_ROUNDS = 4;
  * snapshot; this panel then proves the connected address's delegate against it (voting power, and
  * the delegate's link to this address), claims the delegate on Ethereum if needed, and votes.
  *
- * Everything is read from the user's own RPCs: Ethereum through the wallet's chain config, and
+ * Every read for the vote uses the user's own RPCs: Ethereum through the wallet's chain config, and
  * Arbitrum One (an archive node) through the RPC settings. Every transaction is encoded in
- * lib/l1-voting/later-vote.ts against the pinned deployment; nothing comes from the indexer.
+ * lib/l1-voting/later-vote.ts against the pinned deployment; the indexer only suggests delegates.
  */
 type L1VotePanelProps = {
   proposalId: string;
@@ -835,8 +835,9 @@ function VotingAs({
               className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs"
             >
               <span className="flex-1">
-                On Arbitrum One, <Addr value={d} /> named this address as its
-                Ethereum address.
+                The indexer says <Addr value={d} /> named this address as its
+                Ethereum address. Voting checks this on Arbitrum One before
+                anything is sent.
               </span>
               <Button
                 type="button"
@@ -1112,6 +1113,7 @@ function StepCalls({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        aria-label={`Contract calls for step ${n}`}
         className="w-auto max-w-sm space-y-2 bg-popover/90 text-xs backdrop-blur-xl"
         data-testid={`l1-vote-step-calls-${kind}-content`}
       >
