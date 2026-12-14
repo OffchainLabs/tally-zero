@@ -1368,6 +1368,42 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-delegate-to-arbitrum")).toBeNull();
   });
 
+  it("doesn't count the delegation as done when the wallet cancelled it", async () => {
+    const M = BigInt(10) ** BigInt(24);
+    mocks.sessionSafes = [SAFE.toLowerCase()];
+    chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
+    chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    // The cancel mines a transfer in its place, so the delegation never lands.
+    mocks.replaced = "cancelled";
+    mocks.writeContractAsync.mockResolvedValue(`0x${"cd".repeat(32)}`);
+    renderPage();
+    await status();
+    fireEvent.click(await source(SAFE));
+    fireEvent.click(
+      within(await screen.findByTestId("l1-reg-combine")).getByRole("checkbox")
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("l1-reg-delegate-to-arbitrum"));
+    });
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "The transaction was cancelled in your wallet.",
+        expect.anything()
+      )
+    );
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    const step = screen.getByTestId("l1-reg-step-delegate");
+    expect(step.getAttribute("data-state")).not.toBe("done");
+    expect(step.textContent).not.toMatch(/View transaction/);
+    expect(
+      (screen.getByTestId("l1-reg-delegate-to-arbitrum") as HTMLButtonElement)
+        .disabled
+    ).toBe(false);
+    expect(screen.queryByTestId("l1-reg-combine-done")).toBeNull();
+  });
+
   it("offers nothing to delegate when the wallet's ARB already goes to someone else", async () => {
     mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.balances.set(ALICE.toLowerCase(), BigInt(10) ** BigInt(24));

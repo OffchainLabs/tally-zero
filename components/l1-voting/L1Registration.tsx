@@ -83,11 +83,11 @@ import { l1VotingApi } from "@/lib/l1-voting/api";
 import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
-import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import {
   safeTxServiceClient,
   safeTxServiceUrl,
 } from "@/lib/l1-voting/safe-tx-service";
+import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import {
   ARBITRUM_CONFIRMATION_DAYS,
   ARBITRUM_CONFIRMATION_WORST_DAYS,
@@ -840,7 +840,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           chainId: l2Id,
         });
         sent(hash);
-        const receipt = await l2!.waitForTransactionReceipt({ hash });
+        const receipt = await waitForSentTx(l2!, hash);
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         void queryClient.invalidateQueries({
