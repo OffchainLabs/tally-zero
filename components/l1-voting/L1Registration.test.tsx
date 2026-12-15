@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { type Address, getAddress, type Hex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -600,14 +601,13 @@ describe("pairing states", () => {
     await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
   });
 
-  it("holds a Safe's step 1 behind the same confirm when it replaces the Safe's claim", async () => {
+  it("says what a Safe's step 1 replaces, and to connect the Safe to do it", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: OTHER });
     renderPage();
     await screen.findByTestId("l1-reg-arbitrum-replaces");
-    expect(screen.queryByTestId("l1-reg-safe-handoff")).toBeNull();
-    fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
     expect(await screen.findByTestId("l1-reg-safe-handoff")).toBeTruthy();
+    expect(screen.queryByTestId("l1-reg-l2-submit")).toBeNull();
   });
 
   it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
@@ -955,17 +955,18 @@ describe("pairing states", () => {
 });
 
 describe("Safe steps", () => {
-  it("hands a Safe's step 1 to Safe{Wallet} with the call in full, and sends nothing itself", async () => {
+  it("tells a signer to connect the Safe from Safe{Wallet} for its step 1, and sends nothing itself", async () => {
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
     await type("l1-reg-l1-voter", VOTER);
-    const call = (await screen.findByTestId("l1-reg-safe-call")).textContent;
-    expect(call).toContain(L2_MAPPING);
-    expect(call).toContain(VOTER);
-    expect(screen.getByTestId("l1-reg-safe-handoff").textContent).toContain(
-      "This page doesn't collect Safe signatures."
+    const handoff = await screen.findByTestId("l1-reg-safe-handoff");
+    expect(handoff.textContent).toMatch(
+      /^Next: connect .* from Safe\{Wallet\}/
     );
+    expect(
+      within(handoff).getByTestId("l1-reg-safe-open").getAttribute("href")
+    ).toBe(`https://app.safe.global/home?safe=arb1:${SAFE}`);
     expect(screen.queryByTestId("l1-reg-l2-submit")).toBeNull();
     expect(mocks.writeContractAsync).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();

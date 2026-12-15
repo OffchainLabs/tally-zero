@@ -106,7 +106,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
   );
   await chooseSide(owner, "l1-reg-delegate", safe);
   await chooseSide(owner, "l1-reg-l1-voter", safeVoter.address);
-  await expectSafeHandoff(owner, safeVoter.address);
+  await expectSafeHandoff(owner);
   await claimThroughSafe(
     safe,
     deployment.l2DelegateMapping,

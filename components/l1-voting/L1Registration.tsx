@@ -1238,18 +1238,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                         Checking the Safe&apos;s owners…
                       </p>
                     ) : owners && owners.length > 0 ? (
-                      !step1Ready ? null : (
-                        <SafeHandoff
-                          safe={arbitrum!}
-                          ethereum={ethereum!}
-                          l2MappingAddress={deployment.l2DelegateMapping}
-                          l2ChainId={l2Id}
-                          onConnect={() => {
-                            pinCurrent();
-                            open();
-                          }}
-                        />
-                      )
+                      <SafeHandoff
+                        safe={arbitrum!}
+                        l2ChainId={l2Id}
+                        onConnect={() => {
+                          pinCurrent();
+                          open();
+                        }}
+                      />
                     ) : (
                       <p className="text-sm text-muted-foreground">
                         {A} is a contract this page can&apos;t drive. Have it
