@@ -19,6 +19,7 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
+import { claimThroughSafe, expectSafeHandoff } from "./safe";
 import {
   INDEXER_REPO,
   scenario,
@@ -58,8 +59,8 @@ async function eventually<T>(
   throw new Error(`timed out: ${label}${last ? ` (${String(last)})` : ""}`);
 }
 
-let deployment: { governor: string; l2DelegateMapping: string };
-const safe = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B"; // baked test Safe (owners dev1, dev2)
+let deployment: { governor: string; l2DelegateMapping: `0x${string}` };
+const safe = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B" as const; // baked test Safe (owners dev1, dev2)
 const safeVoter = DEV_WALLETS.candidates; // the L1 address the Safe registers in this run
 
 const proposalPath = (id: string, tab?: string) =>
@@ -94,8 +95,8 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
 }) => {
   test.setTimeout(30 * 60_000);
   deployment ??= await api("/api/l1-voting/deployment");
-  // A real multisig: the baked Safe is 1-of-2, so make it 2-of-2 first. Owner #1 builds the
-  // Safe transaction; owner #2 approves it (scripted); owner #1 executes.
+  // A real multisig: the baked Safe is 1-of-2, so make it 2-of-2 first. The page hands the Safe's
+  // step to Safe{Wallet}; the spec plays its signers: owner #2 approves, owner #1 executes.
   await scenario("safe-threshold", safe, 2);
   const owner = await recordedPage(
     browser,
@@ -104,17 +105,13 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
   );
   await owner.getByTestId("l1-reg-delegate").fill(safe);
   await owner.getByTestId("l1-reg-l1-voter").fill(safeVoter.address);
-  await owner.getByTestId("l1-reg-safe-prepare").click();
-  const safeTxHash = (await owner
-    .getByTestId("safe-tx-hash")
-    .textContent())!.trim();
-  await expect(owner.getByTestId("safe-approvals")).toContainText("0 of 2");
-  await scenario("safe-approve", safe, safeTxHash);
-  // The page re-reads approvals every few seconds.
-  await expect(owner.getByTestId("safe-approvals")).toContainText("1 of 2", {
-    timeout: 60_000,
-  });
-  await owner.getByTestId("safe-execute").click();
+  await expectSafeHandoff(owner, safeVoter.address);
+  await claimThroughSafe(
+    safe,
+    deployment.l2DelegateMapping,
+    safeVoter.address as `0x${string}`,
+    DEV_WALLETS.profile
+  );
   await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
     "data-names",
     new RegExp(safeVoter.address, "i"),

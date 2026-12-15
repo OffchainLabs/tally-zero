@@ -25,7 +25,7 @@ import {
 import { useAccount, usePublicClient, useWriteContract } from "wagmi";
 
 import { AddressName } from "@/components/l1-voting/registration/AddressName";
-import { SafeApprovals } from "@/components/l1-voting/registration/SafeApprovals";
+import { SafeHandoff } from "@/components/l1-voting/registration/SafeHandoff";
 import { TxButton, useTxActions } from "@/components/l1-voting/registration/tx";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -50,8 +50,9 @@ import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
 import { useSiwe } from "@/hooks/use-siwe";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { type DelegateRegistration, l1VotingApi } from "@/lib/l1-voting/api";
+import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
 import type { Pairing, PairingStatus } from "@/lib/l1-voting/pairing";
-import { SAFE_ABI } from "@/lib/l1-voting/safe";
+import { SAFE_ABI, SAFE_WALLET, safeAppHref } from "@/lib/l1-voting/safe";
 import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import {
   DEPLOYMENT_CHECK_FAILED,
@@ -106,8 +107,9 @@ function clearDraft() {
 /**
  * Pair one delegate's two addresses for L1 voting: the Arbitrum One address holding the votes
  * (often a Safe) names the Ethereum address that casts them, and that Ethereum address names it
- * back. Each side is sent from its own wallet (a Safe's side by its owners), so the page shows the
- * whole pairing and says which wallet to connect for what's left.
+ * back. Each side is sent from its own wallet (a Safe's side from its queue in Safe{Wallet}, where
+ * its signers sign it), so the page shows the whole pairing and says which wallet to connect for
+ * what's left.
  */
 export function L1Registration() {
   const { address, isConnected } = useAccount();
@@ -140,8 +142,8 @@ export function L1Registration() {
           </CardTitle>
           <CardDescription>
             Connect either of the two wallets: the Arbitrum One address that
-            holds your votes (or an owner of that Safe), or the Ethereum address
-            you vote from.
+            holds your votes (for a Safe, the Safe itself through {SAFE_WALLET}
+            ), or the Ethereum address you vote from.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -409,7 +411,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         chainName: "Arbitrum One",
         chainId: l2Id,
       },
-      async (sent) => {
+      async (sent, queued) => {
         await ensureL2.ensure();
         const hash = await writeContractAsync({
           address: deployment.l2DelegateMapping,
@@ -418,6 +420,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           args: [ethereum!],
           chainId: l2Id,
         });
+        // A Safe answers with its queue's hash: its signers execute it in Safe{Wallet}, and the
+        // pairing read shows the step done once they have.
+        if (!pairing!.arbitrumSigns) {
+          queued();
+          toast.success("Sent to the Safe's queue");
+          return;
+        }
         sent(hash);
         const receipt = await waitForSentTx(l2!, hash);
         if (receipt.status !== "success")
@@ -440,8 +449,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         chainName: "Ethereum",
         chainId: l1Id,
       },
-      async (sent) => {
+      async (sent, queued) => {
         await ensureL1.ensure();
+        // A contract on Ethereum (a Safe there) queues the step instead of sending it.
+        const queues = !signsWithOwnKey(await l1!.getCode({ address }));
         const hash = await writeContractAsync({
           address: deployment.l1DelegateMapping,
           abi: DelegateMappingAbi,
@@ -449,6 +460,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           args: [arbitrum!],
           chainId: l1Id,
         });
+        if (queues) {
+          queued();
+          toast.success("Sent to the Safe's queue");
+          return;
+        }
         sent(hash);
         const receipt = await waitForSentTx(l1!, hash);
         if (receipt.status !== "success")
@@ -491,7 +507,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const editable = !(status === "paired" && !changing);
   const showSteps =
     !!pairing && !!arbitrum && !!ethereum && status !== "same" && editable;
-  const isOwner = !!owners && owners.some((o) => isAddressEqual(o, address));
   // Step 1 overwrites (or, naming the zero address, removes) whatever the Arbitrum address names
   // today. That pairing stops counting on new proposals and takes about a week to restore, so it
   // is spelled out in full and confirmed first, like changing a paired pairing.
@@ -715,52 +730,35 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 )}
               </div>
             )}
-            {pairing.arbitrumSigns ? (
-              isAddressEqual(address, arbitrum!) ? (
-                <TxButton
-                  data-testid="l1-reg-l2-submit"
-                  state={states["name-ethereum"]}
-                  idle={
-                    ethereum === zeroAddress
-                      ? "Remove your Ethereum address"
-                      : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
-                  }
-                  note="Arbitrum One transaction"
-                  disabled={!!busy || !step1Ready}
-                  onClick={() => void nameEthereum()}
-                />
-              ) : (
-                <SwitchWallet
-                  testId="l1-reg-switch-arbitrum"
-                  text={
-                    <>
-                      Connect your Arbitrum One wallet (
-                      <AddressName address={arbitrum!} />) to do this step.
-                    </>
-                  }
-                  onSwitch={() => open()}
-                />
-              )
-            ) : isOwner ? (
-              !step1Ready ? null : (
-                <SafeApprovals
-                  key={`${arbitrum}-${ethereum}`}
-                  safe={arbitrum!}
-                  ethereum={ethereum!}
-                  l2MappingAddress={deployment.l2DelegateMapping}
-                  l2={l2!}
-                  l2ChainId={l2Id}
-                  address={address}
-                  ensureL2={async () => {
-                    pinCurrent();
-                    await ensureL2.ensure();
-                  }}
-                  run={run}
-                  states={states}
-                  busy={busy}
-                  onExecuted={onSettled}
-                />
-              )
+            {isAddressEqual(address, arbitrum!) ? (
+              <TxButton
+                data-testid="l1-reg-l2-submit"
+                state={states["name-ethereum"]}
+                idle={
+                  ethereum === zeroAddress
+                    ? "Remove your Ethereum address"
+                    : `Name ${linkPair ? ethereum : shortenAddress(ethereum!)} as your Ethereum address`
+                }
+                note={
+                  pairing.arbitrumSigns
+                    ? "Arbitrum One transaction"
+                    : `Arbitrum One transaction, sent to the Safe's queue in ${SAFE_WALLET}`
+                }
+                queueHref={safeAppHref(l2Id, arbitrum!, "queue")}
+                disabled={!!busy || !step1Ready}
+                onClick={() => void nameEthereum()}
+              />
+            ) : pairing.arbitrumSigns ? (
+              <SwitchWallet
+                testId="l1-reg-switch-arbitrum"
+                text={
+                  <>
+                    Connect your Arbitrum One wallet (
+                    <AddressName address={arbitrum!} />) to do this step.
+                  </>
+                }
+                onSwitch={() => open()}
+              />
             ) : ownersLoading ? (
               <p
                 className="text-sm text-muted-foreground"
@@ -769,16 +767,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 Checking the Safe&apos;s owners…
               </p>
             ) : owners && owners.length > 0 ? (
-              <SwitchWallet
-                testId="l1-reg-switch-arbitrum"
-                text={
-                  <>
-                    <AddressName address={arbitrum!} /> is a Safe. Connect one
-                    of its owners to do this step.
-                  </>
-                }
-                onSwitch={() => open()}
-              />
+              !step1Ready ? null : (
+                <SafeHandoff
+                  safe={arbitrum!}
+                  ethereum={ethereum!}
+                  l2MappingAddress={deployment.l2DelegateMapping}
+                  l2ChainId={l2Id}
+                  onConnect={() => {
+                    pinCurrent();
+                    open();
+                  }}
+                />
+              )
             ) : (
               <p className="text-sm text-muted-foreground">
                 <AddressName address={arbitrum!} /> is a contract this page

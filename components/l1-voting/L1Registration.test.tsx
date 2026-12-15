@@ -10,22 +10,9 @@ import {
 } from "@testing-library/react";
 import { type Address, getAddress, type Hex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { STORAGE_KEYS } from "@/config/storage-keys";
-import {
-  mergedSignatures,
-  prevalidatedSignatures,
-  type SafeTxState,
-} from "@/lib/l1-voting/safe";
 import { DeploymentCheckError } from "@/lib/l1-voting/trust";
 
 import { L1Registration } from "./L1Registration";
@@ -38,8 +25,7 @@ import { L1Registration } from "./L1Registration";
 
 const addr = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
 const SAFE = getAddress("0x5afe00000000000000000000000000000000beef");
-// The Safe's owners have real keys: the page counts a Safe service confirmation only if its
-// signature recovers to the owner listed for it.
+// The Safe's owners.
 const aliceKey = privateKeyToAccount(`0x${"a1".repeat(32)}`);
 const bobKey = privateKeyToAccount(`0x${"b0".repeat(32)}`);
 const ALICE = aliceKey.address;
@@ -50,21 +36,8 @@ const L1_MAPPING = addr(0xd0e11);
 const L2_MAPPING = addr(0xd0e12);
 const MIRROR = addr(0x3);
 const TOKEN = addr(0x70);
+/** What Safe{Wallet} answers a transaction with: its queue's hash, not a transaction. */
 const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
-let ALICE_SIG: Hex;
-let BOB_SIG: Hex;
-// Safe's hosted service on Arbitrum One: off the local chains the env can't name another.
-const SERVICE = "https://safe-transaction-arbitrum.safe.global";
-
-const safeState: SafeTxState = {
-  safe: SAFE,
-  call: { to: L2_MAPPING, data: "0x1234" },
-  nonce: BigInt(3),
-  safeTxHash: SAFE_TX_HASH,
-  threshold: 2,
-  owners: [ALICE, BOB],
-  approvedBy: [],
-};
 
 const chain = {
   /** Arbitrum One DelegateMapping: Arbitrum address -> Ethereum address. */
@@ -83,9 +56,7 @@ const mocks = vi.hoisted(() => ({
   replace: vi.fn(),
   env: {} as Record<string, string | undefined>,
   fetch: vi.fn(),
-  readSafeTx: vi.fn(),
   writeContractAsync: vi.fn(),
-  signTypedDataAsync: vi.fn(),
   registrations: vi.fn(),
   registration: vi.fn(),
   /** The Safe the SIWE session acts as, if any. */
@@ -158,10 +129,6 @@ vi.mock("@/lib/l1-voting/api", () => ({
     registrations: mocks.registrations,
   },
 }));
-vi.mock("@/lib/l1-voting/safe", async (importActual) => ({
-  ...(await importActual<typeof import("@/lib/l1-voting/safe")>()),
-  readSafeTx: mocks.readSafeTx,
-}));
 vi.mock("wagmi", () => ({
   useAccount: () => mocks.account,
   usePublicClient: () => ({
@@ -206,14 +173,7 @@ vi.mock("wagmi", () => ({
     },
   }),
   useWriteContract: () => ({ writeContractAsync: mocks.writeContractAsync }),
-  useSignTypedData: () => ({ signTypedDataAsync: mocks.signTypedDataAsync }),
 }));
-
-function json(status: number, body?: unknown) {
-  return new Response(body === undefined ? null : JSON.stringify(body), {
-    status,
-  });
-}
 
 function connect(address: Address) {
   mocks.account.address = address;
@@ -239,11 +199,6 @@ async function status() {
 function type(testId: string, value: string) {
   fireEvent.change(screen.getByTestId(testId), { target: { value } });
 }
-
-beforeAll(async () => {
-  ALICE_SIG = await aliceKey.sign({ hash: SAFE_TX_HASH });
-  BOB_SIG = await bobKey.sign({ hash: SAFE_TX_HASH });
-});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -271,8 +226,6 @@ beforeEach(() => {
     l2ClaimProvable: null,
     l1Claimers: [],
   });
-  mocks.readSafeTx.mockResolvedValue(safeState);
-  mocks.signTypedDataAsync.mockResolvedValue(ALICE_SIG);
   // A mined claim shows up in the fake chain.
   mocks.writeContractAsync.mockImplementation(
     async (args: { address: string; functionName: string; args: string[] }) => {
@@ -560,9 +513,9 @@ describe("pairing states", () => {
     mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: OTHER });
     renderPage();
     await screen.findByTestId("l1-reg-arbitrum-replaces");
-    expect(screen.queryByTestId("l1-reg-safe-prepare")).toBeNull();
+    expect(screen.queryByTestId("l1-reg-safe-handoff")).toBeNull();
     fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
-    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    expect(await screen.findByTestId("l1-reg-safe-handoff")).toBeTruthy();
   });
 
   it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
@@ -658,339 +611,54 @@ describe("pairing states", () => {
   });
 });
 
-describe("Safe approvals", () => {
-  async function renderPrepared() {
-    const view = renderPage();
+describe("Safe steps", () => {
+  it("hands a Safe's step 1 to Safe{Wallet} with the call in full, and sends nothing itself", async () => {
+    renderPage();
     await status();
     type("l1-reg-delegate", SAFE);
     type("l1-reg-l1-voter", VOTER);
-    const prepare = await screen.findByTestId("l1-reg-safe-prepare");
-    await act(async () => {
-      fireEvent.click(prepare);
-    });
-    await waitFor(() =>
-      expect(screen.getByTestId("safe-tx-hash").textContent).toBe(SAFE_TX_HASH)
+    const call = (await screen.findByTestId("l1-reg-safe-call")).textContent;
+    expect(call).toContain(L2_MAPPING);
+    expect(call).toContain(VOTER);
+    expect(screen.getByTestId("l1-reg-safe-handoff").textContent).toContain(
+      "This page doesn't collect Safe signatures."
     );
-    return view;
-  }
-
-  const ownerStatus = (owner: Address) =>
-    document
-      .querySelector(`[data-testid="safe-owner"][data-owner="${owner}"]`)
-      ?.getAttribute("data-status");
-
-  it("tells a non-owner to connect an owner", async () => {
-    connect(VOTER);
-    renderPage();
-    await status();
-    type("l1-reg-delegate", SAFE);
-    expect(
-      (await screen.findByTestId("l1-reg-switch-arbitrum")).textContent
-    ).toMatch(/is a Safe\. Connect one of its owners/);
-  });
-
-  it("keeps the on-chain approval path alone on the local chains", async () => {
-    mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
-    await renderPrepared();
-    expect(screen.getByTestId("safe-approvals").textContent).toBe(
-      "0 of 2 owners approved"
-    );
-    expect(screen.getByTestId("safe-approve")).toBeTruthy();
-    expect(screen.queryByTestId("safe-service-propose")).toBeNull();
-    expect(screen.queryByTestId("safe-service-status")).toBeNull();
-    expect(
-      (screen.getByTestId("safe-execute") as HTMLButtonElement).disabled
-    ).toBe(true);
+    expect(screen.queryByTestId("l1-reg-l2-submit")).toBeNull();
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
-  it("shares with the owners using an EIP-712 signature on the L2's domain", async () => {
-    let proposed = false;
-    mocks.fetch.mockImplementation(async (_url: string, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        proposed = true;
-        return json(201);
-      }
-      return proposed
-        ? json(200, {
-            confirmations: [
-              { owner: ALICE, signature: ALICE_SIG, signatureType: "EOA" },
-            ],
-          })
-        : json(404, { detail: "Not found." });
-    });
-    await renderPrepared();
-
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("safe-service-status").getAttribute("data-proposed")
-      ).toBe("false")
-    );
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("safe-service-propose"));
-    });
-
-    expect(mocks.signTypedDataAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        account: ALICE,
-        primaryType: "SafeTx",
-        domain: { chainId: 42161, verifyingContract: SAFE },
-      })
-    );
-    const post = mocks.fetch.mock.calls.find(
-      ([, init]) => init?.method === "POST"
-    )!;
-    expect(post[0]).toBe(
-      `${SERVICE}/api/v1/safes/${SAFE}/multisig-transactions/`
-    );
-    expect(JSON.parse(post[1].body)).toMatchObject({
-      contractTransactionHash: SAFE_TX_HASH,
-      sender: ALICE,
-      signature: ALICE_SIG,
-      nonce: "3",
-    });
-    await waitFor(() => expect(ownerStatus(ALICE)).toBe("signed"));
-    expect(ownerStatus(BOB)).toBe("pending");
-    // Shared and signed by this owner: nothing left for it to sign.
-    expect(screen.queryByTestId("safe-service-propose")).toBeNull();
-    expect(screen.queryByTestId("safe-service-confirm")).toBeNull();
-  });
-
-  it("doesn't count a Safe service confirmation that its owner didn't sign", async () => {
-    // Listed as Bob's, signed by Alice.
-    mocks.fetch.mockImplementation(async () =>
-      json(200, {
-        confirmations: [
-          { owner: BOB, signature: ALICE_SIG, signatureType: "EOA" },
-        ],
-      })
-    );
-    await renderPrepared();
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("safe-service-status").getAttribute("data-proposed")
-      ).toBe("true")
-    );
-    expect(ownerStatus(BOB)).toBe("pending");
-    expect(screen.getByTestId("safe-approvals").textContent).toBe(
-      "0 of 2 owners approved"
-    );
-    expect(
-      (screen.getByTestId("safe-execute") as HTMLButtonElement).disabled
-    ).toBe(true);
-  });
-
-  it("refuses to execute when the Safe's nonce moved after the approvals", async () => {
-    mocks.fetch.mockImplementation(async () =>
-      json(200, {
-        confirmations: [
-          { owner: BOB, signature: BOB_SIG, signatureType: "EOA" },
-        ],
-      })
-    );
-    await renderPrepared();
-    const execute = await waitFor(() => {
-      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
-      expect(button.disabled).toBe(false);
-      return button;
-    });
-    // Another transaction executed: same call, next nonce, new hash, no approvals.
-    mocks.readSafeTx.mockResolvedValue({
-      ...safeState,
-      nonce: BigInt(4),
-      safeTxHash: `0x${"6b".repeat(32)}`,
-    });
-    await act(async () => {
-      fireEvent.click(execute);
-    });
-    await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith(
-        expect.stringMatching(/nonce changed/),
-        expect.anything()
-      )
-    );
-    expect(
-      mocks.writeContractAsync.mock.calls.some(
-        ([args]) => args.functionName === "execTransaction"
-      )
-    ).toBe(false);
-  });
-
-  it("offers no Share while the Safe service hasn't answered, and falls back to on-chain approval if it fails", async () => {
-    let answer: (r: Response) => void = () => {};
-    mocks.fetch.mockImplementation(
-      () => new Promise<Response>((r) => (answer = r))
-    );
-    await renderPrepared();
-    expect(await screen.findByTestId("safe-service-loading")).toBeTruthy();
-    expect(screen.queryByTestId("safe-service-propose")).toBeNull();
-    expect(screen.queryByTestId("safe-approve")).toBeNull();
-
-    await act(async () => answer(json(500, { detail: "down" })));
-    expect(await screen.findByTestId("safe-service-error")).toBeTruthy();
-    expect(screen.queryByTestId("safe-service-propose")).toBeNull();
-    expect(screen.getByTestId("safe-approve")).toBeTruthy();
-  });
-
-  it("lets another owner confirm, then executes with the merged signatures", async () => {
-    const bobOnly = json(200, {
-      confirmations: [{ owner: BOB, signature: BOB_SIG, signatureType: "EOA" }],
-    });
-    mocks.fetch.mockImplementation(async (_url: string, init?: RequestInit) =>
-      init?.method === "POST" ? json(201) : bobOnly.clone()
-    );
-    await renderPrepared();
-
-    // Bob signed off chain and Alice executes: 2 of 2, so Execute is the next step.
-    const execute = await waitFor(() => {
-      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
-      expect(button.disabled).toBe(false);
-      return button;
-    });
-    expect(ownerStatus(BOB)).toBe("signed");
-    await act(async () => {
-      fireEvent.click(execute);
-    });
-
-    const exec = mocks.writeContractAsync.mock.calls.find(
-      ([args]) => args.functionName === "execTransaction"
-    )![0];
-    expect(exec.args.at(-1)).toBe(
-      mergedSignatures(
-        safeState,
-        [{ owner: BOB, signature: BOB_SIG, kind: "EIP712" }],
-        ALICE
-      )
-    );
-  });
-
-  it("executes with the on-chain approvals while the Safe service is down", async () => {
-    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
-    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
-    await renderPrepared();
-    expect(await screen.findByTestId("safe-service-error")).toBeTruthy();
-    const execute = screen.getByTestId("safe-execute") as HTMLButtonElement;
-    expect(execute.disabled).toBe(false);
-    await act(async () => {
-      fireEvent.click(execute);
-    });
-
-    const exec = mocks.writeContractAsync.mock.calls.find(
-      ([args]) => args.functionName === "execTransaction"
-    )?.[0];
-    expect(exec?.args.at(-1)).toBe(prevalidatedSignatures([BOB], ALICE));
-    expect(mocks.toastError).not.toHaveBeenCalled();
-  });
-
-  it("says the Safe service couldn't be reached when Execute needs signatures only it holds", async () => {
-    let up = true;
-    mocks.fetch.mockImplementation(async () =>
-      up
-        ? json(200, {
-            confirmations: [
-              { owner: BOB, signature: BOB_SIG, signatureType: "EOA" },
-            ],
-          })
-        : json(502, { detail: "Bad gateway" })
-    );
-    await renderPrepared();
-    const execute = await waitFor(() => {
-      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
-      expect(button.disabled).toBe(false);
-      return button;
-    });
-    expect(ownerStatus(BOB)).toBe("signed");
-    up = false;
-    await act(async () => {
-      fireEvent.click(execute);
-    });
-    await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith(
-        "Couldn't reach the Safe service to collect the owners' signatures. Try again, or have them approve on chain.",
-        expect.anything()
-      )
-    );
-    expect(
-      mocks.writeContractAsync.mock.calls.some(
-        ([args]) => args.functionName === "execTransaction"
-      )
-    ).toBe(false);
-  });
-
-  it("says the Safe removed its Ethereum address once a removal executes", async () => {
-    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
-    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    mocks.params = new URLSearchParams({
-      arbitrum: SAFE,
-      ethereum: zeroAddress,
-    });
+  it("sends a connected Safe's step 1 to its queue and waits for the chain, not a receipt", async () => {
+    connect(SAFE);
+    mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: VOTER });
+    // Safe{Wallet} queues it for the signers: nothing runs on chain yet.
+    mocks.writeContractAsync.mockResolvedValueOnce(SAFE_TX_HASH);
     renderPage();
-    fireEvent.click(
-      await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
-    );
+    const submit = await screen.findByTestId("l1-reg-l2-submit");
     await act(async () => {
-      fireEvent.click(await screen.findByTestId("l1-reg-safe-prepare"));
+      fireEvent.click(submit);
     });
-    const execute = await waitFor(() => {
-      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
-      expect(button.disabled).toBe(false);
-      return button;
-    });
-    await act(async () => {
-      fireEvent.click(execute);
-    });
-    await waitFor(() =>
-      expect(mocks.toastSuccess).toHaveBeenCalledWith(
-        "The Safe removed its Ethereum address on Arbitrum One"
-      )
+    expect(mocks.writeContractAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ functionName: "claim", args: [VOTER] })
     );
-  });
-
-  it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {
-    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
-    await renderPrepared();
-    const approve = await screen.findByTestId("safe-approve");
-    // The Safe's nonce moves while Alice approves: the panel re-reads a new hash.
-    const nextHash = `0x${"6b".repeat(32)}` as Hex;
-    mocks.readSafeTx.mockResolvedValue({
-      ...safeState,
-      nonce: BigInt(4),
-      safeTxHash: nextHash,
-    });
-    await act(async () => {
-      fireEvent.click(approve);
-    });
-    await waitFor(() =>
-      expect(screen.getByTestId("safe-tx-hash").textContent).toBe(nextHash)
+    expect((await screen.findByTestId("tx-queued")).textContent).toContain(
+      "In the Safe's queue."
     );
-    expect(await screen.findByTestId("safe-approve")).toBeTruthy();
+    expect(submit.textContent).toBe("Send to the queue again");
+    expect((submit as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText(/View transaction/)).toBeNull();
   });
 
-  it("keeps the Safe transaction open when the wallet replaced the execution with a different one", async () => {
-    mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
-    mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
-    mocks.replaced = "replaced";
-    await renderPrepared();
-    const execute = await waitFor(() => {
-      const button = screen.getByTestId("safe-execute") as HTMLButtonElement;
-      expect(button.disabled).toBe(false);
-      return button;
-    });
+  it("queues step 2 for a contract wallet on Ethereum", async () => {
+    connect(SAFE);
+    mocks.params = new URLSearchParams({ arbitrum: OTHER, ethereum: SAFE });
+    mocks.writeContractAsync.mockResolvedValueOnce(SAFE_TX_HASH);
+    renderPage();
+    const submit = await screen.findByTestId("l1-reg-l1-submit");
     await act(async () => {
-      fireEvent.click(execute);
+      fireEvent.click(submit);
     });
-    await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith(
-        "The transaction was replaced in your wallet by a different one.",
-        expect.anything()
-      )
-    );
-    expect(mocks.toastSuccess).not.toHaveBeenCalled();
-    expect(screen.getByTestId("l1-reg-safe")).toBeTruthy();
-    expect(
-      (screen.getByTestId("safe-execute") as HTMLButtonElement).disabled
-    ).toBe(false);
+    expect(await screen.findByTestId("tx-queued")).toBeTruthy();
+    expect(chain.l1.get(SAFE.toLowerCase())).toBeUndefined();
   });
 });
