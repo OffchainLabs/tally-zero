@@ -124,7 +124,7 @@ describe("ProposalStages from the indexer", () => {
     );
   });
 
-  it("shows local chain hashes without a link", () => {
+  it("links local chain hashes to the mainnet explorer", () => {
     mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
     mocks.useIndexerProposalStages.mockReturnValue({
       data: RESPONSE,
@@ -136,8 +136,7 @@ describe("ProposalStages from the indexer", () => {
 
     const html = render({ networkId: "1337" });
 
-    expect(html).toContain(`title="${QUEUE_TX}"`);
-    expect(html).not.toContain("etherscan.io/tx");
+    expect(html).toContain(`etherscan.io/tx/${QUEUE_TX}`);
   });
 
   it("reports an endpoint error with a retry", () => {
