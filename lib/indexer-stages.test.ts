@@ -193,20 +193,20 @@ describe("mapIndexerStage", () => {
     });
   });
 
-  it("gives local chains no explorer chain, so hashes render unlinked", () => {
+  it("links local chains' hashes to the mainnet explorers", () => {
     mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
 
     const l1 = mapIndexerStage(stage({ txHash: TX }), NOW);
-    expect(l1.chain).toBe("unknown");
+    expect(l1.chain).toBe("ethereum");
     expect(l1.chainId).toBe(1337);
     expect(l1.transactions[0]).toMatchObject({
-      chain: "unknown",
+      chain: "ethereum",
       chainId: 1337,
     });
 
     const l2 = mapIndexerStage(stage({ chain: "arb1", txHash: TX }), NOW);
     expect(l2.chainId).toBe(412346);
-    expect(l2.transactions[0].chain).toBe("unknown");
+    expect(l2.transactions[0].chain).toBe("arb1");
   });
 });
 
@@ -511,9 +511,9 @@ describe("stage details from the extended endpoint", () => {
     });
     expect(legs()[1].creationTxHash).toBeNull();
 
-    // The local L1 has no explorer
+    // The local L1 links to the mainnet explorer
     mocks.env.NEXT_PUBLIC_LOCAL_CHAINS = "1";
-    expect(legs()[0].creationChain).toBe("unknown");
+    expect(legs()[0].creationChain).toBe("ethereum");
   });
 
   it("maps election stages with a summary of their detail", () => {
