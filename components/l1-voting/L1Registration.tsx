@@ -117,6 +117,8 @@ const TOKEN_DELEGATION_ABI = parseAbi([
 ]);
 
 type Pair = { arbitrum: string; ethereum: string };
+/** A pair kept in the session. `fromLink`: it came from a link and hasn't been edited since. */
+type Draft = Pair & { fromLink?: true };
 
 /** Safes checked for ownership at once (two Arbitrum One reads each). */
 const SAFE_CHECK_BATCH = 5;
@@ -143,24 +145,36 @@ const nonZero = (value: Address | undefined | null): Address | null =>
   value && value !== zeroAddress ? getAddress(value) : null;
 
 // The pair being set up survives a wallet switch: pairing always needs both wallets.
-function loadDraft(): Pair | null {
+function loadDraft(): Draft | null {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT);
-    const parsed = raw ? (JSON.parse(raw) as Partial<Pair>) : null;
+    const parsed = raw ? (JSON.parse(raw) as Partial<Draft>) : null;
     // Each side is empty (still to fill in) or an address; anything else is a stale or edited
     // entry, and the page falls back to the wallet's own pair.
     const side = (value: unknown) =>
       typeof value === "string" && (value === "" || isAddress(value));
     return parsed && side(parsed.arbitrum) && side(parsed.ethereum)
-      ? { arbitrum: parsed.arbitrum!, ethereum: parsed.ethereum! }
+      ? {
+          arbitrum: parsed.arbitrum!,
+          ethereum: parsed.ethereum!,
+          ...(parsed.fromLink === true && { fromLink: true }),
+        }
       : null;
   } catch {
     return null;
   }
 }
-function saveDraft(pair: Pair) {
+function saveDraft(pair: Pair, fromLink = false) {
+  const draft: Draft = {
+    arbitrum: pair.arbitrum,
+    ethereum: pair.ethereum,
+    ...(fromLink && { fromLink: true }),
+  };
   try {
-    sessionStorage.setItem(STORAGE_KEYS.L1_PAIRING_DRAFT, JSON.stringify(pair));
+    sessionStorage.setItem(
+      STORAGE_KEYS.L1_PAIRING_DRAFT,
+      JSON.stringify(draft)
+    );
   } catch {
     // Private mode or storage full: the pair just isn't remembered.
   }
@@ -324,8 +338,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // The pair saved by an earlier wallet. It comes back on load only for one of its two addresses
   // (the wallet switch between step 1 and step 2). An owner of its Arbitrum One Safe gets it back
   // by picking that Safe under "Whose votes?". Any other wallet opens on its own pairing.
-  const [draft, setDraft] = useState<Pair | null>(() =>
+  const [draft, setDraft] = useState<Draft | null>(() =>
     linkPair ? null : loadDraft()
+  );
+  // The link's pair, until the pair is edited: from the URL, or from the session after the wallet
+  // switch. While it's on screen, a notice asks the user to check it with whoever sent the link.
+  const [linked, setLinked] = useState<Pair | null>(
+    () => linkPair ?? (draft?.fromLink ? draft : null)
   );
   const draftArbitrum = asAddress(draft?.arbitrum);
   const draftHasWallet =
@@ -439,7 +458,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const [beforeChange, setBeforeChange] = useState<{
     changed: Pair;
     userPair: Pair | null;
-    draft: Pair | null;
+    draft: Draft | null;
   } | null>(null);
   // The Arbitrum One address last entered under "Another Arbitrum One address…".
   const [typedArbitrum, setTypedArbitrum] = useState<Address | null>(null);
@@ -452,7 +471,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   // restores the pair as edited rather than as linked. Saved once per mount: the URL change re-runs
   // the effect below, and a pair already paired has cleared the draft by then.
   useEffect(() => {
-    if (linkPair) saveDraft(linkPair);
+    if (linkPair) saveDraft(linkPair, true);
   }, [linkPair]);
   useEffect(() => {
     if (!linkPair) return;
@@ -569,12 +588,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const edit = (next: Pair) => {
     setUserPair(next);
     saveDraft(next);
+    setLinked(null);
   };
   // Voting with its own voting power needs no other wallet, so there's no pair to carry across a
   // wallet switch.
   const selectOwn = () => {
     clearDraft();
     setDraft(null);
+    setLinked(null);
     setUserPair({ arbitrum: address, ethereum: address });
     setChoosing(null);
     setTyped("");
@@ -589,6 +610,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       setPicking(false);
     }
     setUserPair(null);
+    setLinked(null);
     setPicked(option);
     setChoosing(null);
     setTyped("");
@@ -1181,8 +1203,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               onClick={() => {
                 if (side === "ethereum" && restorable) {
                   setUserPair(restorable.userPair);
-                  if (restorable.draft) saveDraft(restorable.draft);
+                  if (restorable.draft)
+                    saveDraft(restorable.draft, !!restorable.draft.fromLink);
                   else clearDraft();
+                  setLinked(
+                    restorable.draft?.fromLink ? restorable.draft : null
+                  );
                   setBeforeChange(null);
                 }
                 setChoosing(null);
@@ -2258,10 +2284,65 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               : "Nothing to do yet. Choose both addresses above."
             : "Nothing to do. This pairing is set up.";
 
+  // The pair on screen is still the link's, and something is left to send.
+  const showLinked =
+    !!linked &&
+    !!pair &&
+    left > 0 &&
+    (["arbitrum", "ethereum"] as const).every(
+      (side) =>
+        isAddress(linked[side]) &&
+        isAddress(pair[side]) &&
+        isAddressEqual(linked[side], pair[side])
+    );
+  const dropLinkedPair = () => {
+    clearDraft();
+    setDraft(null);
+    setLinked(null);
+    setUserPair(null);
+    setChoosing(null);
+    setTyped("");
+  };
+
   return (
     <div className="space-y-4" data-testid="l1-registration">
       <Card variant="glass">
         <CardContent className="space-y-5 pt-6">
+          {showLinked && (
+            <div
+              data-testid="l1-reg-from-link"
+              className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+            >
+              <p className="flex gap-2">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
+                  aria-hidden
+                />
+                <span>
+                  This pair came from a link. Before you send anything, check
+                  both addresses with whoever sent it.
+                </span>
+              </p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 pl-6 text-xs">
+                <dt className="text-muted-foreground">Arbitrum One</dt>
+                <dd>{A}</dd>
+                <dt className="text-muted-foreground">Ethereum</dt>
+                <dd>{E}</dd>
+              </dl>
+              <div className="pl-6">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="l1-reg-from-link-own"
+                  onClick={dropLinkedPair}
+                  disabled={!!busy}
+                >
+                  Use my own pairing instead
+                </Button>
+              </div>
+            </div>
+          )}
           {setUpFor()}
           {findSafes()}
           {today && (

@@ -1088,6 +1088,64 @@ describe("pairing states", () => {
     await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
   });
 
+  describe("a pair from a link", () => {
+    const linkNotice = () => screen.queryByTestId("l1-reg-from-link");
+
+    it("says where it came from and prints both addresses", async () => {
+      mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+      renderPage();
+      expect(await status()).toBe("half");
+      expect((await screen.findByTestId("l1-reg-from-link")).textContent).toBe(
+        `This pair came from a link. Before you send anything, check both addresses with whoever sent it.Arbitrum OneConnected walletEthereum${OTHER}Use my own pairing instead`
+      );
+      expect(
+        JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
+      ).toEqual({ arbitrum: ALICE, ethereum: OTHER, fromLink: true });
+    });
+
+    it("says so again after the wallet switch", async () => {
+      sessionStorage.setItem(
+        STORAGE_KEYS.L1_PAIRING_DRAFT,
+        JSON.stringify({ arbitrum: ALICE, ethereum: OTHER, fromLink: true })
+      );
+      connect(OTHER);
+      renderPage();
+      expect(await status()).toBe("half");
+      expect(await screen.findByTestId("l1-reg-from-link")).toBeTruthy();
+    });
+
+    it("goes back to the wallet's own pairing on request", async () => {
+      mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+      renderPage();
+      fireEvent.click(await screen.findByTestId("l1-reg-from-link-own"));
+      expect(await status()).toBe("same");
+      expect(linkNotice()).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+    });
+
+    it("stops saying so once the pair is edited", async () => {
+      mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+      renderPage();
+      await screen.findByTestId("l1-reg-from-link");
+      await type("l1-reg-l1-voter", VOTER);
+      await waitFor(() => expect(shown("l1-reg-l1-voter")).toBe(VOTER));
+      expect(linkNotice()).toBeNull();
+      expect(
+        JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
+      ).toEqual({ arbitrum: ALICE, ethereum: VOTER });
+    });
+
+    it("isn't shown for a pair from the session that the user edited", async () => {
+      sessionStorage.setItem(
+        STORAGE_KEYS.L1_PAIRING_DRAFT,
+        JSON.stringify({ arbitrum: ALICE, ethereum: OTHER })
+      );
+      renderPage();
+      expect(await status()).toBe("half");
+      expect(linkNotice()).toBeNull();
+    });
+  });
+
   it("names the full Ethereum address on step 1 after the wallet switch from a link", async () => {
     // The link's pair came back from the session, so it no longer comes from the URL.
     sessionStorage.setItem(
@@ -1174,7 +1232,7 @@ describe("pairing states", () => {
     expect(shown("l1-reg-delegate")).toBe(SAFE);
     expect(
       JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-    ).toEqual({ arbitrum: SAFE, ethereum: VOTER });
+    ).toEqual({ arbitrum: SAFE, ethereum: VOTER, fromLink: true });
     expect(mocks.replace).toHaveBeenCalledWith("/delegates/l1-registration", {
       scroll: false,
     });
