@@ -27,8 +27,10 @@ import { toast } from "sonner";
 import {
   type Address,
   getAddress,
+  type Hex,
   isAddress,
   isAddressEqual,
+  isHash,
   parseAbi,
   zeroAddress,
 } from "viem";
@@ -60,6 +62,7 @@ import {
   Tile,
   ToDoRow,
 } from "@/components/l1-voting/registration/VotingChoice";
+import { TxLink } from "@/components/l1-voting/TxLink";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -620,8 +623,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     if (pairedNow) clearDraft();
   }, [pairedNow]);
 
-  // Display only: when the Arbitrum One side becomes visible on Ethereum, and whether it was
-  // removed. Everything the page acts on comes from the chains.
+  // Display only: when the Arbitrum One side becomes visible on Ethereum, whether it was removed,
+  // and the transactions behind done steps. Everything the page acts on comes from the chains.
   const { data: indexed, refetch: refetchIndexed } = useQuery({
     queryKey: ["l1-voting", "registration", arbitrum],
     queryFn: () => l1VotingApi.registration(arbitrum!),
@@ -1757,6 +1760,25 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const step2Done = sameWallet
     ? !pairing?.ethereumNames || isAddressEqual(pairing.ethereumNames, address)
     : !!pairing?.ethereumSideOk;
+  // A done row links the transaction that did it: the one sent from this page, else the indexer's
+  // record of the claim on screen. The indexer doesn't record delegations, so the delegate row
+  // links only one sent from this page.
+  const sentTx = (id: string) =>
+    states[id]?.phase === "done" ? states[id].hash : undefined;
+  const indexedTx = (claim: { txHash: Hex } | null | undefined) =>
+    claim && isHash(claim.txHash) ? claim.txHash : undefined;
+  const step1Tx = sentTx("name-ethereum") ?? indexedTx(indexedClaim);
+  const step2Tx =
+    sentTx("name-arbitrum") ??
+    indexedTx(
+      indexed?.l1Claimers?.find(
+        (c) =>
+          !!ethereum &&
+          isAddress(c.l1Address) &&
+          isAddressEqual(c.l1Address, ethereum)
+      )
+    );
+  const delegateTx = sentTx("delegate-to-arbitrum");
   const showStep1 = ready && !(sameWallet && step1Done) && !removed;
   const showStep2 =
     ready && ethereum !== zeroAddress && !(sameWallet && step2Done);
@@ -1831,9 +1853,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         className="text-xs text-muted-foreground"
         data-testid="l1-reg-l2-claim"
         data-names={arbitrumNamesNow ?? undefined}
+        hidden={step1Done && !step1Tx}
       >
         {step1Done ? (
-          "Done."
+          step1Tx && <TxLink hash={step1Tx} chainId={l2Id} />
         ) : arbitrumNamesNow ? (
           <>
             Today it names{" "}
@@ -2058,7 +2081,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           {A}
         </>
       ),
-      body: alreadyDelegated ? null : (
+      body: alreadyDelegated ? (
+        delegateTx && (
+          <p className="text-xs text-muted-foreground">
+            <TxLink hash={delegateTx} chainId={l2Id} />
+          </p>
+        )
+      ) : (
         <TxButton
           data-testid="l1-reg-delegate-to-arbitrum"
           size="sm"
@@ -2119,16 +2148,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         </>
       ),
       body: step2Done ? (
-        <p
-          className="text-xs text-muted-foreground"
-          data-testid="l1-reg-l1-claim"
-          data-names={pairing?.ethereumNames ?? undefined}
-        >
-          Done.
-          <span data-testid="l1-reg-l1-done" className="sr-only">
-            Done
-          </span>
-        </p>
+        step2Tx && (
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="l1-reg-l1-claim"
+            data-names={pairing?.ethereumNames ?? undefined}
+          >
+            <TxLink hash={step2Tx} chainId={l1Id} />
+          </p>
+        )
       ) : (
         <>
           <p
@@ -2517,7 +2545,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                     testId={r.testId}
                     optional={r.optional ? <Tag>Optional</Tag> : undefined}
                   >
-                    {r.done && r.key === "delegate" ? null : r.body}
+                    {r.body}
                   </ToDoRow>
                 ))}
               </ol>

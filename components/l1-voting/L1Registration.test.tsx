@@ -583,7 +583,16 @@ describe("pairing states", () => {
       })
     );
     await waitFor(async () => expect(await status()).toBe("paired"));
-    expect(screen.getByTestId("l1-reg-l1-done")).toBeTruthy();
+    // The done row says Done once, and links the transaction just sent.
+    const step2 = screen.getByTestId("l1-reg-step-ethereum");
+    expect(step2.getAttribute("data-state")).toBe("done");
+    expect(step2.textContent!.match(/Done/g)).toHaveLength(1);
+    expect(
+      within(step2)
+        .getByText(/View transaction/)
+        .closest("a")!
+        .getAttribute("href")
+    ).toBe(`https://etherscan.io/tx/${SENT_HASH}`);
     expect(screen.getByTestId("l1-reg-nothing").textContent).toBe(
       "Nothing to do. This pairing is set up."
     );
@@ -1643,6 +1652,12 @@ describe("pairing states", () => {
       ).toBe("done")
     );
     expect(screen.getByTestId("l1-reg-combine-done")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("l1-reg-step-delegate"))
+        .getByText(/View transaction/)
+        .closest("a")!
+        .getAttribute("href")
+    ).toBe(`https://arbiscan.io/tx/${SENT_HASH}`);
   });
 
   it("names in the power bar's legend only the parts it draws, each by what it is", async () => {
@@ -2336,8 +2351,16 @@ describe("pairing states", () => {
       fireEvent.click(screen.getByTestId("l1-reg-l2-submit"));
     });
     await waitFor(() =>
-      expect(screen.getByTestId("l1-reg-l2-claim").textContent).toBe("Done.")
+      expect(
+        screen
+          .getByTestId("l1-reg-l2-claim")
+          .querySelector("a")
+          ?.getAttribute("href")
+      ).toBe(`https://arbiscan.io/tx/${SENT_HASH}`)
     );
+    expect(
+      screen.getByTestId("l1-reg-step-arbitrum").textContent!.match(/Done/g)
+    ).toHaveLength(1);
     expect(screen.queryByTestId("l1-reg-step1-wait")).toBeNull();
   });
 
@@ -2381,6 +2404,76 @@ describe("pairing states", () => {
     });
     expect(mocks.registration).toHaveBeenCalled();
     expect(provable.textContent).toBe("Unknown");
+  });
+
+  it("links each done step's transaction from the indexer, on its own chain's explorer", async () => {
+    const L2_TX = `0x${"a2".repeat(32)}`;
+    const L1_TX = `0x${"a1".repeat(32)}`;
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    mocks.registration.mockResolvedValue({
+      l2Claim: {
+        l1Address: VOTER.toLowerCase(),
+        timestamp: 1_700_000_000,
+        txHash: L2_TX,
+      },
+      l2ClaimProvable: true,
+      l1Claimers: [
+        { l1Address: OTHER.toLowerCase(), txHash: `0x${"0f".repeat(32)}` },
+        { l1Address: VOTER.toLowerCase(), txHash: L1_TX },
+      ],
+    });
+    renderPage();
+    expect(await status()).toBe("paired");
+    const href = (testId: string) =>
+      within(screen.getByTestId(testId))
+        .getByText(/View transaction/)
+        .closest("a")!
+        .getAttribute("href");
+    await waitFor(() =>
+      expect(href("l1-reg-step-arbitrum")).toBe(
+        `https://arbiscan.io/tx/${L2_TX}`
+      )
+    );
+    expect(href("l1-reg-step-ethereum")).toBe(
+      `https://etherscan.io/tx/${L1_TX}`
+    );
+    for (const step of ["arbitrum", "ethereum"])
+      expect(
+        screen.getByTestId(`l1-reg-step-${step}`).textContent!.match(/Done/g)
+      ).toHaveLength(1);
+  });
+
+  it("doesn't link a done step to the indexer's record of another claim", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    // The indexer still has the Safe's claim before this one, and another wallet's claim on
+    // Ethereum; neither is the transaction behind the rows on screen.
+    mocks.registration.mockResolvedValue({
+      l2Claim: {
+        l1Address: OTHER.toLowerCase(),
+        timestamp: 1_700_000_000,
+        txHash: `0x${"a2".repeat(32)}`,
+      },
+      l2ClaimProvable: true,
+      l1Claimers: [
+        { l1Address: OTHER.toLowerCase(), txHash: `0x${"a1".repeat(32)}` },
+      ],
+    });
+    renderPage();
+    expect(await status()).toBe("paired");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(mocks.registration).toHaveBeenCalled();
+    expect(screen.queryByText(/View transaction/)).toBeNull();
+    // With nothing to link, step 1's line under the title is hidden, not an empty gap.
+    expect(screen.getByTestId("l1-reg-l2-claim").hidden).toBe(true);
+    expect(
+      screen.getByTestId("l1-reg-l2-claim").getAttribute("data-names")
+    ).toBe(VOTER);
   });
 
   it("lets a wallet named by several Arbitrum One addresses pick one", async () => {
