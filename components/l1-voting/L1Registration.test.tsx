@@ -21,7 +21,8 @@ const L2_MAPPING = getAddress("0x00000000000000000000000000000000000d0e12");
 const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
 const ALICE_SIG = `0x${"aa".repeat(64)}1b` as Hex;
 const BOB_SIG = `0x${"bb".repeat(64)}1c` as Hex;
-const SERVICE = "https://safe.test";
+// Safe's hosted service on Arbitrum One: off the local chains the env can't name another.
+const SERVICE = "https://safe-transaction-arbitrum.safe.global";
 
 const safeState: SafeTxState = {
   safe: SAFE,
@@ -178,7 +179,6 @@ describe("L1Registration Safe paths", () => {
   });
 
   it("proposes to the service with an EIP-712 signature on the L2's domain", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch
       .mockResolvedValueOnce(json(404, { detail: "Not found." }))
       .mockResolvedValueOnce(json(201))
@@ -227,7 +227,6 @@ describe("L1Registration Safe paths", () => {
   });
 
   it("lets another owner confirm, then executes with the merged signatures", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     const bobOnly = json(200, {
       confirmations: [{ owner: BOB, signature: BOB_SIG, signatureType: "EOA" }],
     });
