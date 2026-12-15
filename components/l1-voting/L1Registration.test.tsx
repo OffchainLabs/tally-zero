@@ -1,9 +1,5 @@
 // @vitest-environment jsdom
-import {
-  focusManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -43,8 +39,6 @@ const MIRROR = addr(0x3);
 const TOKEN = addr(0x70);
 /** What Safe{Wallet} answers a transaction with: its queue's hash, not a transaction. */
 const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
-// Safe's hosted service on Arbitrum One, which Find my Safes reads.
-const SERVICE = "https://api.safe.global/tx-service/arb1";
 /** The hash the wallet sends, and the hash mined after a speed-up. */
 const SENT_HASH = `0x${"cd".repeat(32)}` as Hex;
 const REPRICED_HASH = `0x${"ef".repeat(32)}` as Hex;
@@ -264,12 +258,6 @@ vi.mock("wagmi", () => ({
   useWriteContract: () => ({ writeContractAsync: mocks.writeContractAsync }),
 }));
 
-function json(status: number, body?: unknown) {
-  return new Response(body === undefined ? null : JSON.stringify(body), {
-    status,
-  });
-}
-
 function connect(address: Address) {
   mocks.account.address = address;
 }
@@ -308,11 +296,6 @@ async function type(testId: string, value: string) {
   if (!input()) fireEvent.click(opener()!);
   fireEvent.change(input()!, { target: { value } });
   fireEvent.click(screen.getByTestId(`${testId}-continue`));
-}
-
-/** Asks the Safe Transaction Service for this wallet's Safes, as a user does with a click. */
-async function findSafes() {
-  fireEvent.click(await screen.findByTestId("l1-reg-find-safes"));
 }
 
 /** A row of the "Voting power from" list, by the Arbitrum One address it uses. */
@@ -467,35 +450,22 @@ describe("pairing states", () => {
     );
   });
 
-  it("preselects the Safe a signed-in owner is acting as, on what the Safe names", async () => {
+  it("opens a signer on its own pairing, with no Safe to set up, even signed in acting as the Safe", async () => {
     mocks.actingAs = SAFE.toLowerCase();
+    mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     renderPage();
-    expect(await status()).toBe("half");
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(await status()).toBe("same");
+    expect(shown("l1-reg-delegate")).toBe(ALICE);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
+    expect(screen.queryByTestId("l1-reg-find-safes")).toBeNull();
     expect(
-      screen
-        .getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-        .getAttribute("aria-checked")
-    ).toBe("true");
-  });
-
-  it("acting as a Safe that names nobody, leaves its Ethereum side to choose", async () => {
-    mocks.actingAs = SAFE.toLowerCase();
-    renderPage();
-    await waitFor(() =>
-      expect(voters().map((v) => v.ethereum)).toEqual(["", ALICE])
-    );
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    // "None yet" is today's, and stays picked until the owner picks a voting wallet.
-    expect(voters()[0]).toMatchObject({ checked: true });
-    expect(voters()[0]!.text).toMatch(/^None yetCurrent/);
-    expect(todayText()).toMatch(
-      /names no Ethereum wallet, so its voting power isn't used on Ethereum\./
-    );
-    expect(screen.queryByTestId("l1-reg-status")).toBeNull();
-    expect(screen.queryByTestId("l1-reg-steps")).toBeNull();
+      document.querySelector(
+        `[data-testid="l1-reg-source"][data-arbitrum="${SAFE}"]`
+      )
+    ).toBeNull();
+    expect(screen.queryByText(/signers?$/)).toBeNull();
   });
 
   it("says so when the wallet's own claims can't be read, instead of showing a fresh pair", async () => {
@@ -1071,171 +1041,10 @@ describe("pairing states", () => {
     ).toEqual({ arbitrum: OTHER, ethereum: OTHER });
   });
 
-  it("a Safe owner picks whose voting to set up: its own or the Safe's", async () => {
-    mocks.sessionSafes = [SAFE.toLowerCase()];
-    chain.votes.set(
-      ALICE.toLowerCase(),
-      BigInt(601) * BigInt(10) ** BigInt(24)
-    );
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    renderPage();
-    expect(await status()).toBe("same");
-    const own = await screen.findByTestId(
-      `l1-reg-whose-${ALICE.toLowerCase()}`
-    );
-    const safe = screen.getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`);
-    expect(own.getAttribute("aria-checked")).toBe("true");
-    expect(safe.getAttribute("aria-checked")).toBe("false");
-    expect(own.textContent).toBe("This wallet");
-    expect(safe.textContent).toMatch(/^Safe 0x5afe/i);
-    // The amounts are in the list it picks from.
-    await waitFor(async () =>
-      expect((await source(ALICE)).textContent).toMatch(/601M ARB$/)
-    );
-    expect((await source(SAFE)).textContent).toMatch(
-      /You are 1 of 2 signers5M ARB$/
-    );
-
-    fireEvent.click(safe);
-    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
-    expect(await status()).toBe("half");
-    // The same button: the card switched without dropping to the loading skeleton.
-    expect(safe.isConnected).toBe(true);
-    expect(safe.getAttribute("aria-checked")).toBe("true");
-
-    fireEvent.click(screen.getByTestId(`l1-reg-whose-${ALICE.toLowerCase()}`));
-    await waitFor(async () => expect(await status()).toBe("same"));
-    expect(shown("l1-reg-delegate")).toBe(ALICE);
-  });
-
-  it('picks no one under "Set up voting for" for a pair whose Arbitrum One side is a third address', async () => {
-    mocks.sessionSafes = [SAFE.toLowerCase()];
-    mocks.params = new URLSearchParams({ arbitrum: OTHER, ethereum: ALICE });
-    renderPage();
-    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(OTHER));
-    const own = await screen.findByTestId(
-      `l1-reg-whose-${ALICE.toLowerCase()}`
-    );
-    const safe = screen.getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`);
-    expect(own.getAttribute("aria-checked")).toBe("false");
-    expect(safe.getAttribute("aria-checked")).toBe("false");
-    // Voting with its Safe's voting power, the wallet is still the one set up.
-    fireEvent.click(await source(SAFE));
-    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
-    expect(
-      screen
-        .getByTestId(`l1-reg-whose-${ALICE.toLowerCase()}`)
-        .getAttribute("aria-checked")
-    ).toBe("true");
-  });
-
-  it("sends nothing to the Safe Transaction Service until asked to find this wallet's Safes", async () => {
-    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
-    renderPage();
-    expect(await status()).toBe("same");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(mocks.fetch).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
-    expect(screen.getByTestId("l1-reg-find-safes-note").textContent).toBe(
-      "Looks for Safes that list this wallet as a signer. This sends this wallet's address to the Safe Transaction Service."
-    );
-
-    await findSafes();
-    expect(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    ).toBeTruthy();
-    expect(mocks.fetch).toHaveBeenCalledTimes(1);
-    expect(mocks.fetch.mock.calls[0]![0]).toBe(
-      `${SERVICE}/api/v1/owners/${ALICE}/safes/`
-    );
-    expect((await source(SAFE)).textContent).toMatch(/You are 1 of 2 signers/);
-    // Found: the picker lists them, and the control goes.
-    expect(screen.queryByTestId("l1-reg-find-safes")).toBeNull();
-  });
-
-  it("doesn't send another wallet's address until that wallet asks", async () => {
-    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const page = () => (
-      <QueryClientProvider client={client}>
-        <L1Registration />
-      </QueryClientProvider>
-    );
-    const view = render(page());
-    await findSafes();
-    expect(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    ).toBeTruthy();
-
-    connect(BOB);
-    view.rerender(page());
-    expect(await screen.findByTestId("l1-reg-find-safes")).toBeTruthy();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
-    expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
-      `${SERVICE}/api/v1/owners/${ALICE}/safes/`,
-    ]);
-
-    await findSafes();
-    expect(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    ).toBeTruthy();
-    expect(mocks.fetch).toHaveBeenLastCalledWith(
-      `${SERVICE}/api/v1/owners/${BOB}/safes/`
-    );
-  });
-
-  it("says when Arbitrum One didn't confirm the Safes the service lists, and lets it run again", async () => {
-    mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
-    mocks.failOwners = true;
-    renderPage();
-    await findSafes();
-    expect(
-      (await screen.findByTestId("l1-reg-find-safes-unconfirmed")).textContent
-    ).toBe(
-      "Couldn't confirm on Arbitrum One that this wallet signs for the Safes the service lists."
-    );
-    expect(screen.queryByTestId("l1-reg-find-safes-none")).toBeNull();
-
-    mocks.failOwners = false;
-    await findSafes();
-    expect(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    ).toBeTruthy();
-    expect(screen.queryByTestId("l1-reg-find-safes-unconfirmed")).toBeNull();
-    expect(mocks.fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it("says when the Safe lookup found none", async () => {
-    mocks.fetch.mockImplementation(async () => json(200, { safes: [] }));
-    // With a Safe service to ask, a Safe the indexer has paired isn't checked for ownership.
-    mocks.registrations.mockResolvedValue([
-      { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
-    ]);
-    renderPage();
-    await findSafes();
-    expect(
-      (await screen.findByTestId("l1-reg-find-safes-none")).textContent
-    ).toBe("Found no Safes that list this wallet as a signer.");
-    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
-  });
-
-  it("offers no Safe the wallet doesn't own, and no picker without one", async () => {
-    const notOwned = getAddress("0x5afe00000000000000000000000000000000cafe");
-    chain.code.set(notOwned.toLowerCase(), "0x6080");
-    chain.owners.set(notOwned.toLowerCase(), [BOB]);
-    mocks.sessionSafes = [notOwned.toLowerCase()];
-    renderPage();
-    expect(await status()).toBe("same");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
-  });
-
   it("lets a wallet with voting power of its own pick another source, and shows what each uses", async () => {
-    mocks.sessionSafes = [SAFE.toLowerCase()];
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: SAFE.toLowerCase(), l1Address: ALICE.toLowerCase() },
+    ]);
     chain.votes.set(
       ALICE.toLowerCase(),
       BigInt(601) * BigInt(10) ** BigInt(24)
@@ -1257,7 +1066,7 @@ describe("pairing states", () => {
       )
     );
     const safe = await source(SAFE);
-    expect(safe.textContent).toMatch(/You are 1 of 2 signers5M ARB$/);
+    expect(safe.textContent).toMatch(/Named this wallet5M ARB$/);
 
     fireEvent.click(safe);
     expect(await status()).toBe("half");
@@ -1295,9 +1104,8 @@ describe("pairing states", () => {
     expect(screen.getByTestId("l1-reg-nothing")).toBeTruthy();
   });
 
-  it("offers to combine the wallet's own ARB with the Safe's, and says what that moves", async () => {
+  it("offers to combine the wallet's own ARB with a Safe it typed in, and says what that moves", async () => {
     const M = BigInt(10) ** BigInt(24);
-    mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
     chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
     chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
@@ -1309,7 +1117,7 @@ describe("pairing states", () => {
         /80M ARB you hold \+ 20M ARB delegated to you by others100M ARB$/
       )
     );
-    fireEvent.click(await source(SAFE));
+    await type("l1-reg-delegate", SAFE);
     // Not combined until ticked.
     const combine = await screen.findByTestId("l1-reg-combine");
     expect(screen.queryByTestId("l1-reg-step-delegate")).toBeNull();
@@ -1371,40 +1179,15 @@ describe("pairing states", () => {
 
   describe("offers to delegate the ARB the wallet holds only to an address the user chose", () => {
     const HINT =
-      'This Safe has other signers. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".';
+      'To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".';
     const holdsArb = () => {
       const M = BigInt(10) ** BigInt(24);
       chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
       chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
       chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
-      mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
     };
 
-    it("not for a found Safe with other signers: it says how", async () => {
-      holdsArb();
-      renderPage();
-      await status();
-      await findSafes();
-      fireEvent.click(await source(SAFE));
-      expect(
-        (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
-      ).toBe(HINT);
-      expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
-      expect(screen.queryByTestId("l1-reg-step-delegate")).toBeNull();
-    });
-
-    it("for a found Safe the wallet signs for alone", async () => {
-      holdsArb();
-      chain.owners.set(SAFE.toLowerCase(), [ALICE]);
-      renderPage();
-      await status();
-      await findSafes();
-      fireEvent.click(await source(SAFE));
-      expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
-      expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
-    });
-
-    it("not for a Safe this wallet is not a signer of: it says how", async () => {
+    it("not for a Safe that only named the wallet: it says how", async () => {
       const M = BigInt(10) ** BigInt(24);
       connect(VOTER);
       chain.votes.set(VOTER.toLowerCase(), BigInt(100) * M);
@@ -1418,10 +1201,8 @@ describe("pairing states", () => {
       await status();
       fireEvent.click(await source(SAFE));
       expect(
-        (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
-      ).toBe(
-        'This wallet is not a signer of this Safe. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
-      );
+        (await screen.findByTestId("l1-reg-combine-hint")).textContent
+      ).toBe(HINT);
       expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
     });
 
@@ -1435,10 +1216,8 @@ describe("pairing states", () => {
       await status();
       fireEvent.click(await source(OTHER));
       expect(
-        (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
-      ).toBe(
-        'To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
-      );
+        (await screen.findByTestId("l1-reg-combine-hint")).textContent
+      ).toBe(HINT);
       expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
     });
 
@@ -1449,42 +1228,14 @@ describe("pairing states", () => {
       await type("l1-reg-delegate", OTHER);
       await waitFor(() => expect(shown("l1-reg-delegate")).toBe(OTHER));
       expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
-      expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
-    });
-
-    it("drops a tick made for a Safe once the page stops offering it", async () => {
-      holdsArb();
-      chain.owners.set(SAFE.toLowerCase(), [ALICE]);
-      renderPage();
-      await status();
-      await findSafes();
-      fireEvent.click(await source(SAFE));
-      fireEvent.click(
-        within(await screen.findByTestId("l1-reg-combine")).getByRole(
-          "checkbox"
-        )
-      );
-      expect(screen.getByTestId("l1-reg-step-delegate")).toBeTruthy();
-
-      // Elsewhere the Safe adds a signer and needs both; the page refetches on focus.
-      chain.owners.set(SAFE.toLowerCase(), [ALICE, BOB]);
-      chain.thresholds.set(SAFE.toLowerCase(), 2);
-      try {
-        act(() => {
-          focusManager.setFocused(false);
-          focusManager.setFocused(true);
-        });
-        await screen.findByTestId("l1-reg-combine-other-signers");
-      } finally {
-        focusManager.setFocused(undefined);
-      }
-      expect(screen.queryByTestId("l1-reg-step-delegate")).toBeNull();
-      expect(screen.queryByTestId("l1-reg-delegate-to-arbitrum")).toBeNull();
+      expect(screen.queryByTestId("l1-reg-combine-hint")).toBeNull();
     });
   });
 
   it("offers nothing to delegate when the wallet's ARB already goes to someone else", async () => {
-    mocks.sessionSafes = [SAFE.toLowerCase()];
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: SAFE.toLowerCase(), l1Address: ALICE.toLowerCase() },
+    ]);
     chain.balances.set(ALICE.toLowerCase(), BigInt(10) ** BigInt(24));
     chain.delegatesTo.set(ALICE.toLowerCase(), BOB);
     chain.l2.set(SAFE.toLowerCase(), ALICE);
@@ -1575,7 +1326,9 @@ describe("pairing states", () => {
 
   it("marks combining done when all the wallet's voting power went to the Safe", async () => {
     const M = BigInt(10) ** BigInt(24);
-    mocks.sessionSafes = [SAFE.toLowerCase()];
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: SAFE.toLowerCase(), l1Address: ALICE.toLowerCase() },
+    ]);
     // It holds 80M and delegates all of it to the Safe; nobody delegates to it.
     chain.votes.set(ALICE.toLowerCase(), BigInt(0));
     chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
@@ -1594,15 +1347,16 @@ describe("pairing states", () => {
     ).toBe("done");
   });
 
-  it("says so when a Safe's claim can't be read, instead of saying it names nobody", async () => {
-    mocks.actingAs = SAFE.toLowerCase();
+  it("says so when a connected Safe's claim can't be read, instead of saying it names nobody", async () => {
+    connect(SAFE);
+    mocks.params = new URLSearchParams({ arbitrum: SAFE });
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     mocks.failClaimed = (_, who) => who.toLowerCase() === SAFE.toLowerCase();
     renderPage();
     expect(
       (await screen.findByTestId("l1-reg-arbitrum-claim-error")).textContent
     ).toMatch(
-      /^Couldn't read what 0x5afe.* names on Arbitrum One: RPC rate limited/i
+      /^Couldn't read what Connected wallet names on Arbitrum One: RPC rate limited/i
     );
     expect(screen.queryByTestId("l1-reg-today")).toBeNull();
     expect(voters().some((v) => /Current/.test(v.text ?? ""))).toBe(false);
@@ -1851,7 +1605,6 @@ describe("pairing states", () => {
 
   it("lists three addresses that named this wallet at a time, most voting power first", async () => {
     const M = BigInt(10) ** BigInt(24);
-    mocks.sessionSafes = [SAFE.toLowerCase()];
     const namers = Array.from({ length: 30 }, (_, i) => addr(0x10000 + i));
     mocks.registrations.mockResolvedValue(
       namers.map((n) => ({ l2Delegate: n, l1Address: ALICE }))
@@ -1867,22 +1620,21 @@ describe("pairing states", () => {
         .getAllByTestId("l1-reg-source")
         .map((row) => row.getAttribute("data-arbitrum"));
     await waitFor(() =>
-      expect(rows()).toEqual([ALICE, namers[29], namers[5], namers[1], SAFE])
+      expect(rows()).toEqual([ALICE, namers[29], namers[5], namers[1]])
     );
     await waitFor(async () =>
       expect((await source(namers[29]!)).textContent).toMatch(/9M ARB$/)
     );
-    expect((await source(SAFE)).textContent).toMatch(/5M ARB$/);
     expect(screen.getByTestId("l1-reg-named-by-note").textContent).toBe(
       '"Named this wallet" proves nothing: any Arbitrum One address can name any Ethereum address. Pick one only if you know who runs it.'
     );
     const more = screen.getByTestId("l1-reg-named-by-more");
     expect(more.textContent).toBe("Show more (27 not shown)");
     fireEvent.click(more);
-    await waitFor(() => expect(rows()).toHaveLength(8));
+    await waitFor(() => expect(rows()).toHaveLength(7));
     while (screen.queryByTestId("l1-reg-named-by-more"))
       fireEvent.click(screen.getByTestId("l1-reg-named-by-more"));
-    await waitFor(() => expect(rows()).toHaveLength(32));
+    await waitFor(() => expect(rows()).toHaveLength(31));
     expect(rows()[30]).toBe(namers[0]);
     await waitFor(async () =>
       expect((await source(namers[1]!)).textContent).toMatch(/5M ARB$/)
@@ -1890,23 +1642,16 @@ describe("pairing states", () => {
     expect((await source(namers[0]!)).textContent).not.toMatch(/ARB/);
   });
 
-  it("an owner acts for its Safe once another wallet votes with it: the Safe's side is fixed", async () => {
+  it("keeps a signer's wallet as itself when its Safe is on the Arbitrum One side", async () => {
     connect(ALICE);
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
-    // ALICE votes with the Safe's voting power: the list of sources stays.
     await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
-    expect(screen.getByTestId("l1-reg-delegate-change")).toBeTruthy();
-    // Another wallet votes with it: ALICE sets it up as the Safe's owner.
-    await type("l1-reg-l1-voter", VOTER);
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    await waitFor(() =>
-      expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull()
-    );
-    expect(screen.getByText("You are 1 of 2 signers")).toBeTruthy();
     expect(await screen.findByTestId("l1-reg-safe-handoff")).toBeTruthy();
+    expect(shown("l1-reg-l1-voter")).toBe(ALICE);
+    expect(screen.getByTestId("l1-reg-delegate-change")).toBeTruthy();
+    expect(screen.queryByText(/signers?$/)).toBeNull();
   });
 });
 
@@ -1915,7 +1660,6 @@ describe("Safe steps", () => {
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
-    await type("l1-reg-l1-voter", VOTER);
     const handoff = await screen.findByTestId("l1-reg-safe-handoff");
     expect(handoff.textContent).toMatch(
       /^Next: connect .* from Safe\{Wallet\}/

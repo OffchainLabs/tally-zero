@@ -1,12 +1,7 @@
 "use client";
 
 import { useAppKit } from "@reown/appkit/react";
-import {
-  keepPreviousData,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
@@ -74,26 +69,17 @@ import {
 } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
-import {
-  isLocalChainsEnabled,
-  l1VotingChainId,
-  l2ChainId,
-} from "@/config/chains";
+import { l1VotingChainId, l2ChainId } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
-import { useSiwe } from "@/hooks/use-siwe";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { l1VotingApi } from "@/lib/l1-voting/api";
 import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI, SAFE_WALLET, safeAppHref } from "@/lib/l1-voting/safe";
-import {
-  safeTxServiceClient,
-  safeTxServiceUrl,
-} from "@/lib/l1-voting/safe-tx-service";
 import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import {
   ARBITRUM_CONFIRMATION_DAYS,
@@ -120,10 +106,6 @@ type Pair = { arbitrum: string; ethereum: string };
 /** A pair kept in the session. `fromLink`: it came from a link and hasn't been edited since. */
 type Draft = Pair & { fromLink?: true };
 
-/** Safes checked for ownership at once (two Arbitrum One reads each). */
-const SAFE_CHECK_BATCH = 5;
-/** Safes listed before "Show more". */
-const SAFES_SHOWN = 10;
 /**
  * Addresses that named this wallet listed before "Show more", most voting power first. Anyone can
  * name any address, so the list stays short.
@@ -131,13 +113,6 @@ const SAFES_SHOWN = 10;
 const NAMED_BY_SHOWN = 3;
 /** The tag on a source that named this wallet as its Ethereum address. */
 const NAMED_THIS_WALLET = "Named this wallet";
-
-/** The tag on a Safe this wallet signs for, given how many signers it has. */
-function signersText(signers: number): string {
-  return signers === 1
-    ? "You are its only signer"
-    : `You are 1 of ${signers} signers`;
-}
 
 const asAddress = (value: string | null | undefined): Address | null =>
   value && isAddress(value) ? getAddress(value) : null;
@@ -267,9 +242,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ensureL1 = useEnsureChain(l1Id);
   const ensureL2 = useEnsureChain(l2Id);
   const { writeContractAsync } = useWriteContract();
-  // Signed in acting as a Safe: that Safe is the Arbitrum One address this owner is here for.
-  // The session also lists the Safes the signer is known to own.
-  const { actingAs, session } = useSiwe();
 
   // The connected wallet's own claims and the indexer's suggestions, for the default pair.
   const ownEthereumSide = useQuery({
@@ -337,8 +309,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   });
   const [userPair, setUserPair] = useState<Pair | null>(linkPair);
   // The pair saved by an earlier wallet. It comes back on load only for one of its two addresses
-  // (the wallet switch between step 1 and step 2). An owner of its Arbitrum One Safe gets it back
-  // by picking that Safe under "Whose votes?". Any other wallet opens on its own pairing.
+  // (the wallet switch between step 1 and step 2). Any other wallet opens on its own pairing.
   const [draft, setDraft] = useState<Draft | null>(() =>
     linkPair ? null : loadDraft()
   );
@@ -347,106 +318,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const [linked, setLinked] = useState<Pair | null>(
     () => linkPair ?? (draft?.fromLink ? draft : null)
   );
-  const draftArbitrum = asAddress(draft?.arbitrum);
   const draftHasWallet =
     !!draft &&
     [draft.arbitrum, draft.ethereum].some(
       (side) => isAddress(side) && isAddressEqual(side, address)
     );
-  // Safes this wallet may own, from: the Safe Transaction Service's list for this owner, asked only
-  // after "Find my Safes" (it sends the service this wallet's address); the session's Safes, the one acted as, and the saved pair's; and, where there's no hosted service
-  // to ask (the local chains), every Arbitrum One address that has paired. Each is offered under
-  // "Whose Arbitrum One voting power?" only once Arbitrum One confirms this wallet is an owner.
-  const safeService = useMemo(() => {
-    const url = safeTxServiceUrl(l2Id);
-    return url ? safeTxServiceClient(url) : null;
-  }, [l2Id]);
-  // In memory only. The flow remounts for each wallet, so another wallet starts unasked.
-  const [findSafesAsked, setFindSafesAsked] = useState(false);
-  const serviceSafes = useQuery({
-    queryKey: ["l1-voting", "service-safes", l2Id, address],
-    queryFn: () => safeService!.safesOf(address),
-    enabled: !!safeService && findSafesAsked,
-    staleTime: 60_000,
-    retry: false,
-  });
-  // A list cached from an earlier click on this wallet counts only after a new one.
-  const serviceSafesList = findSafesAsked ? serviceSafes.data : undefined;
-  const pairedAddresses = useMemo(
-    () =>
-      isLocalChainsEnabled() || !safeService
-        ? (registrations.data ?? []).map((r) => r.l2Delegate)
-        : [],
-    [registrations.data, safeService]
-  );
-  const safeCandidates = useMemo(() => {
-    const out: Address[] = [];
-    for (const value of [
-      ...(serviceSafesList ?? []),
-      ...(session?.safes ?? []),
-      actingAs,
-      draft?.arbitrum,
-      ...pairedAddresses,
-    ]) {
-      const safe = asAddress(value);
-      if (!safe || isAddressEqual(safe, address)) continue;
-      if (!out.some((a) => isAddressEqual(a, safe))) out.push(safe);
-    }
-    return out;
-  }, [
-    serviceSafesList,
-    session?.safes,
-    actingAs,
-    draft?.arbitrum,
-    pairedAddresses,
-    address,
-  ]);
-  const ownedSafes = useQuery({
-    queryKey: ["l1-voting", "owned-safes", address, safeCandidates],
-    queryFn: async () => {
-      // How many signers the Safe has, if this wallet is one of them.
-      const signersIfOwned = async (safe: Address) => {
-        try {
-          if (signsWithOwnKey(await l2!.getCode({ address: safe })))
-            return null;
-          const value = await l2!.readContract({
-            address: safe,
-            abi: SAFE_ABI,
-            functionName: "getOwners",
-          });
-          return Array.isArray(value) &&
-            value.some((o) => isAddress(o) && isAddressEqual(o, address))
-            ? value.length
-            : null;
-        } catch {
-          // A Safe that can't be read isn't offered.
-          return null;
-        }
-      };
-      // A few at a time: the service's list for an owner has no cap.
-      const owned: { safe: Address; signers: number }[] = [];
-      for (let i = 0; i < safeCandidates.length; i += SAFE_CHECK_BATCH) {
-        const batch = safeCandidates.slice(i, i + SAFE_CHECK_BATCH);
-        const results = await Promise.all(batch.map(signersIfOwned));
-        batch.forEach((safe, j) => {
-          const signers = results[j];
-          if (signers) owned.push({ safe, signers });
-        });
-      }
-      return owned;
-    },
-    enabled: !!l2 && safeCandidates.length > 0,
-    retry: false,
-    // A new candidate list keeps the Safes already confirmed listed while it's checked.
-    placeholderData: keepPreviousData,
-  });
-  const safes = useMemo(
-    () => (ownedSafes.data ?? []).map((o) => o.safe),
-    [ownedSafes.data]
-  );
-  const signersOf = (safe: Address) =>
-    ownedSafes.data?.find((o) => isAddressEqual(o.safe, safe))?.signers;
-  const [safesShown, setSafesShown] = useState(SAFES_SHOWN);
   const [namedByShown, setNamedByShown] = useState(NAMED_BY_SHOWN);
   // "Also delegate the ARB you hold": ticked for this Arbitrum One address, so picking another
   // source unticks it.
@@ -515,18 +391,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ownArbitrumCode.data,
     address,
   ]);
-  // "Whose votes?": the Arbitrum One address picked there (the wallet itself or a Safe it owns),
-  // undefined until a pick. Before one, a Safe acted as is preselected.
-  const [picked, setPicked] = useState<Address | undefined>(undefined);
-  const actingSafe = asAddress(actingAs);
-  const forSafe =
-    picked !== undefined
-      ? isAddressEqual(picked, address)
-        ? null
-        : picked
-      : actingSafe && !isAddressEqual(actingSafe, address)
-        ? actingSafe
-        : null;
   const l2ClaimQuery = (who: Address | null) => ({
     queryKey: ["l1-voting", "l2-claim", who],
     queryFn: () =>
@@ -537,40 +401,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         args: [who!],
       }) as Promise<Address>,
   });
-  const safeClaim = useQuery({
-    ...l2ClaimQuery(forSafe),
-    enabled: !!l2 && !!forSafe,
-  });
-  // A Safe opens on the Ethereum address it names today, so the page shows where it stands; else
-  // on the side saved for it; else the Ethereum side is still to choose.
-  const safePair = useMemo((): Pair | null => {
-    if (!forSafe || safeClaim.isPending) return null;
-    const named = safeClaim.isSuccess ? nonZero(safeClaim.data) : null;
-    if (named) return { arbitrum: forSafe, ethereum: named };
-    if (
-      draft &&
-      draftArbitrum &&
-      isAddressEqual(draftArbitrum, forSafe) &&
-      isAddress(draft.ethereum)
-    )
-      return { arbitrum: forSafe, ethereum: draft.ethereum };
-    return { arbitrum: forSafe, ethereum: "" };
-  }, [
-    forSafe,
-    safeClaim.isPending,
-    safeClaim.isSuccess,
-    safeClaim.data,
-    draft,
-    draftArbitrum,
-  ]);
-  const restored = draftHasWallet && picked === undefined ? draft : null;
-  const chosenPair =
-    userPair ??
-    (picked !== undefined
-      ? forSafe
-        ? safePair
-        : defaultPair
-      : (restored ?? (forSafe ? safePair : defaultPair)));
+  const restored = draftHasWallet ? draft : null;
+  const chosenPair = userPair ?? restored ?? defaultPair;
   // The wallet on both sides means "votes with its own voting power", which needs its own key on
   // Ethereum. A contract wallet (a Safe) has none there, so its Ethereum side is still to choose.
   const bothWallet =
@@ -598,21 +430,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     setDraft(null);
     setLinked(null);
     setUserPair({ arbitrum: address, ethereum: address });
-    setChoosing(null);
-    setTyped("");
-  };
-  // A Safe's claim is read before switching to it, so the card changes in one step instead of
-  // dropping to the loading skeleton.
-  const [picking, setPicking] = useState(false);
-  const pick = async (option: Address) => {
-    if (!isAddressEqual(option, address) && l2) {
-      setPicking(true);
-      await queryClient.fetchQuery(l2ClaimQuery(option)).catch(() => undefined);
-      setPicking(false);
-    }
-    setUserPair(null);
-    setLinked(null);
-    setPicked(option);
     setChoosing(null);
     setTyped("");
   };
@@ -683,7 +500,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
 
-  // The Arbitrum One side's owners if it's a Safe (none for an EOA): an owner acts for it.
+  // The Arbitrum One side's owners if it's a Safe (none for an EOA): that tells a Safe, which is
+  // connected from Safe{Wallet}, from a contract this page can't drive.
   const {
     data: owners,
     isLoading: ownersLoading,
@@ -703,26 +521,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     enabled: !!l2 && !!arbitrum,
     retry: false,
   });
-  // Whether this wallet's signature alone executes for the Safe on screen. Read only for the one
-  // picked, and only when this wallet is one of several owners: a sole owner's threshold is 1.
-  const arbitrumThreshold = useQuery({
-    queryKey: ["l1-voting", "safe-threshold", arbitrum],
-    queryFn: async () =>
-      Number(
-        await l2!.readContract({
-          address: arbitrum!,
-          abi: SAFE_ABI,
-          functionName: "getThreshold",
-        })
-      ),
-    enabled:
-      !!l2 &&
-      !!arbitrum &&
-      !!owners &&
-      owners.length > 1 &&
-      owners.some((o) => isAddress(o) && isAddressEqual(o, address)),
-    retry: false,
-  });
 
   // The ARB token on Arbitrum One, from the pin (checked against Ethereum when the page loaded).
   const token = deployment.l2Token;
@@ -737,7 +535,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       }),
     enabled: !!l2 && !!arbitrum,
   });
-  // The wallet's own voting power, and each owned Safe's, for "Whose votes?" and the step 2 note.
+  // The wallet's own voting power, for its own source and the step 2 note.
   const { data: ownVotes } = useQuery({
     queryKey: ["l1-voting", "votes-now", token, address],
     queryFn: () =>
@@ -820,18 +618,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             : todayStatus === "paired" || todayStatus === "signing",
       }
     : null;
-  // The Safes listed: the first ones found, and always the one on screen. "Show more" lists more.
-  const shownSafes = useMemo(
-    () =>
-      safes.filter(
-        (safe, i) =>
-          i < safesShown ||
-          (!!arbitrum && isAddressEqual(safe, arbitrum)) ||
-          (!!forSafe && isAddressEqual(safe, forSafe))
-      ),
-    [safes, safesShown, arbitrum, forSafe]
-  );
-  const hiddenSafes = safes.length - shownSafes.length;
   // Voting power now of every address that named this wallet, in one call, to list the ones with
   // the most first. Unread ones go last; if the call fails, the indexer's order stays.
   const { data: namedByVotes } = useQuery({
@@ -878,14 +664,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       ),
     [sortedNamedBy, namedByShown, arbitrum]
   );
-  // Voting power now of every address the page lists: the Safes this wallet owns and the addresses
-  // that named it.
-  const listed = useMemo(() => {
-    const out: Address[] = [];
-    for (const a of [...shownSafes, ...shownNamedBy])
-      if (!out.some((b) => isAddressEqual(a, b))) out.push(a);
-    return out;
-  }, [shownSafes, shownNamedBy]);
+  // Voting power now of every address the page lists: the addresses that named this wallet.
+  const listed = shownNamedBy;
   // One read per address: one that fails leaves only its own amount blank.
   const listedVotes = useQueries({
     queries: listed.map((a) => ({
@@ -1068,18 +848,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   }
 
   const status = pairing?.status;
-  const isOwner = !!owners && owners.some((o) => isAddressEqual(o, address));
   const arbitrumIsWallet = !!arbitrum && isAddressEqual(arbitrum, address);
   const ethereumIsWallet = !!ethereum && isAddressEqual(ethereum, address);
-  // Set up for a Safe (picked under "Set up voting for", signed in acting as it, or as its owner
-  // for another Ethereum wallet): the page acts for its Arbitrum One side. An owner picking the Safe
-  // as the voting power source for itself doesn't: the wallet votes.
-  const actsForArbitrum =
-    !!arbitrum &&
-    !arbitrumIsWallet &&
-    ((!!actingSafe && isAddressEqual(actingSafe, arbitrum)) ||
-      (!!forSafe && isAddressEqual(forSafe, arbitrum)) ||
-      (isOwner && !ethereumIsWallet));
   const sameWallet = arbitrumIsWallet && ethereumIsWallet;
   // "Broken" and "Signs per proposal" come from the Ethereum side's own claim, which any address
   // can send. They show only when this wallet is that side; otherwise the pair is half done.
@@ -1087,19 +857,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     !ethereumIsWallet && (status === "broken" || status === "signing")
       ? "half"
       : status;
-  // Signers of the Safe on screen this wallet acts for, from its owners read or the Safes found.
-  const arbitrumSigners =
-    (isOwner ? owners!.length : undefined) ??
-    (arbitrum ? signersOf(arbitrum) : undefined);
   // Who the page sets up. "voter": the wallet votes on Ethereum and picks whose voting power.
-  // "holder": the wallet, or a Safe it owns, holds the voting power and picks the wallet that votes
-  // with it. "other": a linked pair with neither side this wallet; both sides show, with Change.
-  const mode: "voter" | "holder" | "other" =
-    ethereumIsWallet && !actsForArbitrum
-      ? "voter"
-      : arbitrumIsWallet || actsForArbitrum
-        ? "holder"
-        : "other";
+  // "holder": the wallet holds the voting power and picks the wallet that votes with it. A Safe is
+  // a holder only when it's the wallet connected, from Safe{Wallet}: a signer's wallet is just
+  // itself. "other": a linked pair with neither side this wallet; both sides show, with Change.
+  const mode: "voter" | "holder" | "other" = ethereumIsWallet
+    ? "voter"
+    : arbitrumIsWallet
+      ? "holder"
+      : "other";
   const inputOpen = (side: Side) =>
     choosing === side || (mode === "other" && pair[side] === "");
   // Step 1 overwrites (or, naming the zero address, removes) whatever the Arbitrum address names
@@ -1158,26 +924,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       : undefined;
   const alreadyDelegated =
     delegatedToArbitrum !== undefined && delegatedToArbitrum > BigInt(0);
-  // Delegating the ARB it holds is offered only for an address the user chose: one they entered
-  // under "Another Arbitrum One address…", a Safe the session came through, or a Safe whose
-  // threshold this wallet's signature meets alone. An address that only named this wallet, or
-  // came in a link, isn't one: anyone can name any address.
-  const arbitrumFromSession =
-    !!arbitrum &&
-    ((!!actingSafe && isAddressEqual(actingSafe, arbitrum)) ||
-      (session?.safes ?? []).some(
-        (safe) => isAddress(safe) && isAddressEqual(safe, arbitrum)
-      ));
+  // Delegating the ARB it holds is offered only for an address the user entered under "Another
+  // Arbitrum One address…". An address that only named this wallet, or came in a link, isn't one:
+  // anyone can name any address.
   const offerCombine =
-    !!arbitrum &&
-    ((!!typedArbitrum && isAddressEqual(typedArbitrum, arbitrum)) ||
-      arbitrumFromSession ||
-      (isOwner && (owners!.length === 1 || arbitrumThreshold.data === 1)));
-  // Not offered: say how to get the offer, once a Safe's threshold is known (or unreadable).
-  const combineHint =
-    !offerCombine &&
-    owners !== undefined &&
-    !(isOwner && arbitrumThreshold.isPending);
+    !!arbitrum && !!typedArbitrum && isAddressEqual(typedArbitrum, arbitrum);
+  // Not offered: say how to get the offer, once the Arbitrum One side is read.
+  const combineHint = !offerCombine && owners !== undefined;
   // A tick counts only while it's offered and there's ARB to move: `delegate` moves the whole
   // balance, so with nothing movable the step would understate what it sends.
   const combine =
@@ -1261,161 +1014,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         {invalid && (
           <p className="text-xs text-destructive">Enter a full address.</p>
         )}
-        {side === "ethereum" && actsForArbitrum && (
+        {side === "ethereum" && arbitrumIsWallet && !!owners?.length && (
           <p className="text-xs text-muted-foreground">
-            To remove the Ethereum address the Safe names, enter{" "}
+            To remove the Ethereum address this Safe names, enter{" "}
             <code>{zeroAddress}</code>.
           </p>
         )}
       </form>
-    );
-  };
-
-  // A wallet that owns a Safe picks whose voting power it sets up: this wallet's, or a Safe's.
-  const setUpFor = () => {
-    if (safes.length === 0) return null;
-    // No option is picked for a pair whose Arbitrum One side is neither this wallet nor a Safe it
-    // signs for.
-    const thirdArbitrum =
-      !!arbitrum &&
-      !arbitrumIsWallet &&
-      !isOwner &&
-      !safes.some((safe) => isAddressEqual(safe, arbitrum));
-    const viewing =
-      actsForArbitrum && arbitrum ? arbitrum : thirdArbitrum ? null : address;
-    const options = [
-      { address, label: <>This wallet</> },
-      ...shownSafes.map((safe) => ({
-        address: safe,
-        label: <>Safe {shortenAddress(safe)}</>,
-      })),
-    ];
-    return (
-      <div
-        className="flex flex-wrap items-center gap-3 text-sm"
-        data-testid="l1-reg-whose"
-      >
-        <span className="text-muted-foreground" id="l1-reg-whose-label">
-          Set up voting for
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="l1-reg-whose-label"
-          className="inline-flex flex-wrap rounded-md border border-border p-0.5"
-        >
-          {options.map((option) => {
-            const selected =
-              !!viewing && isAddressEqual(option.address, viewing);
-            return (
-              <button
-                key={option.address}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`l1-reg-whose-${option.address.toLowerCase()}`}
-                disabled={!!busy || picking}
-                onClick={() => {
-                  if (!selected) void pick(option.address);
-                }}
-                className={`rounded px-3 py-1 text-sm ${
-                  selected
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-        {hiddenSafes > 0 && (
-          <button
-            type="button"
-            data-testid="l1-reg-safes-more"
-            className="text-xs text-muted-foreground underline"
-            onClick={() => setSafesShown((n) => n + SAFES_SHOWN)}
-          >
-            Show more ({hiddenSafes} not shown)
-          </button>
-        )}
-      </div>
-    );
-  };
-
-  // "Find my Safes": the service hears this wallet's address only after this click.
-  const findSafes = () => {
-    if (!safeService) return null;
-    const found = safes.some((safe) =>
-      serviceSafesList?.some((listed) => isAddressEqual(listed, safe))
-    );
-    const looking =
-      serviceSafes.isFetching ||
-      (!!serviceSafesList?.length && ownedSafes.isFetching);
-    if (findSafesAsked && !looking && serviceSafes.isSuccess && found)
-      return null;
-    if (findSafesAsked && looking)
-      return (
-        <p
-          className="text-sm text-muted-foreground"
-          data-testid="l1-reg-find-safes-loading"
-        >
-          Looking for Safes…
-        </p>
-      );
-    if (findSafesAsked && serviceSafes.isSuccess && !serviceSafesList?.length)
-      return (
-        <p
-          className="text-sm text-muted-foreground"
-          data-testid="l1-reg-find-safes-none"
-        >
-          Found no Safes that list this wallet as a signer.
-        </p>
-      );
-    return (
-      <div className="space-y-2">
-        {findSafesAsked && serviceSafes.isSuccess && (
-          // Listed, but no owner check confirmed one: a failed read or a stale list.
-          <p
-            className="text-sm text-muted-foreground"
-            data-testid="l1-reg-find-safes-unconfirmed"
-          >
-            Couldn&apos;t confirm on Arbitrum One that this wallet signs for the
-            Safes the service lists.
-          </p>
-        )}
-        {findSafesAsked && serviceSafes.isError && (
-          <p
-            className="text-sm text-destructive"
-            data-testid="l1-reg-find-safes-error"
-          >
-            Couldn&apos;t look for Safes: {serviceSafes.error.message}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Button
-            variant="outline"
-            size="sm"
-            data-testid="l1-reg-find-safes"
-            onClick={() =>
-              findSafesAsked
-                ? void Promise.all([
-                    serviceSafes.refetch(),
-                    ownedSafes.refetch(),
-                  ])
-                : setFindSafesAsked(true)
-            }
-          >
-            Find my Safes
-          </Button>
-          <span
-            className="text-xs text-muted-foreground"
-            data-testid="l1-reg-find-safes-note"
-          >
-            Looks for Safes that list this wallet as a signer. This sends this
-            wallet&apos;s address to the Safe Transaction Service.
-          </span>
-        </div>
-      </div>
     );
   };
 
@@ -1546,14 +1151,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       );
     for (const a of shownNamedBy)
       addSource(a, nameOf(a), { text: NAMED_THIS_WALLET });
-    for (const a of shownSafes) {
-      const signers = signersOf(a);
-      addSource(
-        a,
-        nameOf(a),
-        signers ? { text: signersText(signers) } : undefined
-      );
-    }
     if (arbitrum && !arbitrumIsWallet) {
       addSource(arbitrum, nameOf(arbitrum));
       if (
@@ -1594,15 +1191,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ) : movable !== undefined && movable > BigInt(0) && combineHint ? (
       <p
         className="mt-3 flex gap-2 text-xs text-muted-foreground"
-        data-testid="l1-reg-combine-other-signers"
+        data-testid="l1-reg-combine-hint"
       >
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
         <span>
-          {owners?.length
-            ? isOwner
-              ? "This Safe has other signers. "
-              : "This wallet is not a signer of this Safe. "
-            : ""}
           To also delegate the ARB you hold to it, enter its address under
           &quot;Another Arbitrum One address…&quot;.
         </span>
@@ -2368,8 +1960,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </div>
             </div>
           )}
-          {setUpFor()}
-          {findSafes()}
           {today && (
             <p
               className={`flex items-start gap-2 rounded-md px-3 py-2 text-sm ${
@@ -2472,7 +2062,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                           tags={o.tags}
                           sub={o.sub}
                           warn={o.warn}
-                          disabled={!!busy || picking}
+                          disabled={!!busy}
                           explorer={
                             isAddressEqual(o.address, address)
                               ? undefined
@@ -2532,9 +2122,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       (pairing ? !pairing.arbitrumSigns : !!owners?.length) && (
                         <Tag>Safe</Tag>
                       )}
-                    {actsForArbitrum && !!arbitrumSigners && (
-                      <Tag>{signersText(arbitrumSigners)}</Tag>
-                    )}
                     <span className="ml-auto font-semibold">
                       {fmt(votingPower)}
                     </span>
@@ -2563,7 +2150,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                           label={o.label}
                           tags={o.tags}
                           sub={o.sub}
-                          disabled={!!busy || picking}
+                          disabled={!!busy}
                           explorer={
                             o.address === null ||
                             o.address === zeroAddress ||
