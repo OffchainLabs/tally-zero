@@ -15,17 +15,19 @@ export const DEFAULT_SAFE_TX_SERVICE_URLS: Readonly<Record<number, string>> = {
 };
 
 /**
- * The service for `chainId`, or null when there is none: `NEXT_PUBLIC_SAFE_TX_SERVICE_URL` when
- * set, else Safe's hosted one. The local chains have no hosted service, so they get one only when
- * the env names it.
+ * The service for `chainId`, or null when there is none. Only the local chains, which have no
+ * hosted service, take one from `NEXT_PUBLIC_SAFE_TX_SERVICE_URL`. Every other chain uses Safe's
+ * hosted service, whatever the env says, so a deploy setting can't point Safe owners at another
+ * host.
  */
 export function safeTxServiceUrl(
   chainId: number,
   configured: string | undefined = env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL,
   local: boolean = isLocalChainsEnabled()
 ): string | null {
-  const url =
-    configured || (local ? null : DEFAULT_SAFE_TX_SERVICE_URLS[chainId]);
+  const url = local
+    ? configured || null
+    : (DEFAULT_SAFE_TX_SERVICE_URLS[chainId] ?? null);
   return url ? url.replace(/\/+$/, "") : null;
 }
 

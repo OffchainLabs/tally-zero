@@ -1,0 +1,69 @@
+import { getAddress } from "viem";
+import { describe, expect, it } from "vitest";
+
+import { pairingFrom, registrationHref } from "./pairing";
+
+const addr = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
+const ARB = addr(0xa1);
+const ETH = addr(0xe1);
+const OTHER = addr(0x99);
+
+const pairing = (
+  arbitrum: `0x${string}`,
+  ethereum: `0x${string}`,
+  arbitrumNames: `0x${string}` | null,
+  ethereumNames: `0x${string}` | null,
+  arbitrumSigns = true
+) =>
+  pairingFrom({
+    arbitrum,
+    ethereum,
+    arbitrumNames,
+    ethereumNames,
+    arbitrumSigns,
+  });
+
+describe("pairingFrom", () => {
+  it("needs nothing for one EOA on both chains", () => {
+    expect(pairing(ARB, ARB, null, null).status).toBe("same");
+    expect(pairing(ARB, ARB, ARB, ARB).status).toBe("same");
+  });
+
+  it("doesn't count one address as paired with itself when it's a contract", () => {
+    const p = pairing(ARB, ARB, null, null, false);
+    expect(p.status).toBe("half");
+    expect(p.arbitrumSideOk).toBe(false);
+  });
+
+  it("doesn't call it the same address when either side names someone else", () => {
+    expect(pairing(ARB, ARB, OTHER, null).status).toBe("half");
+    expect(pairing(ARB, ARB, null, OTHER).status).toBe("half");
+  });
+
+  it("is paired when each side names the other", () => {
+    expect(pairing(ARB, ETH, ETH, ARB).status).toBe("paired");
+  });
+
+  it("is half done with one side or none", () => {
+    expect(pairing(ARB, ETH, ETH, null)).toMatchObject({
+      status: "half",
+      arbitrumSideOk: true,
+      ethereumSideOk: false,
+    });
+    expect(pairing(ARB, ETH, null, null).status).toBe("half");
+  });
+
+  it("is broken when Ethereum names the Arbitrum address but it names another, or none", () => {
+    expect(pairing(ARB, ETH, OTHER, ARB).status).toBe("broken");
+    expect(pairing(ARB, ETH, null, ARB).status).toBe("broken");
+  });
+});
+
+describe("registrationHref", () => {
+  it("opens the registration page on a pair", () => {
+    expect(registrationHref({})).toBe("/delegates/l1-registration");
+    expect(registrationHref({ arbitrum: ARB, ethereum: ETH })).toBe(
+      `/delegates/l1-registration?arbitrum=${ARB}&ethereum=${ETH}`
+    );
+  });
+});
