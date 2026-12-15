@@ -11,6 +11,7 @@ import { getAddress, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { mergedSignatures, type SafeTxState } from "@/lib/l1-voting/safe";
+import { DeploymentCheckError } from "@/lib/l1-voting/trust";
 
 import { L1Registration } from "./L1Registration";
 
@@ -36,6 +37,7 @@ const safeState: SafeTxState = {
 
 const mocks = vi.hoisted(() => ({
   deploymentUnavailable: false,
+  deploymentError: null as Error | null,
   env: {} as Record<string, string | undefined>,
   fetch: vi.fn(),
   readSafeTx: vi.fn(),
@@ -61,17 +63,19 @@ vi.mock("@/hooks/use-ensure-chain", () => ({
 // Claim targets come from the pinned deployment, not the indexer.
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: () =>
-    mocks.deploymentUnavailable
-      ? { data: null, isPending: false }
-      : {
-          data: {
-            l2DelegateMapping: L2_MAPPING,
-            l1DelegateMapping: getAddress(
-              "0x00000000000000000000000000000000000d0e11"
-            ),
+    mocks.deploymentError
+      ? { data: undefined, isPending: false, error: mocks.deploymentError }
+      : mocks.deploymentUnavailable
+        ? { data: null, isPending: false }
+        : {
+            data: {
+              l2DelegateMapping: L2_MAPPING,
+              l1DelegateMapping: getAddress(
+                "0x00000000000000000000000000000000000d0e11"
+              ),
+            },
+            isPending: false,
           },
-          isPending: false,
-        },
 }));
 vi.mock("@/lib/l1-voting/api", () => ({
   l1VotingApi: {
@@ -137,6 +141,7 @@ describe("L1Registration Safe paths", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.deploymentUnavailable = false;
+    mocks.deploymentError = null;
     for (const key of Object.keys(mocks.env)) delete mocks.env[key];
     vi.stubGlobal("fetch", mocks.fetch);
     mocks.readSafeTx.mockResolvedValue(safeState);
@@ -146,6 +151,23 @@ describe("L1Registration Safe paths", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("says L1 voting is paused when the pin doesn't match the chain", async () => {
+    mocks.deploymentError = new DeploymentCheckError(["rollup: A vs B"]);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <L1Registration />
+      </QueryClientProvider>
+    );
+    await waitFor(() =>
+      expect(
+        byTestId(view.container, "l1-registration-unavailable")?.textContent
+      ).toMatch(/^L1 voting is paused on this site\./)
+    );
   });
 
   it("says L1 voting is not available while no deployment is pinned", async () => {

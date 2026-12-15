@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isL1VotingGovernor } from "@/config/governors";
 import type { UseL1ProposalResult } from "@/hooks/use-l1-proposal";
+import { DeploymentCheckError } from "@/lib/l1-voting/trust";
 
 import { L1ProposalVoters } from "./L1ProposalVoters";
 import { ProposalPage } from "./ProposalPage";
@@ -247,6 +248,32 @@ describe("ProposalPage for an L1 voting proposal", () => {
 
     expect(mocks.useL1Proposal).not.toHaveBeenCalled();
     expect(isL1VotingGovernor(FOREIGN_GOVERNOR)).toBe(false);
+  });
+
+  it("stops when the pinned deployment doesn't match the chain", () => {
+    mocks.deployment = {
+      data: undefined,
+      isLoading: false,
+      error: new DeploymentCheckError(["rollup: pinned A, chain says B"]),
+    };
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+
+    expect(html).toContain("L1 voting is paused");
+    expect(html).toContain("don&#x27;t match what your Ethereum RPC reports");
+    expect(html).not.toContain('data-testid="l1-vote-panel"');
+    expect(mocks.useL1Proposal).not.toHaveBeenCalled();
+  });
+
+  it("stops when the deployment can't be loaded, rather than reading the link's governor", () => {
+    mocks.deployment = {
+      data: undefined,
+      isLoading: false,
+      error: new Error("RPC down"),
+    };
+    const html = renderPage(`eip155:1337:${FOREIGN_GOVERNOR}`);
+
+    expect(html).toContain("RPC down");
+    expect(mocks.useL1Proposal).not.toHaveBeenCalled();
   });
 
   it("with no pinned deployment, reads the link's governor as before", () => {

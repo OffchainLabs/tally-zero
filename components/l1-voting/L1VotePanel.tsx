@@ -41,7 +41,6 @@ import {
 import { useSettingsSheet } from "@/context/SettingsSheetContext";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
-import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useRpcSettings } from "@/hooks/use-rpc-settings";
@@ -342,21 +341,16 @@ function VotePanel({
       "l1-voting",
       "suggested-powers",
       l2Url,
-      deployment?.stateMirror,
+      deployment?.l2Token,
       suggested,
     ],
     queryFn: async () => {
-      const token = await l1!.readContract({
-        address: deployment!.stateMirror,
-        abi: L2StateMirrorAbi,
-        functionName: "l2TokenAddress",
-      });
       // Multicall3 sits at the same address on both chains.
       const results = await l2!.multicall({
         multicallAddress: deployment!.multicall3,
         allowFailure: true,
         contracts: suggested.map((d) => ({
-          address: token,
+          address: deployment!.l2Token,
           abi: GET_VOTES_ABI,
           functionName: "getVotes",
           args: [d],
@@ -368,7 +362,7 @@ function VotePanel({
       });
       return powers;
     },
-    enabled: !!l1 && !!l2 && !!deployment && suggested.length > 0,
+    enabled: !!l2 && !!deployment && suggested.length > 0,
     staleTime: 60_000,
     retry: false,
   });

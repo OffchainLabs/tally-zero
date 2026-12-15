@@ -36,7 +36,11 @@ import {
   l1ProposalView,
   snapshotLockExplanation,
 } from "@/lib/l1-proposal";
-import type { PinnedDeployment } from "@/lib/l1-voting/trust";
+import {
+  DEPLOYMENT_CHECK_FAILED,
+  DeploymentCheckError,
+  type PinnedDeployment,
+} from "@/lib/l1-voting/trust";
 import { proposalSanitizeSchema } from "@/lib/sanitize-schema";
 import { findStateByValue } from "@/lib/state-utils";
 import type { TallyProposalVoteSummary } from "@/lib/tally-data/types";
@@ -63,8 +67,25 @@ export function L1ProposalPage({
 }) {
   // Where a deployment is pinned, the link's governor must be it before anything is read from
   // or registered for that address. With no pin, the link's governor is used as given.
-  const { data: deployment, isLoading } = useL1VotingDeployment();
+  const {
+    data: deployment,
+    isLoading,
+    error: deploymentError,
+  } = useL1VotingDeployment();
   if (isLoading) return <ProposalPageSkeleton />;
+  // A deployment that couldn't be loaded or checked isn't "no pin": the page stops rather than
+  // trusting the link's governor.
+  if (deploymentError)
+    return (
+      <ProposalPageError
+        title="L1 voting is paused"
+        message={
+          deploymentError instanceof DeploymentCheckError
+            ? DEPLOYMENT_CHECK_FAILED
+            : `Couldn't check the L1 voting contracts on Ethereum: ${deploymentError.message}`
+        }
+      />
+    );
   if (deployment && !addressesEqual(governorAddress, deployment.governor)) {
     return (
       <ProposalPageError

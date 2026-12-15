@@ -1,6 +1,6 @@
 "use client";
 
-import type { DecodedCall } from "@offchainlabs/l1-voting-proving";
+import type { DecodedCall } from "@/lib/l1-voting/proposal";
 import { formatEther } from "viem";
 
 /**

@@ -1,4 +1,4 @@
-import { decodeActions } from "@offchainlabs/l1-voting-proving";
+import { decodeActions } from "@/lib/l1-voting/proposal";
 import { renderToStaticMarkup } from "react-dom/server";
 import { encodeFunctionData, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";

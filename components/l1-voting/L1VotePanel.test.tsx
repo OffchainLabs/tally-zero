@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { PinnedDeployment } from "@offchainlabs/l1-voting-proving";
+import type { PinnedDeployment } from "@/lib/l1-voting/deployment";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -58,6 +58,7 @@ const deployment = {
   excludeAddress: addr(6),
   l1ChainId: 1,
   l2ChainId: 42161,
+  l2Token: addr(7),
 } as PinnedDeployment;
 
 const mocks = vi.hoisted(() => ({
