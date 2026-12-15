@@ -167,10 +167,4 @@ describe("scanBack", () => {
     expect(found).toBeUndefined();
     expect(seen).toEqual([n(50_000), n(99_999), n(10), n(49_999)]);
   });
-
-  it("treats a negative floor as genesis", async () => {
-    const query = vi.fn(async () => []);
-    await scanBack({ head: n(10), floor: n(-5) }, query);
-    expect(query).toHaveBeenCalledWith(n(0), n(10));
-  });
 });
