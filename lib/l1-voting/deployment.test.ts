@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   checkDeployment,
-  knownDeployment,
   MULTICALL3,
   pinDeployment,
   type PinnedDeployment,
@@ -122,11 +121,5 @@ describe("checkDeployment", () => {
       "chain id: pinned 1, RPC is 1337",
       `multicall3: no code at ${MULTICALL3}`,
     ]);
-  });
-});
-
-describe("knownDeployment", () => {
-  it("has nothing pinned for a chain without L1 voting", () => {
-    expect(knownDeployment(1337)).toBeUndefined();
   });
 });

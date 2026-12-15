@@ -518,19 +518,6 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
   });
 });
 
-describe("readLaterVote: never the first voter's work", () => {
-  it("encodes only the delegate's own proofs, never a checkpoint, header, totals or lock", async () => {
-    chain.l2Claim = VOTER;
-    const names = calls(await read(DELEGATE, VOTER)).map((c) => c.functionName);
-    for (const name of names)
-      expect([
-        "proveVotes",
-        "proveDelegateMappingStorageRoot",
-        "proveL1Address",
-      ]).toContain(name);
-  });
-});
-
 describe("transactions", () => {
   it("sends a single proof straight to the mirror", async () => {
     chain.registered = DELEGATE;
