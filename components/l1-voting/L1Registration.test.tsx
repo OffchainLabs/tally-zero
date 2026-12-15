@@ -118,6 +118,8 @@ const mocks = vi.hoisted(() => ({
   claimedGate: null as ((who: string) => Promise<void> | null) | null,
   /** While it returns true for `who`, ARB getVotes for `who` rejects. */
   failVotes: null as ((who: string) => boolean) | null,
+  /** While true, multicall rejects as a whole. */
+  failMulticall: false,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   /** While set, Safe.getOwners waits for it. */
@@ -202,73 +204,95 @@ vi.mock("@/lib/l1-voting/safe", async (importActual) => ({
 }));
 vi.mock("wagmi", () => ({
   useAccount: () => mocks.account,
-  usePublicClient: () => ({
-    getCode: async ({ address }: { address: string }) =>
-      chain.code.get(address.toLowerCase()) ?? "0x",
-    readContract: async ({
-      address,
-      functionName,
-      args,
-    }: {
-      address: string;
-      functionName: string;
-      args?: string[];
-    }) => {
-      if (functionName === "claimed") {
-        const gate = mocks.claimedGate?.(args![0]!);
-        if (gate) await gate;
-        if (mocks.failClaimed?.(mocks.claimedReads++, args![0]!))
+  usePublicClient: () => {
+    const client = {
+      getCode: async ({ address }: { address: string }) =>
+        chain.code.get(address.toLowerCase()) ?? "0x",
+      readContract: async ({
+        address,
+        functionName,
+        args,
+      }: {
+        address: string;
+        functionName: string;
+        args?: string[];
+      }) => {
+        if (functionName === "claimed") {
+          const gate = mocks.claimedGate?.(args![0]!);
+          if (gate) await gate;
+          if (mocks.failClaimed?.(mocks.claimedReads++, args![0]!))
+            throw new Error("RPC rate limited");
+          const map =
+            address.toLowerCase() === L1_MAPPING.toLowerCase()
+              ? chain.l1
+              : chain.l2;
+          return map.get(args![0]!.toLowerCase()) ?? zeroAddress;
+        }
+        if (functionName === "getOwners") {
+          mocks.ownersReads++;
+          if (mocks.ownersGate) await mocks.ownersGate;
+          if (mocks.failOwners) throw new Error("RPC rate limited");
+          return chain.owners.get(address.toLowerCase()) ?? [];
+        }
+        if (functionName === "getThreshold") {
+          if (mocks.failThreshold) throw new Error("RPC rate limited");
+          return BigInt(
+            chain.thresholds.get(address.toLowerCase()) ??
+              chain.owners.get(address.toLowerCase())?.length ??
+              0
+          );
+        }
+        if (functionName === "balanceOf")
+          return chain.balances.get(args![0]!.toLowerCase()) ?? BigInt(0);
+        if (functionName === "delegates")
+          return chain.delegatesTo.get(args![0]!.toLowerCase()) ?? zeroAddress;
+        if (functionName === "getVotes" && mocks.failVotes?.(args![0]!))
           throw new Error("RPC rate limited");
-        const map =
-          address.toLowerCase() === L1_MAPPING.toLowerCase()
-            ? chain.l1
-            : chain.l2;
-        return map.get(args![0]!.toLowerCase()) ?? zeroAddress;
-      }
-      if (functionName === "getOwners") {
-        mocks.ownersReads++;
-        if (mocks.ownersGate) await mocks.ownersGate;
-        if (mocks.failOwners) throw new Error("RPC rate limited");
-        return chain.owners.get(address.toLowerCase()) ?? [];
-      }
-      if (functionName === "getThreshold") {
-        if (mocks.failThreshold) throw new Error("RPC rate limited");
-        return BigInt(
-          chain.thresholds.get(address.toLowerCase()) ??
-            chain.owners.get(address.toLowerCase())?.length ??
-            0
-        );
-      }
-      if (functionName === "balanceOf")
-        return chain.balances.get(args![0]!.toLowerCase()) ?? BigInt(0);
-      if (functionName === "delegates")
-        return chain.delegatesTo.get(args![0]!.toLowerCase()) ?? zeroAddress;
-      if (functionName === "getVotes" && mocks.failVotes?.(args![0]!))
-        throw new Error("RPC rate limited");
-      if (functionName === "getVotes")
-        return (
-          chain.votes.get(args![0]!.toLowerCase()) ??
-          BigInt(5) * BigInt(10) ** BigInt(24)
-        );
-      throw new Error(`unexpected read ${functionName}`);
-    },
-    waitForTransactionReceipt: async ({
-      hash,
-      onReplaced,
+        if (functionName === "getVotes")
+          return (
+            chain.votes.get(args![0]!.toLowerCase()) ??
+            BigInt(5) * BigInt(10) ** BigInt(24)
+          );
+        throw new Error(`unexpected read ${functionName}`);
+      },
+      waitForTransactionReceipt: async ({
+        hash,
+        onReplaced,
+      }: {
+        hash: Hex;
+        onReplaced?: (r: {
+          reason: string;
+          transactionReceipt: object;
+        }) => void;
+      }) => {
+        // A sped-up transaction is mined under the repriced copy's hash.
+        const receipt = {
+          status: "success",
+          transactionHash: mocks.replaced === "repriced" ? REPRICED_HASH : hash,
+        };
+        if (mocks.replaced)
+          onReplaced?.({ reason: mocks.replaced, transactionReceipt: receipt });
+        return receipt;
+      },
+    };
+    // Multicall3 with allowFailure: each read's result, or its failure, in order.
+    const multicall = async ({
+      contracts,
     }: {
-      hash: Hex;
-      onReplaced?: (r: { reason: string; transactionReceipt: object }) => void;
+      contracts: { address: string; functionName: string; args?: string[] }[];
     }) => {
-      // A sped-up transaction is mined under the repriced copy's hash.
-      const receipt = {
-        status: "success",
-        transactionHash: mocks.replaced === "repriced" ? REPRICED_HASH : hash,
-      };
-      if (mocks.replaced)
-        onReplaced?.({ reason: mocks.replaced, transactionReceipt: receipt });
-      return receipt;
-    },
-  }),
+      if (mocks.failMulticall) throw new Error("no multicall3 here");
+      return Promise.all(
+        contracts.map((c) =>
+          client.readContract(c).then(
+            (result) => ({ status: "success" as const, result }),
+            (error: unknown) => ({ status: "failure" as const, error })
+          )
+        )
+      );
+    };
+    return { ...client, multicall };
+  },
   useWriteContract: () => ({ writeContractAsync: mocks.writeContractAsync }),
   useSignTypedData: () => ({ signTypedDataAsync: mocks.signTypedDataAsync }),
 }));
@@ -382,6 +406,7 @@ beforeEach(() => {
   mocks.failClaimed = null;
   mocks.claimedGate = null;
   mocks.failVotes = null;
+  mocks.failMulticall = false;
   mocks.ownersGate = null;
   mocks.failOwners = false;
   mocks.ownersReads = 0;
@@ -2531,13 +2556,16 @@ describe("pairing states", () => {
     await waitFor(() => expect(shown("l1-reg-delegate")).toBe(OTHER));
   });
 
-  it("lists the first ten addresses that named this wallet, each with its own voting power read", async () => {
+  it("lists three addresses that named this wallet at a time, most voting power first", async () => {
+    const M = BigInt(10) ** BigInt(24);
     mocks.sessionSafes = [SAFE.toLowerCase()];
     const namers = Array.from({ length: 30 }, (_, i) => addr(0x10000 + i));
     mocks.registrations.mockResolvedValue(
       namers.map((n) => ({ l2Delegate: n, l1Address: ALICE }))
     );
-    // One of them can't be read: only its row goes without an amount.
+    chain.votes.set(namers[29]!.toLowerCase(), BigInt(9) * M);
+    chain.votes.set(namers[5]!.toLowerCase(), BigInt(7) * M);
+    // One of them can't be read: it goes last, and only its row goes without an amount.
     mocks.failVotes = (who) => who.toLowerCase() === namers[0]!.toLowerCase();
     renderPage();
     expect(await status()).toBe("same");
@@ -2546,20 +2574,46 @@ describe("pairing states", () => {
         .getAllByTestId("l1-reg-source")
         .map((row) => row.getAttribute("data-arbitrum"));
     await waitFor(() =>
-      expect(rows()).toEqual([ALICE, ...namers.slice(0, 10), SAFE])
+      expect(rows()).toEqual([ALICE, namers[29], namers[5], namers[1], SAFE])
     );
     await waitFor(async () =>
-      expect((await source(SAFE)).textContent).toMatch(/5M ARB$/)
+      expect((await source(namers[29]!)).textContent).toMatch(/9M ARB$/)
     );
-    expect((await source(namers[1]!)).textContent).toMatch(/5M ARB$/);
-    expect((await source(namers[0]!)).textContent).not.toMatch(/ARB/);
+    expect((await source(SAFE)).textContent).toMatch(/5M ARB$/);
+    expect(screen.getByTestId("l1-reg-named-by-note").textContent).toBe(
+      '"Named this wallet" proves nothing: any Arbitrum One address can name any Ethereum address. Pick one only if you know who runs it.'
+    );
     const more = screen.getByTestId("l1-reg-named-by-more");
-    expect(more.textContent).toBe("Show more (20 not shown)");
+    expect(more.textContent).toBe("Show more (27 not shown)");
     fireEvent.click(more);
-    await waitFor(() => expect(rows()).toHaveLength(22));
-    fireEvent.click(screen.getByTestId("l1-reg-named-by-more"));
+    await waitFor(() => expect(rows()).toHaveLength(8));
+    while (screen.queryByTestId("l1-reg-named-by-more"))
+      fireEvent.click(screen.getByTestId("l1-reg-named-by-more"));
     await waitFor(() => expect(rows()).toHaveLength(32));
-    expect(screen.queryByTestId("l1-reg-named-by-more")).toBeNull();
+    expect(rows()[30]).toBe(namers[0]);
+    await waitFor(async () =>
+      expect((await source(namers[1]!)).textContent).toMatch(/5M ARB$/)
+    );
+    expect((await source(namers[0]!)).textContent).not.toMatch(/ARB/);
+  });
+
+  it("keeps the indexer's order of the addresses that named this wallet when their voting power can't be read", async () => {
+    const M = BigInt(10) ** BigInt(24);
+    const namers = Array.from({ length: 4 }, (_, i) => addr(0x10000 + i));
+    mocks.registrations.mockResolvedValue(
+      namers.map((n) => ({ l2Delegate: n, l1Address: ALICE }))
+    );
+    chain.votes.set(namers[3]!.toLowerCase(), BigInt(9) * M);
+    mocks.failMulticall = true;
+    renderPage();
+    expect(await status()).toBe("same");
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("l1-reg-source")
+          .map((row) => row.getAttribute("data-arbitrum"))
+      ).toEqual([ALICE, ...namers.slice(0, 3)])
+    );
   });
 
   it("says step 2 is optional, and why, until it's done", async () => {

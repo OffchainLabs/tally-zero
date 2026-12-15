@@ -122,8 +122,13 @@ type Pair = { arbitrum: string; ethereum: string };
 const SAFE_CHECK_BATCH = 5;
 /** Safes listed before "Show more". */
 const SAFES_SHOWN = 10;
-/** Addresses that named this wallet listed before "Show more": anyone can name any address. */
-const NAMED_BY_SHOWN = 10;
+/**
+ * Addresses that named this wallet listed before "Show more", most voting power first. Anyone can
+ * name any address, so the list stays short.
+ */
+const NAMED_BY_SHOWN = 3;
+/** The tag on a source that named this wallet as its Ethereum address. */
+const NAMED_THIS_WALLET = "Named this wallet";
 
 /** The tag on a Safe this wallet signs for, given how many signers it has. */
 function signersText(signers: number): string {
@@ -787,14 +792,51 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     [safes, safesShown, arbitrum, forSafe]
   );
   const hiddenSafes = safes.length - shownSafes.length;
+  // Voting power now of every address that named this wallet, in one call, to list the ones with
+  // the most first. Unread ones go last; if the call fails, the indexer's order stays.
+  const { data: namedByVotes } = useQuery({
+    queryKey: ["l1-voting", "named-by-votes", token, namedBy],
+    queryFn: async () => {
+      const results = await l2!.multicall({
+        multicallAddress: deployment.multicall3,
+        allowFailure: true,
+        contracts: namedBy.map((a) => ({
+          address: token,
+          abi: GET_VOTES_ABI,
+          functionName: "getVotes" as const,
+          args: [a] as const,
+        })),
+      });
+      return new Map(
+        namedBy.map((a, i) => {
+          const r = results[i];
+          return [a.toLowerCase(), r?.status === "success" ? r.result : null];
+        })
+      );
+    },
+    enabled: !!l2 && namedBy.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const sortedNamedBy = useMemo(() => {
+    const power = (a: Address) => namedByVotes?.get(a.toLowerCase()) ?? null;
+    return [...namedBy].sort((a, b) => {
+      const pa = power(a);
+      const pb = power(b);
+      if (pa === pb) return 0;
+      if (pa === null) return 1;
+      if (pb === null) return -1;
+      return pa > pb ? -1 : 1;
+    });
+  }, [namedBy, namedByVotes]);
   // The addresses that named this wallet listed: the first ones, and always the one on screen.
   const shownNamedBy = useMemo(
     () =>
-      namedBy.filter(
+      sortedNamedBy.filter(
         (a, i) =>
           i < namedByShown || (!!arbitrum && isAddressEqual(a, arbitrum))
       ),
-    [namedBy, namedByShown, arbitrum]
+    [sortedNamedBy, namedByShown, arbitrum]
   );
   // Voting power now of every address the page lists: the Safes this wallet owns and the addresses
   // that named it.
@@ -1432,7 +1474,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           : undefined
       );
     for (const a of shownNamedBy)
-      addSource(a, nameOf(a), { text: "Named this wallet" });
+      addSource(a, nameOf(a), { text: NAMED_THIS_WALLET });
     for (const a of shownSafes) {
       const signers = signersOf(a);
       addSource(
@@ -1447,7 +1489,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         pairing?.arbitrumNames &&
         isAddressEqual(pairing.arbitrumNames, address)
       )
-        addSource(arbitrum, nameOf(arbitrum), { text: "Named this wallet" });
+        addSource(arbitrum, nameOf(arbitrum), { text: NAMED_THIS_WALLET });
     }
   }
   const votesOf = (a: Address) =>
@@ -2331,6 +2373,18 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       {choosing === "arbitrum" && chooser("arbitrum")}
                     </Choice>
                   </ChoiceList>
+                  {sources.some((o) =>
+                    o.tags.some((t) => t.text === NAMED_THIS_WALLET)
+                  ) && (
+                    <p
+                      className="mt-1.5 text-xs text-muted-foreground"
+                      data-testid="l1-reg-named-by-note"
+                    >
+                      &quot;{NAMED_THIS_WALLET}&quot; proves nothing: any
+                      Arbitrum One address can name any Ethereum address. Pick
+                      one only if you know who runs it.
+                    </p>
+                  )}
                   {hiddenNamedBy > 0 && (
                     <button
                       type="button"
