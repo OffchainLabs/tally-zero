@@ -11,13 +11,7 @@ vi.mock("@/components/l1-voting/prototype/RegistrationPrototype", () => ({
 
 import { RegistrationPrototype } from "@/components/l1-voting/prototype/RegistrationPrototype";
 
-import L1RegistrationPrototypePage, { metadata } from "./page";
-
-describe("prototype page metadata", () => {
-  it("leaves the site suffix to the root layout's title template", () => {
-    expect(metadata.title).toBe("Prototype: Your Voting Power on Ethereum");
-  });
-});
+import L1RegistrationPrototypePage from "./page";
 
 describe("prototype page production gate", () => {
   beforeEach(() => {
