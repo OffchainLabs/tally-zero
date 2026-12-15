@@ -32,6 +32,7 @@ import {
   prevalidatedSignatures,
   type SafeTxState,
 } from "@/lib/l1-voting/safe";
+import { DeploymentCheckError } from "@/lib/l1-voting/trust";
 
 import { L1Registration } from "./L1Registration";
 
@@ -58,7 +59,8 @@ const TOKEN = addr(0x70);
 const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
 let ALICE_SIG: Hex;
 let BOB_SIG: Hex;
-const SERVICE = "https://safe.test";
+// Safe's hosted service on Arbitrum One: off the local chains the env can't name another.
+const SERVICE = "https://safe-transaction-arbitrum.safe.global";
 /** The hash the wallet sends, and the hash mined after a speed-up. */
 const SENT_HASH = `0x${"cd".repeat(32)}` as Hex;
 const REPRICED_HASH = `0x${"ef".repeat(32)}` as Hex;
@@ -92,6 +94,7 @@ const chain = {
 
 const mocks = vi.hoisted(() => ({
   deploymentUnavailable: false,
+  deploymentError: null as Error | null,
   account: { address: undefined as string | undefined, isConnected: true },
   params: new URLSearchParams(),
   replace: vi.fn(),
@@ -167,22 +170,24 @@ vi.mock("@/hooks/use-ensure-chain", () => ({
 // Claim targets come from the pinned deployment, not the indexer.
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: () =>
-    mocks.deploymentUnavailable
-      ? { data: null, isPending: false }
-      : {
-          data: {
-            l1DelegateMapping: getAddress(
-              "0x00000000000000000000000000000000000d0e11"
-            ),
-            l2DelegateMapping: getAddress(
-              "0x00000000000000000000000000000000000d0e12"
-            ),
-            stateMirror: getAddress(
-              "0x0000000000000000000000000000000000000003"
-            ),
+    mocks.deploymentError
+      ? { data: undefined, isPending: false, error: mocks.deploymentError }
+      : mocks.deploymentUnavailable
+        ? { data: null, isPending: false }
+        : {
+            data: {
+              l1DelegateMapping: getAddress(
+                "0x00000000000000000000000000000000000d0e11"
+              ),
+              l2DelegateMapping: getAddress(
+                "0x00000000000000000000000000000000000d0e12"
+              ),
+              stateMirror: getAddress(
+                "0x0000000000000000000000000000000000000003"
+              ),
+            },
+            isPending: false,
           },
-          isPending: false,
-        },
 }));
 vi.mock("@/lib/l1-voting/api", () => ({
   l1VotingApi: {
@@ -369,6 +374,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.deploymentUnavailable = false;
+  mocks.deploymentError = null;
   mocks.params = new URLSearchParams();
   mocks.actingAs = null;
   mocks.sessionSafes = [];
@@ -430,6 +436,14 @@ afterEach(() => {
 });
 
 describe("pairing states", () => {
+  it("says L1 voting is paused when the pin doesn't match the chain", async () => {
+    mocks.deploymentError = new DeploymentCheckError(["rollup: A vs B"]);
+    renderPage();
+    expect(
+      (await screen.findByTestId("l1-registration-unavailable")).textContent
+    ).toMatch(/^L1 voting is paused on this site\./);
+  });
+
   it("says L1 voting is not available while no deployment is pinned", async () => {
     mocks.deploymentUnavailable = true;
     renderPage();
@@ -653,7 +667,7 @@ describe("pairing states", () => {
     ).toBe(VOTER);
     // Step 1 done: step 2 now says which wallet does it.
     expect(screen.getByTestId("l1-reg-switch-ethereum").textContent).toMatch(
-      /Next: connect 0x0000\.\.\.00e1 on Ethereum\./i
+      new RegExp(`Next: connect ${VOTER} on Ethereum\\.`, "i")
     );
     // The pair is kept for the switch to the Ethereum wallet.
     expect(
@@ -1263,7 +1277,6 @@ describe("pairing states", () => {
   });
 
   it("finds a Safe the owner hasn't signed in for through the Safe Transaction Service", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async (url: string) =>
       url === `${SERVICE}/api/v1/owners/${ALICE}/safes/`
         ? json(200, { safes: [SAFE] })
@@ -1277,7 +1290,6 @@ describe("pairing states", () => {
   });
 
   it("sends nothing to the Safe Transaction Service until asked to find this wallet's Safes", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
     renderPage();
     expect(await status()).toBe("same");
@@ -1302,7 +1314,6 @@ describe("pairing states", () => {
   });
 
   it("doesn't send another wallet's address until that wallet asks", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -1338,7 +1349,6 @@ describe("pairing states", () => {
   });
 
   it("says when the Safe lookup failed, and lets it run again", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
     renderPage();
     await findSafes();
@@ -1355,7 +1365,6 @@ describe("pairing states", () => {
   });
 
   it("says when Arbitrum One didn't confirm the Safes the service lists, and lets it run again", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
     mocks.failOwners = true;
     renderPage();
@@ -1377,7 +1386,6 @@ describe("pairing states", () => {
   });
 
   it("says when the Safe lookup found none", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(200, { safes: [] }));
     renderPage();
     await findSafes();
@@ -1395,7 +1403,6 @@ describe("pairing states", () => {
       chain.code.set(safe.toLowerCase(), "0x6080");
       chain.owners.set(safe.toLowerCase(), [ALICE]);
     }
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async (url: string) =>
       url === `${SERVICE}/api/v1/owners/${ALICE}/safes/`
         ? json(200, { safes: listed })
@@ -1437,7 +1444,6 @@ describe("pairing states", () => {
   });
 
   it("keeps the Safes already found while it checks a new list from the Safe Transaction Service", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.sessionSafes = [SAFE.toLowerCase()];
     const SAFE2 = getAddress("0x5afe000000000000000000000000000000000002");
     chain.code.set(SAFE2.toLowerCase(), "0x6080");
@@ -1502,7 +1508,6 @@ describe("pairing states", () => {
   });
 
   it("with a Safe service to ask, doesn't check every paired address for ownership", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(200, { safes: [] }));
     mocks.registrations.mockResolvedValue([
       { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
@@ -1697,7 +1702,6 @@ describe("pairing states", () => {
       chain.votes.set(ALICE.toLowerCase(), BigInt(100) * M);
       chain.balances.set(ALICE.toLowerCase(), BigInt(80) * M);
       chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
-      mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
       mocks.fetch.mockImplementation(async () => json(200, { safes: [SAFE] }));
     };
 
@@ -2183,7 +2187,10 @@ describe("pairing states", () => {
     // Step 2 says which address does it, not "your Ethereum address".
     const step2 = screen.getByTestId("l1-reg-step-ethereum").textContent;
     expect(step2).toMatch(
-      /On Ethereum, 0x0000\.\.\.00e1 names Connected wallet as its Arbitrum One address/i
+      new RegExp(
+        `On Ethereum, ${VOTER} names Connected wallet as its Arbitrum One address`,
+        "i"
+      )
     );
     // The pill still links to the connected wallet's explorer page.
     const pill = screen
@@ -2197,7 +2204,9 @@ describe("pairing states", () => {
     expect(screen.getByTestId("l1-reg-delegate").textContent).toBe(
       "Connected wallet"
     );
-    expect(step2).toMatch(/Next: connect 0x0000\.\.\.00e1 on Ethereum\./i);
+    expect(step2).toMatch(
+      new RegExp(`Next: connect ${VOTER} on Ethereum\\.`, "i")
+    );
     // This wallet is the Safe: its side is fixed, and the Ethereum side can change.
     expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull();
     expect(screen.getByTestId("l1-reg-l1-voter-change")).toBeTruthy();
@@ -2212,7 +2221,7 @@ describe("pairing states", () => {
       (await screen.findByTestId("l1-reg-step-arbitrum")).textContent
     ).toMatch(
       new RegExp(
-        `On Arbitrum One, ${shortenAddress(ALICE).replace(/\./g, "\\.")} names Connected wallet as its Ethereum address`,
+        `On Arbitrum One, ${ALICE} names Connected wallet as its Ethereum address`,
         "i"
       )
     );
@@ -2697,7 +2706,6 @@ describe("Safe approvals", () => {
   });
 
   it("shares with the owners using an EIP-712 signature on the L2's domain", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     let proposed = false;
     mocks.fetch.mockImplementation(async (_url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
@@ -2750,7 +2758,6 @@ describe("Safe approvals", () => {
   });
 
   it("doesn't count a Safe service confirmation that its owner didn't sign", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     // Listed as Bob's, signed by Alice.
     mocks.fetch.mockImplementation(async () =>
       json(200, {
@@ -2775,7 +2782,6 @@ describe("Safe approvals", () => {
   });
 
   it("refuses to execute when the Safe's nonce moved after the approvals", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () =>
       json(200, {
         confirmations: [
@@ -2837,7 +2843,6 @@ describe("Safe approvals", () => {
   });
 
   it("offers no Share while the Safe service hasn't answered, and falls back to on-chain approval if it fails", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     let answer: (r: Response) => void = () => {};
     mocks.fetch.mockImplementation(
       () => new Promise<Response>((r) => (answer = r))
@@ -2854,7 +2859,6 @@ describe("Safe approvals", () => {
   });
 
   it("lets another owner confirm, then executes with the merged signatures", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     const bobOnly = json(200, {
       confirmations: [{ owner: BOB, signature: BOB_SIG, signatureType: "EOA" }],
     });
@@ -2887,7 +2891,6 @@ describe("Safe approvals", () => {
   });
 
   it("executes with the on-chain approvals while the Safe service is down", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
     mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
     await renderPrepared();
@@ -2906,7 +2909,6 @@ describe("Safe approvals", () => {
   });
 
   it("links the mined approval after the wallet sped it up", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
     await renderPrepared();
     mocks.replaced = "repriced";
@@ -2925,7 +2927,6 @@ describe("Safe approvals", () => {
   });
 
   it("says the Safe service couldn't be reached when Execute needs signatures only it holds", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     let up = true;
     mocks.fetch.mockImplementation(async () =>
       up
@@ -2961,7 +2962,6 @@ describe("Safe approvals", () => {
   });
 
   it("says the Safe removed its Ethereum address once a removal executes", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
     mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
     chain.l2.set(SAFE.toLowerCase(), VOTER);
@@ -2992,7 +2992,6 @@ describe("Safe approvals", () => {
   });
 
   it("doesn't show an approval sent for an earlier Safe transaction under Approve for the new one", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
     await renderPrepared();
     const approve = await screen.findByTestId("safe-approve");
@@ -3014,7 +3013,6 @@ describe("Safe approvals", () => {
   });
 
   it("keeps the Safe transaction open when the wallet replaced the execution with a different one", async () => {
-    mocks.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL = SERVICE;
     mocks.fetch.mockImplementation(async () => json(500, { detail: "down" }));
     mocks.readSafeTx.mockResolvedValue({ ...safeState, approvedBy: [BOB] });
     mocks.replaced = "replaced";
