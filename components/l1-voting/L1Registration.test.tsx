@@ -185,6 +185,7 @@ vi.mock("@/hooks/use-l1-voting-trust", () => ({
               stateMirror: getAddress(
                 "0x0000000000000000000000000000000000000003"
               ),
+              l2Token: getAddress("0x0000000000000000000000000000000000000070"),
             },
             isPending: false,
           },
@@ -238,7 +239,6 @@ vi.mock("wagmi", () => ({
             0
         );
       }
-      if (functionName === "l2TokenAddress") return TOKEN;
       if (functionName === "balanceOf")
         return chain.balances.get(args![0]!.toLowerCase()) ?? BigInt(0);
       if (functionName === "delegates")

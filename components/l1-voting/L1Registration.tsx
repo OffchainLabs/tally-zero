@@ -81,7 +81,6 @@ import {
 } from "@/config/chains";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
-import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
@@ -680,45 +679,36 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
 
-  const { data: token } = useQuery({
-    queryKey: ["l1-voting", "l2-token", deployment.stateMirror],
-    queryFn: () =>
-      l1!.readContract({
-        address: deployment.stateMirror,
-        abi: L2StateMirrorAbi,
-        functionName: "l2TokenAddress",
-      }) as Promise<Address>,
-    enabled: !!l1,
-    staleTime: Infinity,
-  });
+  // The ARB token on Arbitrum One, from the pin (checked against Ethereum when the page loaded).
+  const token = deployment.l2Token;
   const { data: votingPower } = useQuery({
     queryKey: ["l1-voting", "votes-now", token, arbitrum],
     queryFn: () =>
       l2!.readContract({
-        address: token!,
+        address: token,
         abi: GET_VOTES_ABI,
         functionName: "getVotes",
         args: [arbitrum!],
       }),
-    enabled: !!l2 && !!token && !!arbitrum,
+    enabled: !!l2 && !!arbitrum,
   });
   // The wallet's own voting power, and each owned Safe's, for "Whose votes?" and the step 2 note.
   const { data: ownVotes } = useQuery({
     queryKey: ["l1-voting", "votes-now", token, address],
     queryFn: () =>
       l2!.readContract({
-        address: token!,
+        address: token,
         abi: GET_VOTES_ABI,
         functionName: "getVotes",
         args: [address],
       }),
-    enabled: !!l2 && !!token,
+    enabled: !!l2,
   });
   // The wallet's ARB and who it delegates it to: the part of its voting power it can move.
   const { data: ownDelegation } = useQuery({
     queryKey: ["l1-voting", "own-delegation", token, address],
     queryFn: async () => {
-      const arb = { address: token!, abi: TOKEN_DELEGATION_ABI } as const;
+      const arb = { address: token, abi: TOKEN_DELEGATION_ABI } as const;
       const [balance, delegatesTo] = await Promise.all([
         l2!.readContract({
           ...arb,
@@ -733,7 +723,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       ]);
       return { balance, delegatesTo };
     },
-    enabled: !!l2 && !!token && ownVotes !== undefined,
+    enabled: !!l2 && ownVotes !== undefined,
   });
   // What the pair's Ethereum side votes with on Ethereum today, before this pair: the Arbitrum One
   // address it names there, or itself when it names none (the vote panel falls back to the voter).
@@ -763,12 +753,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     queryKey: ["l1-voting", "votes-now", token, namesToday],
     queryFn: () =>
       l2!.readContract({
-        address: token!,
+        address: token,
         abi: GET_VOTES_ABI,
         functionName: "getVotes",
         args: [namesToday!],
       }),
-    enabled: !!l2 && !!token && !!namesToday,
+    enabled: !!l2 && !!namesToday,
   });
   const todayStatus = namesPairSide ? pairing?.status : todayPairing?.status;
   // Whether today's pairing counts couldn't be read: the page says so instead of guessing.
@@ -820,12 +810,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       queryKey: ["l1-voting", "votes-now-listed", token, a],
       queryFn: () =>
         l2!.readContract({
-          address: token!,
+          address: token,
           abi: GET_VOTES_ABI,
           functionName: "getVotes",
           args: [a],
         }),
-      enabled: !!l2 && !!token,
+      enabled: !!l2,
     })),
     combine: (results) =>
       new Map(listed.map((a, i) => [a.toLowerCase(), results[i]?.data])),
@@ -923,7 +913,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       async (sent) => {
         await ensureL2.ensure();
         const hash = await writeContractAsync({
-          address: token!,
+          address: token,
           abi: TOKEN_DELEGATION_ABI,
           functionName: "delegate",
           args: [arbitrum!],
@@ -2104,7 +2094,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
               : "Arbitrum One transaction"
           }
-          disabled={!!busy || !token}
+          disabled={!!busy}
           onClick={() => void delegateToArbitrum()}
         />
       ),
