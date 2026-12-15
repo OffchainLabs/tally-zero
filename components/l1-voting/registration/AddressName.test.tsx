@@ -55,6 +55,15 @@ describe("AddressName", () => {
     expect(label?.getAttribute("title")).toBe(NAME_FROM.profile.hint);
   });
 
+  it("prints the whole address with no link inside a control", () => {
+    mocks.name = { name: "treasury.eth", from: "ens" };
+    const { container } = render(
+      <AddressName address={ADDRESS} on="arbitrum" link={false} />
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(container.textContent).toBe(`${ADDRESS} (treasury.eth, ENS name)`);
+  });
+
   it("shows the connected wallet as a pill", () => {
     mocks.connected = ADDRESS;
     mocks.name = { name: "Treasury Safe", from: "profile" };

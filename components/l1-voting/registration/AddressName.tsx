@@ -41,15 +41,43 @@ export const NAME_FROM = {
 export function AddressName({
   address,
   on,
+  link = true,
 }: {
   address: Address;
   /** Which chain's explorer to link to. */
   on: "ethereum" | "arbitrum";
+  /** False inside a control (a radio's label): the same, with no link. */
+  link?: boolean;
 }) {
   const { address: connected } = useAccount();
   const name = useProfileName(address);
   const isConnected = !!connected && isAddressEqual(connected, address);
   const href = addressExplorerHref(address, on);
+  const label = name && (
+    <span
+      className="text-muted-foreground"
+      title={NAME_FROM[name.from].hint}
+      data-address-label={name.from}
+    >
+      {" "}
+      ({name.name}, {NAME_FROM[name.from].text})
+    </span>
+  );
+  if (!link)
+    return isConnected ? (
+      <span
+        title={address}
+        data-connected-wallet=""
+        className="inline-flex items-center rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 align-middle text-xs font-medium text-primary"
+      >
+        Connected wallet
+      </span>
+    ) : (
+      <span className="break-all">
+        <span className="font-mono text-[0.9em]">{address}</span>
+        {label}
+      </span>
+    );
   if (isConnected)
     return (
       <a
@@ -75,16 +103,7 @@ export function AddressName({
       >
         {address}
       </a>
-      {name && (
-        <span
-          className="text-muted-foreground"
-          title={NAME_FROM[name.from].hint}
-          data-address-label={name.from}
-        >
-          {" "}
-          ({name.name}, {NAME_FROM[name.from].text})
-        </span>
-      )}
+      {label}
     </span>
   );
 }

@@ -67,8 +67,8 @@ export function HowEthereumReads() {
         The voting contract on Ethereum then checks a value from that Arbitrum
         One state against the confirmed assertion with a Merkle proof, for
         example which Ethereum address an Arbitrum One address names. This page
-        builds that proof from Arbitrum One when you vote, so no one has to
-        relay it.
+        builds that proof from Arbitrum One when you vote on Ethereum, so no one
+        has to relay it.
       </p>
       <p className="text-muted-foreground">
         So step 1 counts on Ethereum once an assertion that includes it is
@@ -99,11 +99,11 @@ export function WhyStepTwoIsOptional() {
       <p>
         It can wait because Ethereum reads its own state directly. Unlike step
         1, there&apos;s no {ARBITRUM_CONFIRMATION_DAYS}-day wait and no snapshot
-        deadline: doing it right before you vote counts.
+        deadline: doing it right before you vote on Ethereum counts.
       </p>
       <p className="text-muted-foreground">
-        Doing it here now only saves that transaction when you vote. It&apos;s
-        done once per address, not per proposal.
+        Doing it here now only saves that transaction when you vote on Ethereum.
+        It&apos;s done once per address, not per proposal.
       </p>
     </InfoPopover>
   );

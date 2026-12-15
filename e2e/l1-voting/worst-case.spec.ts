@@ -19,6 +19,7 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
+import { pairWithNamer } from "./registration-page";
 import { claimThroughSafe, expectSafeHandoff } from "./safe";
 import {
   INDEXER_REPO,
@@ -124,9 +125,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
     safeVoter,
     "/delegates/l1-registration"
   );
-  await voter
-    .locator(`[data-testid="l1-reg-use-suggested"][data-arbitrum="${safe}" i]`)
-    .click({ timeout: 120_000 });
+  await pairWithNamer(voter, safe);
   await voter.getByTestId("l1-reg-l1-submit").click();
   await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",
@@ -136,8 +135,10 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
 
   // Once Arbitrum confirms the block, Ethereum can see the claim.
   await scenario("settle");
-  // The reloaded page restores the pair from the session: now paired, so read-only.
-  await owner.reload();
+  // Open the Safe's pair from the link again: now paired.
+  await owner.goto(
+    `/delegates/l1-registration?arbitrum=${safe}&ethereum=${safeVoter.address}`
+  );
   await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",
     "paired",
