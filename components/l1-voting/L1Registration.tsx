@@ -2082,7 +2082,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 Ethereum stop counting on new proposals, and switching back
                 takes about {ARBITRUM_CONFIRMATION_DAYS} days.
               </Notice>
-              {!step1Ready && (
+              {replaceConfirmedFor !== pairKey && (
                 <Button
                   size="sm"
                   variant="outline"

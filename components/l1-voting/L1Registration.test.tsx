@@ -941,6 +941,7 @@ describe("pairing states", () => {
 
     fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
     // The replace is confirmed; OTHER still has to be ticked as the user's.
+    expect(screen.queryByTestId("l1-reg-arbitrum-replace-confirm")).toBeNull();
     expect(submit.disabled).toBe(true);
     fireEvent.click(screen.getByTestId("l1-reg-handover-confirm"));
     expect(submit.disabled).toBe(false);

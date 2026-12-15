@@ -42,17 +42,22 @@ const SAFE_ABI = parseAbi([
 const CLAIM_ABI = parseAbi(["function claim(address)"]);
 
 /**
- * On a signer's page, the Safe's step 1 is handed to Safe{Wallet} with the call spelled out. When
- * the step replaces or removes what the Safe names today, the page asks first.
+ * On a signer's page, the Safe's step 1 is handed to Safe{Wallet} with the call spelled out. The
+ * page asks first: to replace or remove what the Safe names today, if it names something, and to
+ * tick that the Ethereum address is the user's.
  */
 export async function expectSafeHandoff(
   page: Page,
   ethereum: string
 ): Promise<void> {
   const confirm = page.getByTestId("l1-reg-arbitrum-replace-confirm");
+  const tick = page.getByTestId("l1-reg-handover-confirm");
   const handoff = page.getByTestId("l1-reg-safe-handoff");
-  await expect(confirm.or(handoff)).toBeVisible({ timeout: 120_000 });
+  await expect(confirm.or(tick).or(handoff).first()).toBeVisible({
+    timeout: 120_000,
+  });
   if (await confirm.isVisible()) await confirm.click();
+  if (await tick.isVisible()) await tick.check();
   await expect(page.getByTestId("l1-reg-safe-call")).toContainText(ethereum);
 }
 
