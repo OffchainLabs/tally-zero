@@ -12,7 +12,11 @@ import { usePublicClient } from "wagmi";
 
 import { l1VotingChainId } from "@/config/chains";
 import { useRpcSettings } from "@/hooks/use-rpc-settings";
-import { loadDeployment, type PinnedDeployment } from "@/lib/l1-voting/trust";
+import {
+  DeploymentCheckError,
+  loadDeployment,
+  type PinnedDeployment,
+} from "@/lib/l1-voting/trust";
 
 /** The L1 voting deployment every transaction is checked against (see lib/l1-voting/trust.ts). */
 export function useL1VotingDeployment() {
@@ -23,6 +27,9 @@ export function useL1VotingDeployment() {
     queryFn: () => loadDeployment(l1!, chainId),
     enabled: !!l1,
     staleTime: Infinity,
+    // A pin the chain disagrees with fails the same way every time: say so at once.
+    retry: (failures, error) =>
+      !(error instanceof DeploymentCheckError) && failures < 3,
   });
 }
 

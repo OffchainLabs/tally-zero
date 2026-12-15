@@ -43,6 +43,10 @@ import {
   safeTxServiceClient,
   safeTxServiceUrl,
 } from "@/lib/l1-voting/safe-tx-service";
+import {
+  DEPLOYMENT_CHECK_FAILED,
+  DeploymentCheckError,
+} from "@/lib/l1-voting/trust";
 
 function Row({
   label,
@@ -99,8 +103,11 @@ export function L1Registration() {
   const l1Voter = isAddress(l1VoterInput) ? getAddress(l1VoterInput) : null;
 
   // Claim targets come from the pinned deployment, never from the indexer.
-  const { data: deployment, isPending: deploymentPending } =
-    useL1VotingDeployment();
+  const {
+    data: deployment,
+    isPending: deploymentPending,
+    error: deploymentError,
+  } = useL1VotingDeployment();
   const { data: status, refetch: refetchStatus } = useQuery({
     queryKey: ["l1-voting", "registration", delegate],
     queryFn: () => l1VotingApi.registration(delegate!),
@@ -284,7 +291,9 @@ export function L1Registration() {
         className="text-sm text-muted-foreground"
         data-testid="l1-registration-unavailable"
       >
-        L1 voting is not available yet.
+        {deploymentError instanceof DeploymentCheckError
+          ? DEPLOYMENT_CHECK_FAILED
+          : "L1 voting is not available yet."}
       </p>
     );
 
