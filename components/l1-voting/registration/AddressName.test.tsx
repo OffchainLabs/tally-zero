@@ -3,18 +3,17 @@ import { render, screen } from "@testing-library/react";
 import { getAddress } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AddressName, NAME_HINT } from "./AddressName";
+import { AddressName, NAME_FROM } from "./AddressName";
 
 const mocks = vi.hoisted(() => ({
   connected: undefined as string | undefined,
-  label: null as string | null,
+  name: null as { name: string; from: "ens" | "profile" } | null,
 }));
 vi.mock("wagmi", () => ({
   useAccount: () => ({ address: mocks.connected }),
 }));
-vi.mock("@/lib/delegate-cache", () => ({
-  useAddressDisplayRecord: () =>
-    mocks.label === null ? null : { label: mocks.label },
+vi.mock("@/hooks/use-profile-name", () => ({
+  useProfileName: () => mocks.name,
 }));
 
 const ADDRESS = getAddress("0x5e88f73b2c6d0e91a4b8c3f57e02d69b1a4c20bd");
@@ -22,7 +21,7 @@ const ADDRESS = getAddress("0x5e88f73b2c6d0e91a4b8c3f57e02d69b1a4c20bd");
 describe("AddressName", () => {
   beforeEach(() => {
     mocks.connected = undefined;
-    mocks.label = null;
+    mocks.name = null;
   });
 
   it("prints the whole address, linked to the chain's explorer", () => {
@@ -34,19 +33,31 @@ describe("AddressName", () => {
     );
   });
 
-  it("puts a display name after the address, marked as the owner's choice", () => {
-    mocks.label = "Treasury Safe";
+  it("puts an ENS name after the address and says it's one", () => {
+    mocks.name = { name: "treasury.eth", from: "ens" };
     const { container } = render(
       <AddressName address={ADDRESS} on="arbitrum" />
     );
-    expect(container.textContent).toBe(`${ADDRESS} (Treasury Safe)`);
+    expect(container.textContent).toBe(`${ADDRESS} (treasury.eth, ENS name)`);
     const label = container.querySelector("[data-address-label]");
-    expect(label?.getAttribute("title")).toBe(NAME_HINT);
+    expect(label?.getAttribute("title")).toBe(NAME_FROM.ens.hint);
+  });
+
+  it("says a profile name was set by the address on its delegate profile", () => {
+    mocks.name = { name: "Treasury Safe", from: "profile" };
+    const { container } = render(
+      <AddressName address={ADDRESS} on="arbitrum" />
+    );
+    expect(container.textContent).toBe(
+      `${ADDRESS} (Treasury Safe, set by this address on its delegate profile)`
+    );
+    const label = container.querySelector("[data-address-label]");
+    expect(label?.getAttribute("title")).toBe(NAME_FROM.profile.hint);
   });
 
   it("shows the connected wallet as a pill", () => {
     mocks.connected = ADDRESS;
-    mocks.label = "Treasury Safe";
+    mocks.name = { name: "Treasury Safe", from: "profile" };
     render(<AddressName address={ADDRESS} on="arbitrum" />);
     expect(screen.getByRole("link").textContent).toBe("Connected wallet");
   });
