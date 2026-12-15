@@ -1,15 +1,13 @@
 /* eslint-disable no-process-env */
 /**
- * The indexer is UX only. A compromised indexer cannot get a voter to sign anything L1 voting
- * doesn't need, or misstate what a proposal does; and with no indexer at all, a delegate still
- * votes, building the plan in the browser from their own RPCs with the same library.
+ * The indexer is UX only. The vote panel reads Ethereum and Arbitrum One itself and encodes every
+ * transaction against the pinned deployment, so a compromised indexer can't misstate what a
+ * proposal does, and with no indexer at all a delegate still votes.
  *
- *   Tampered plan      the vote-plan response is rewritten to aim a step at another contract:
- *                      the panel refuses and nothing is sent
  *   Rewritten text     the proposal's description is rewritten: the page shows Ethereum's text,
  *                      flags the mismatch, and the delegate still votes on it
  *   No indexer         every indexer request fails: the page stands on Ethereum alone and the
- *                      delegate votes on their own RPCs
+ *                      delegate votes
  *
  * Runs on the stack e2e/l1-voting/run-worst-case.sh boots.
  */
@@ -20,7 +18,6 @@ import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
 const L1_CHAIN = 1337;
-const ATTACKER = "0x000000000000000000000000000000000000bAd1";
 const INDEXER_PROXY = "**/api/governance-indexer/**";
 
 test.skip(!INDEXER_REPO, "set WORST_CASE_INDEXER_REPO (run-worst-case.sh)");
@@ -65,43 +62,13 @@ async function until<T>(
 test("setup: delegates and an active proposal", async () => {
   test.setTimeout(30 * 60_000);
   governor = (await api("/api/l1-voting/deployment")).governor;
-  for (const name of ["tamper", "rewrite", "own"])
+  for (const name of ["first", "rewrite", "own"])
     w[name] = await sc("new-delegate");
   // A confirmed assertion must cover their delegations, or the snapshot proves zero power.
   await sc("settle");
   proposalId = (await sc("propose-l1", "own rpcs case", "active")).proposalId;
-});
-
-test("a vote plan aimed at another contract is refused before the wallet sees it", async ({
-  browser,
-}) => {
-  test.setTimeout(20 * 60_000);
-  const p = await recordedPage(browser, w.tamper!, page(), (pg) =>
-    pg.route(
-      "**/api/governance-indexer/api/l1-voting/vote-plan/**",
-      async (route) => {
-        const response = await route.fetch();
-        const plan = await response.json();
-        if (plan.steps?.[0]) plan.steps[0].to = ATTACKER;
-        else if (plan.vote) plan.vote.to = ATTACKER;
-        await route.fulfill({ response, json: plan });
-      }
-    )
-  );
-  const panel = panelOf(p);
-  await expect(panel.getByTestId("l1-vote-unsafe")).toBeVisible({
-    timeout: 120_000,
-  });
-  await expect(panel.getByTestId("l1-vote-unsafe")).toContainText(ATTACKER, {
-    ignoreCase: true,
-  });
-  await expect(panel.getByTestId("l1-vote-submit")).toBeDisabled();
-  // The way out: build the plan from the voter's own RPCs instead.
-  await expect(panel.getByTestId("l1-vote-use-own-rpcs")).toBeVisible();
-  const cast = await votes();
-  expect(cast.some((v) => v.voter === w.tamper!.address.toLowerCase())).toBe(
-    false
-  );
+  // The first vote is always cast by script; it locks the snapshot the site's voters prove against.
+  await sc("vote-as", w.first!.key, 1, proposalId);
 });
 
 test("an indexer that rewrites the proposal's text is flagged, and the vote is on Ethereum's text", async ({
@@ -145,9 +112,7 @@ test("an indexer that rewrites the proposal's text is flagged, and the vote is o
   );
 });
 
-test("with no indexer at all, a delegate votes on their own RPCs", async ({
-  browser,
-}) => {
+test("with no indexer at all, a delegate votes", async ({ browser }) => {
   test.setTimeout(30 * 60_000);
   const p = await recordedPage(browser, w.own!, page(), (pg) =>
     pg.route(INDEXER_PROXY, (route) => route.abort("connectionrefused"))
@@ -157,9 +122,6 @@ test("with no indexer at all, a delegate votes on their own RPCs", async ({
   });
   await expect(p.getByTestId("l1-proposal-verified")).toBeVisible();
   const panel = panelOf(p);
-  await panel.getByTestId("l1-vote-advanced").locator("summary").click();
-  await panel.getByTestId("l1-vote-own-rpcs").check();
-  await expect(panel).toHaveAttribute("data-plan-source", "own");
   await expect(panel.getByTestId("l1-vote-submit")).toBeEnabled({
     timeout: 120_000,
   });
@@ -169,7 +131,7 @@ test("with no indexer at all, a delegate votes on their own RPCs", async ({
     timeout: 10 * 60_000,
   });
   // The browser never reached the indexer; the indexer (up for everyone else) indexes the vote.
-  await until("the own-RPC vote is indexed", async () =>
+  await until("the vote is indexed", async () =>
     (await votes()).some((v) => v.voter === w.own!.address.toLowerCase())
   );
 });

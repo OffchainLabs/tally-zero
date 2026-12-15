@@ -33,6 +33,7 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
+import { KeyValueRow } from "@/components/ui/KeyValueRow";
 import { Label } from "@/components/ui/Label";
 import { ARBITRUM_CHAIN_ID, ARB_TOKEN } from "@/config/arbitrum-governance";
 import ERC20VotesABI from "@/data/ERC20Votes_ABI.json";
@@ -533,21 +534,6 @@ export function MyDelegationPanel() {
       {isConnected && accountAddress && (
         <MyDelegatorsList delegateAddress={accountAddress} />
       )}
-    </div>
-  );
-}
-
-function KeyValueRow({
-  label,
-  value,
-}: {
-  label: string;
-  value: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3 text-sm">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-sm">{value}</span>
     </div>
   );
 }
