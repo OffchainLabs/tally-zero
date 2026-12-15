@@ -1,0 +1,452 @@
+import {
+  createPublicClient,
+  custom,
+  encodeErrorResult,
+  encodeFunctionData,
+  getAddress,
+  type Hex,
+  parseAbi,
+  type PublicClient,
+} from "viem";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  decodeActions,
+  hashProposal,
+  ProposalNotFoundError,
+  scanBack,
+  verifyProposal,
+} from "./proposal";
+
+// Ported with the code from the indexer repo's l1-voting-tooling (src/proposal.test.ts,
+// src/contracts/logs.test.ts).
+
+const n = (value: number) => BigInt(value);
+const addr = (i: number) => getAddress(`0x${i.toString(16).padStart(40, "0")}`);
+const deployment = { governor: addr(1), governorDeployBlock: n(0) };
+
+const ACTIONS = parseAbi([
+  "function createRetryableTicket(address to, uint256 l2CallValue, uint256 maxSubmissionCost, address excessFeeRefundAddress, address callValueRefundAddress, uint256 gasLimit, uint256 maxFeePerGas, bytes data) payable returns (uint256)",
+  "function executeCall(address target, bytes targetCallData) payable",
+  "function upgrade(address proxy, address implementation)",
+]);
+const proxyAdmin = addr(0x1a);
+const coreGovernor = addr(0x2b);
+const goodImpl = addr(0x3c);
+const l2Executor = addr(0x4d);
+const inbox = addr(0x5e);
+const upgrade = encodeFunctionData({
+  abi: ACTIONS,
+  functionName: "upgrade",
+  args: [coreGovernor, goodImpl],
+});
+const execute = encodeFunctionData({
+  abi: ACTIONS,
+  functionName: "executeCall",
+  args: [proxyAdmin, upgrade],
+});
+const ticket = encodeFunctionData({
+  abi: ACTIONS,
+  functionName: "createRetryableTicket",
+  args: [l2Executor, n(0), n(1), addr(9), addr(9), n(0), n(0), execute],
+});
+
+const content = {
+  targets: [inbox],
+  values: [n(5)],
+  calldatas: [ticket] as Hex[],
+  description: "# L1-AIP: restore the core governor",
+};
+const id = hashProposal(
+  content.targets,
+  content.values,
+  content.calldatas,
+  content.description
+);
+
+const CREATED = n(70_000);
+const SCAN = { chunk: n(50_000) };
+
+/**
+ * An L1 client that serves one ProposalCreated log at CREATED, as an RPC would (honest or not),
+ * and records every eth_getLogs range it is asked for. `heads` are the block numbers it reports,
+ * one per call, the last repeated.
+ */
+function l1Serving(args: Record<string, unknown>, heads = [n(120_000)]) {
+  const ranges: [bigint, bigint][] = [];
+  const headReads: unknown[] = [];
+  const stateReads: unknown[] = [];
+  const client = {
+    getBlockNumber: async (opts?: unknown) => {
+      headReads.push(opts);
+      return heads[Math.min(headReads.length, heads.length) - 1]!;
+    },
+    // The governor knows the id (state Active), unless a test swaps this out.
+    readContract: async ({
+      address,
+      functionName,
+      args,
+    }: {
+      address: string;
+      functionName: string;
+      args: unknown[];
+    }) => {
+      stateReads.push({ address, functionName, args });
+      return 1;
+    },
+    getContractEvents: async ({
+      fromBlock,
+      toBlock,
+    }: {
+      fromBlock: bigint;
+      toBlock: bigint;
+    }) => {
+      ranges.push([fromBlock, toBlock]);
+      return fromBlock <= CREATED && CREATED <= toBlock
+        ? [
+            {
+              args,
+              blockNumber: CREATED,
+              transactionHash: `0x${"11".repeat(32)}`,
+            },
+          ]
+        : [];
+    },
+  } as unknown as PublicClient;
+  return Object.assign(client, { ranges, headReads, stateReads });
+}
+
+/** viem's readContract against a node that answers every eth_call with `error`. */
+const callAnswering = (error: unknown) =>
+  createPublicClient({
+    transport: custom(
+      {
+        request: async () => {
+          throw error;
+        },
+      },
+      { retryCount: 0 }
+    ),
+  }).readContract as PublicClient["readContract"];
+
+// How a node answers state(id) for an id the governor does not know
+const UNKNOWN_ID_REVERT = {
+  code: 3,
+  message: "execution reverted: Governor: unknown proposal id",
+  data: encodeErrorResult({
+    abi: parseAbi(["error Error(string)"]),
+    errorName: "Error",
+    args: ["Governor: unknown proposal id"],
+  }),
+};
+const event = (overrides: Record<string, unknown> = {}) => ({
+  proposalId: id,
+  proposer: addr(7),
+  ...content,
+  signatures: [""],
+  startBlock: n(1),
+  endBlock: n(2),
+  ...overrides,
+});
+
+describe("verifyProposal", () => {
+  it("returns the content when it hashes to the proposal id", async () => {
+    const p = await verifyProposal(l1Serving(event()), deployment, id, SCAN);
+    expect(p.description).toBe(content.description);
+    expect(p.createdBlock).toBe(CREATED);
+  });
+
+  it("refuses a log whose description was swapped, and doesn't call it missing", async () => {
+    const verifying = verifyProposal(
+      l1Serving(event({ description: "# Harmless housekeeping" })),
+      deployment,
+      id,
+      SCAN
+    );
+    await expect(verifying).rejects.toThrow(/not genuine/);
+    await expect(verifying).rejects.not.toBeInstanceOf(ProposalNotFoundError);
+  });
+
+  it("refuses a log whose actions were swapped", async () => {
+    await expect(
+      verifyProposal(l1Serving(event({ values: [n(0)] })), deployment, id, SCAN)
+    ).rejects.toThrow(/not genuine/);
+  });
+
+  it("refuses a swapped log found at the hinted block too", async () => {
+    await expect(
+      verifyProposal(
+        l1Serving(event({ description: "# Harmless housekeeping" })),
+        deployment,
+        id,
+        { ...SCAN, createdBlockHint: CREATED }
+      )
+    ).rejects.toThrow(/not genuine/);
+  });
+
+  it("throws when no event exists", async () => {
+    const miss = verifyProposal(
+      l1Serving(event()),
+      deployment,
+      id + n(1),
+      SCAN
+    );
+    await expect(miss).rejects.toThrow(/no ProposalCreated/);
+    await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+  });
+
+  it("ends as not found without a scan when the governor has no proposal with the id", async () => {
+    for (const createdBlockHint of [undefined, CREATED - n(5)]) {
+      const l1 = l1Serving(event());
+      l1.readContract = callAnswering(UNKNOWN_ID_REVERT);
+      const miss = verifyProposal(l1, deployment, id + n(1), {
+        chunk: n(1_000),
+        createdBlockHint,
+      });
+      await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+      await expect(miss).rejects.toMatchObject({ hintAboveHead: false });
+      // Only the hinted block, if any, was read
+      expect(l1.ranges).toEqual(
+        createdBlockHint === undefined
+          ? []
+          : [[createdBlockHint, createdBlockHint]]
+      );
+    }
+  });
+
+  it.each([
+    ["an unreachable RPC", new Error("fetch failed"), /fetch failed/],
+    [
+      "a rate limit",
+      { code: -32005, message: "project ID request rate exceeded" },
+      /rate exceeded/,
+    ],
+  ])(
+    "keeps a governor read that failed on %s an error, not a missing proposal",
+    async (_label, failure, message) => {
+      const l1 = l1Serving(event());
+      l1.readContract = callAnswering(failure);
+      const read = verifyProposal(l1, deployment, id, { chunk: n(1_000) });
+      await expect(read).rejects.toThrow(message);
+      await expect(read).rejects.not.toBeInstanceOf(ProposalNotFoundError);
+    }
+  );
+
+  it("asks the governor about the id only when the hinted block misses", async () => {
+    const hit = l1Serving(event());
+    await verifyProposal(hit, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(hit.stateReads).toEqual([]);
+
+    const miss = l1Serving(event());
+    await verifyProposal(miss, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: CREATED + n(5),
+    });
+    expect(miss.stateReads).toEqual([
+      { address: deployment.governor, functionName: "state", args: [id] },
+    ]);
+  });
+
+  it("reads the head again when the hint is above it, then reads only the hinted block", async () => {
+    const l1 = l1Serving(event(), [CREATED - n(1), CREATED]);
+    const p = await verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+    expect(l1.headReads).toEqual([undefined, { cacheTime: 0 }]);
+    expect(l1.ranges).toEqual([[CREATED, CREATED]]);
+  });
+
+  it("marks a miss as retryable only when the hint stayed above the head", async () => {
+    const above = verifyProposal(
+      l1Serving(event(), [CREATED - n(1)]),
+      deployment,
+      id,
+      { chunk: n(1_000), createdBlockHint: CREATED }
+    );
+    await expect(above).rejects.toBeInstanceOf(ProposalNotFoundError);
+    await expect(above).rejects.toMatchObject({ hintAboveHead: true });
+
+    for (const createdBlockHint of [undefined, CREATED - n(5)]) {
+      const miss = verifyProposal(l1Serving(event()), deployment, id + n(1), {
+        chunk: n(50_000),
+        createdBlockHint,
+      });
+      await expect(miss).rejects.toMatchObject({ hintAboveHead: false });
+    }
+  });
+
+  it("with a retry to come, ends an attempt whose hint stayed above the head without a scan", async () => {
+    const l1 = l1Serving(event(), [CREATED - n(1)]);
+    const miss = verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+      willRetry: true,
+    });
+    await expect(miss).rejects.toBeInstanceOf(ProposalNotFoundError);
+    await expect(miss).rejects.toMatchObject({ hintAboveHead: true });
+    expect(l1.ranges).toEqual([]);
+    expect(l1.stateReads).toEqual([]);
+  });
+
+  it("scans as before when the hint is at or below the head, or on the last attempt", async () => {
+    // A hint that misses below the head, with a retry to come
+    const below = l1Serving(event());
+    const p = await verifyProposal(below, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: CREATED + n(5),
+      willRetry: true,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+
+    // A wrong hint far above the head, on the last attempt
+    const last = l1Serving(event());
+    const q = await verifyProposal(last, deployment, id, {
+      chunk: n(50_000),
+      createdBlockHint: n(500_000),
+      willRetry: false,
+    });
+    expect(q.createdBlock).toBe(CREATED);
+  });
+
+  it("reads the head once when the hint is at or below it", async () => {
+    const l1 = l1Serving(event());
+    await verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(l1.headReads).toHaveLength(1);
+  });
+
+  it("stops scanning once the signal is aborted", async () => {
+    const controller = new AbortController();
+    const l1 = l1Serving(event());
+    const read = l1.getContractEvents.bind(l1);
+    l1.getContractEvents = (async (...a: Parameters<typeof read>) => {
+      controller.abort();
+      return read(...a);
+    }) as typeof read;
+    await expect(
+      verifyProposal(l1, deployment, id + n(1), {
+        chunk: n(1_000),
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(/abort/i);
+    expect(l1.ranges).toHaveLength(1);
+  });
+
+  it("reads only the hinted block when the event is there", async () => {
+    const l1 = l1Serving(event());
+    const p = await verifyProposal(l1, deployment, id, {
+      chunk: n(1_000),
+      createdBlockHint: CREATED,
+    });
+    expect(p.createdBlock).toBe(CREATED);
+    expect(l1.ranges).toEqual([[CREATED, CREATED]]);
+  });
+
+  it("scans in the given range size when the hint misses", async () => {
+    const l1 = l1Serving(event());
+    const p = await verifyProposal(l1, deployment, id, {
+      chunk: n(10_000),
+      createdBlockHint: CREATED + n(5),
+    });
+    expect(p.createdBlock).toBe(CREATED);
+    expect(l1.ranges[0]).toEqual([CREATED + n(5), CREATED + n(5)]);
+    const scanned = l1.ranges.slice(1);
+    expect(scanned[0]).toEqual([n(110_001), n(120_000)]);
+    expect(scanned.every(([from, to]) => to - from + n(1) <= n(10_000))).toBe(
+      true
+    );
+    expect(scanned.at(-1)).toEqual([n(60_001), n(70_000)]);
+  });
+
+  it("ignores a hint past the head or before the governor existed", async () => {
+    for (const hint of [n(500_000), n(5)]) {
+      const l1 = l1Serving(event());
+      await verifyProposal(
+        l1,
+        { ...deployment, governorDeployBlock: n(10) },
+        id,
+        { chunk: n(50_000), createdBlockHint: hint }
+      );
+      expect(l1.ranges[0]).toEqual([n(70_001), n(120_000)]);
+    }
+  });
+});
+
+describe("decodeActions", () => {
+  it("follows a retryable through the executor to the proxy upgrade", () => {
+    const [action] = decodeActions(content);
+    expect(action?.functionName).toBe("createRetryableTicket");
+    expect(action?.inner?.target).toBe(l2Executor);
+    expect(action?.inner?.functionName).toBe("executeCall");
+    expect(action?.inner?.inner?.target).toBe(proxyAdmin);
+    expect(action?.inner?.inner?.functionName).toBe("upgrade");
+    expect(action?.inner?.inner?.args).toEqual([coreGovernor, goodImpl]);
+  });
+
+  it("leaves unknown calldata raw", () => {
+    const [action] = decodeActions({
+      targets: [addr(1)],
+      values: [n(0)],
+      calldatas: ["0xdeadbeef"],
+    });
+    expect(action?.functionName).toBeUndefined();
+    expect(action?.data).toBe("0xdeadbeef");
+  });
+});
+
+describe("scanBack", () => {
+  const CHUNK = n(50_000);
+
+  it("returns the newest match from the newest window that has one, and stops there", async () => {
+    const query = vi.fn(async (from: bigint, to: bigint) =>
+      from <= n(30_000) && n(30_000) <= to ? [n(29_000), n(30_000)] : []
+    );
+    expect(
+      await scanBack({ head: n(120_000), floor: n(0) }, CHUNK, query)
+    ).toBe(n(30_000));
+    expect(
+      query.mock.calls
+        .map(([from, to]) => to - from + n(1))
+        .every((size) => size <= CHUNK)
+    ).toBe(true);
+    expect(query).toHaveBeenCalledTimes(2); // [70_001, 120_000], then [20_001, 70_000]
+  });
+
+  it("covers every block down to the floor, and gives up there", async () => {
+    const seen: bigint[] = [];
+    const found = await scanBack(
+      { head: n(99_999), floor: n(10) },
+      CHUNK,
+      async (from: bigint, to: bigint) => {
+        seen.push(from, to);
+        return [];
+      }
+    );
+    expect(found).toBeUndefined();
+    expect(seen).toEqual([n(50_000), n(99_999), n(10), n(49_999)]);
+  });
+
+  it("uses the window size it is given", async () => {
+    const seen: [bigint, bigint][] = [];
+    await scanBack(
+      { head: n(2_499), floor: n(0) },
+      n(1_000),
+      async (from: bigint, to: bigint) => {
+        seen.push([from, to]);
+        return [];
+      }
+    );
+    expect(seen).toEqual([
+      [n(1_500), n(2_499)],
+      [n(500), n(1_499)],
+      [n(0), n(499)],
+    ]);
+  });
+});
