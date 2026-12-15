@@ -2,13 +2,14 @@ import type { PinnedDeployment } from "@/lib/l1-voting/deployment";
 import { getAddress } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadDeployment } from "./trust";
+import { DeploymentCheckError, loadDeployment } from "./trust";
 
 const mocks = vi.hoisted(() => ({
   local: false,
   deployment: vi.fn(),
   pinDeployment: vi.fn(),
   knownDeployment: vi.fn(),
+  checkDeployment: vi.fn(),
 }));
 vi.mock("@/config/chains", () => ({
   isLocalChainsEnabled: () => mocks.local,
@@ -22,6 +23,7 @@ vi.mock("@/lib/l1-voting/deployment", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/l1-voting/deployment")>()),
   knownDeployment: mocks.knownDeployment,
   pinDeployment: mocks.pinDeployment,
+  checkDeployment: mocks.checkDeployment,
 }));
 
 const addr = (n: number) => getAddress(`0x${n.toString(16).padStart(40, "0")}`);
@@ -38,8 +40,20 @@ describe("loadDeployment", () => {
 
   it("uses the pinned deployment and never asks the indexer", async () => {
     mocks.knownDeployment.mockReturnValue(deployment);
+    mocks.checkDeployment.mockResolvedValue([]);
     await expect(loadDeployment({} as never, 1)).resolves.toBe(deployment);
+    expect(mocks.checkDeployment).toHaveBeenCalledWith({}, deployment);
     expect(mocks.deployment).not.toHaveBeenCalled();
+  });
+
+  it("refuses a pinned deployment the chain disagrees with", async () => {
+    mocks.knownDeployment.mockReturnValue(deployment);
+    mocks.checkDeployment.mockResolvedValue(["rollup: pinned A, chain says B"]);
+    const load = loadDeployment({} as never, 1);
+    await expect(load).rejects.toBeInstanceOf(DeploymentCheckError);
+    await expect(load).rejects.toMatchObject({
+      problems: ["rollup: pinned A, chain says B"],
+    });
   });
 
   it("has no deployment where L1 voting isn't deployed", async () => {
@@ -59,6 +73,8 @@ describe("loadDeployment", () => {
     });
     mocks.pinDeployment.mockResolvedValue(deployment);
     await expect(loadDeployment({} as never, 1337)).resolves.toBe(deployment);
+    // Read from the chain, so there's no pin to compare it with.
+    expect(mocks.checkDeployment).not.toHaveBeenCalled();
     expect(mocks.pinDeployment).toHaveBeenCalledWith(
       {},
       deployment.governor,
