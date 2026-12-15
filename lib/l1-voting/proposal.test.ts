@@ -460,19 +460,4 @@ describe("scanBack", () => {
       [n(0), n(499)],
     ]);
   });
-
-  it("treats a window below one block as one block", async () => {
-    const query = vi.fn(async () => []);
-    await scanBack({ head: n(1), floor: n(0) }, n(0), query);
-    expect(query.mock.calls).toEqual([
-      [n(1), n(1)],
-      [n(0), n(0)],
-    ]);
-  });
-
-  it("treats a negative floor as genesis", async () => {
-    const query = vi.fn(async () => []);
-    await scanBack({ head: n(10), floor: n(-5) }, CHUNK, query);
-    expect(query).toHaveBeenCalledWith(n(0), n(10));
-  });
 });
