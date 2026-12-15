@@ -20,11 +20,14 @@ import type { PinnedDeployment } from "./trust";
  * - `same`: one EOA on both chains. Nothing to pair: it signs at vote time, and the vote panel
  *   names it on Ethereum with the first vote.
  * - `paired`: each side names the other.
+ * - `signing`: the Ethereum side names an Arbitrum EOA that names nobody on Arbitrum One. Votes
+ *   from the Ethereum address count when the EOA signs for it on each proposal (the vote panel's
+ *   signing link). Step 1 on Arbitrum One turns it into `paired`.
  * - `broken`: the Ethereum side names the Arbitrum address, but the Arbitrum address names another
- *   Ethereum address, or none.
+ *   Ethereum address, or it is a contract that names none.
  * - `half`: anything else; one side or both still to do.
  */
-export type PairingStatus = "same" | "paired" | "half" | "broken";
+export type PairingStatus = "same" | "paired" | "signing" | "half" | "broken";
 
 export interface Pairing {
   arbitrum: Address;
@@ -69,7 +72,9 @@ export function pairingFrom(input: {
     : arbitrumSideOk && ethereumSideOk
       ? "paired"
       : ethereumSideOk
-        ? "broken"
+        ? !arbitrumNames && arbitrumSigns
+          ? "signing"
+          : "broken"
         : "half";
   return { ...input, arbitrumSideOk, ethereumSideOk, status };
 }

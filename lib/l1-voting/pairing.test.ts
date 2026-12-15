@@ -53,9 +53,19 @@ describe("pairingFrom", () => {
     expect(pairing(ARB, ETH, null, null).status).toBe("half");
   });
 
-  it("is broken when Ethereum names the Arbitrum address but it names another, or none", () => {
+  it("is broken when Ethereum names the Arbitrum address but it names another", () => {
     expect(pairing(ARB, ETH, OTHER, ARB).status).toBe("broken");
-    expect(pairing(ARB, ETH, null, ARB).status).toBe("broken");
+    expect(pairing(ARB, ETH, OTHER, ARB, false).status).toBe("broken");
+  });
+
+  it("signs per proposal when Ethereum names an EOA that names nobody on Arbitrum One", () => {
+    expect(pairing(ARB, ETH, null, ARB)).toMatchObject({
+      status: "signing",
+      arbitrumSideOk: false,
+      ethereumSideOk: true,
+    });
+    // A contract can't sign, so naming nobody is broken for it.
+    expect(pairing(ARB, ETH, null, ARB, false).status).toBe("broken");
   });
 });
 

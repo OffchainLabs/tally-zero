@@ -67,6 +67,8 @@ let chain: {
   checkpoints: bigint;
   lastCheckpoint: bigint;
   l2Claim: Address | null;
+  /** DelegateMapping.claimed on Arbitrum One now; undefined fails the read. */
+  l2ClaimNow: Address | null | undefined;
   delegateCode: Hex;
   l2Down: boolean;
   stateReverts: boolean;
@@ -106,6 +108,7 @@ beforeEach(() => {
     checkpoints: BigInt(2),
     lastCheckpoint: (BigInt(1000) << BigInt(32)) | BigInt(7),
     l2Claim: null,
+    l2ClaimNow: null,
     delegateCode: "0x",
     l2Down: false,
     stateReverts: false,
@@ -247,6 +250,30 @@ const l2 = {
     expect(address, "delegate code").toBe(asked.delegate);
     return chain.delegateCode;
   },
+  // DelegateMapping.claimed on Arbitrum One as of now: no block, unlike the proofs.
+  readContract: async (read: {
+    address: Address;
+    functionName: string;
+    args?: unknown[];
+    blockNumber?: bigint;
+  }) => {
+    expect(
+      {
+        address: read.address,
+        functionName: read.functionName,
+        args: read.args,
+        blockNumber: read.blockNumber,
+      },
+      "claim now"
+    ).toEqual({
+      address: L2_MAPPING,
+      functionName: "claimed",
+      args: [asked.delegate],
+      blockNumber: undefined,
+    });
+    if (chain.l2ClaimNow === undefined) throw new Error("fetch failed");
+    return chain.l2ClaimNow ?? zeroAddress;
+  },
 } as unknown as PublicClient;
 
 const read = (delegate: Address = DELEGATE, l1Voter: Address = DELEGATE) => {
@@ -265,13 +292,14 @@ function ready(vote: LaterVote) {
   return vote;
 }
 
+/** Each proof call's kind (which the vote panel labels) beside the call its calldata makes. */
 const calls = (vote: LaterVote) =>
   ready(vote).proofCalls.map((c) => {
     const { functionName, args } = decodeFunctionData({
       abi: L2StateMirrorAbi,
       data: c.callData,
     });
-    return { functionName, args };
+    return { kind: c.kind, functionName, args };
   });
 
 describe("readLaterVote: when voting can't go ahead", () => {
@@ -339,10 +367,14 @@ describe("readLaterVote: an EOA delegate voting from its own address", () => {
       l2Block: L2_BLOCK,
       votingPower: BigInt(1000),
       needsSignature: true,
+      signer: DELEGATE,
+      votesProven: false,
+      addressProven: false,
       l1Claim: { replaces: null },
     });
     expect(calls(vote)).toEqual([
       {
+        kind: "votes",
         functionName: "proveVotes",
         args: [ASSERTION, DELEGATE, ["0x01"], ["0x02"]],
       },
@@ -361,6 +393,9 @@ describe("readLaterVote: an EOA delegate voting from its own address", () => {
       votingPower: BigInt(5),
       proofCalls: [],
       needsSignature: false,
+      signer: null,
+      votesProven: true,
+      addressProven: true,
       l1Claim: null,
     });
     expect(voteSteps(vote)).toEqual(["vote"]);
@@ -383,10 +418,10 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
     chain.l2Claim = VOTER;
     const vote = ready(await read(DELEGATE, VOTER));
     expect(vote.needsSignature).toBe(false);
-    expect(calls(vote).map((c) => c.functionName)).toEqual([
-      "proveVotes",
-      "proveDelegateMappingStorageRoot",
-      "proveL1Address",
+    expect(calls(vote).map((c) => [c.kind, c.functionName])).toEqual([
+      ["votes", "proveVotes"],
+      ["delegateMappingRoot", "proveDelegateMappingStorageRoot"],
+      ["l1Address", "proveL1Address"],
     ]);
     expect(calls(vote)[2]!.args).toEqual([ASSERTION, DELEGATE, ["0x03"]]);
   });
@@ -409,27 +444,76 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
     expect(ready(await read(DELEGATE, VOTER)).l1Claim).toBeNull();
   });
 
-  it("asks a separate voting address to register when the delegate has no claim", async () => {
+  it("has an EOA delegate sign for a separate voting address its claim doesn't name", async () => {
+    for (const l2Claim of [null, OTHER]) {
+      chain.l2Claim = l2Claim;
+      const vote = ready(await read(DELEGATE, VOTER));
+      expect(vote).toMatchObject({ needsSignature: true, signer: DELEGATE });
+      expect(calls(vote).map((c) => c.functionName)).toEqual(["proveVotes"]);
+    }
+  });
+
+  it("asks a separate voting address to register when its contract delegate has no claim", async () => {
+    chain.delegateCode = "0x6080";
     expect(await read(DELEGATE, VOTER)).toMatchObject({
       blocker: {
         code: "NEEDS_L2_CLAIM",
         claimed: null,
-        delegateIsContract: false,
+        claimedNow: null,
+        delegateIsContract: true,
       },
     });
   });
 
-  it("names the address a claim points at when it isn't this voter", async () => {
+  it("names the address a contract delegate's claim points at when it isn't this voter", async () => {
+    chain.delegateCode = "0x6080";
     chain.l2Claim = OTHER;
+    chain.l2ClaimNow = OTHER;
     expect(await read(DELEGATE, VOTER)).toMatchObject({
-      blocker: { code: "NEEDS_L2_CLAIM", claimed: OTHER },
+      blocker: {
+        code: "NEEDS_L2_CLAIM",
+        claimed: OTHER,
+        claimedNow: OTHER,
+        delegateIsContract: true,
+      },
     });
   });
 
   it("asks a contract delegate voting from its own address to register, since it can't sign", async () => {
     chain.delegateCode = "0x6080";
     expect(await read()).toMatchObject({
-      blocker: { code: "NEEDS_L2_CLAIM", delegateIsContract: true },
+      blocker: {
+        code: "NEEDS_L2_CLAIM",
+        claimed: null,
+        claimedNow: null,
+        delegateIsContract: true,
+      },
+    });
+  });
+
+  it("tells a claim made after the snapshot from none", async () => {
+    chain.delegateCode = "0x6080";
+    chain.l2ClaimNow = VOTER;
+    expect(await read(DELEGATE, VOTER)).toMatchObject({
+      blocker: { code: "NEEDS_L2_CLAIM", claimed: null, claimedNow: VOTER },
+    });
+  });
+
+  it("still blocks when the claim as it stands now can't be read", async () => {
+    chain.delegateCode = "0x6080";
+    chain.l2ClaimNow = undefined;
+    expect(await read(DELEGATE, VOTER)).toMatchObject({
+      blocker: { code: "NEEDS_L2_CLAIM", claimedNow: null },
+    });
+  });
+
+  it("reports what is already proven for this snapshot", async () => {
+    chain.provenVotes = BigInt(5);
+    chain.l2Claim = VOTER;
+    expect(ready(await read(DELEGATE, VOTER))).toMatchObject({
+      votesProven: true,
+      addressProven: false,
+      signer: null,
     });
   });
 });

@@ -28,7 +28,7 @@ export function SafeHandoff({
       data-testid="l1-reg-safe-handoff"
     >
       <p className="flex-1 text-sm text-muted-foreground">
-        Next: connect <AddressName address={safe} /> from{" "}
+        Next: connect <AddressName address={safe} on="arbitrum" /> from{" "}
         {home ? (
           <a
             href={home}
