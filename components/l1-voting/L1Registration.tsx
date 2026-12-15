@@ -1020,6 +1020,12 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       (!!forSafe && isAddressEqual(forSafe, arbitrum)) ||
       (isOwner && !ethereumIsWallet));
   const sameWallet = arbitrumIsWallet && ethereumIsWallet;
+  // "Broken" and "Signs per proposal" come from the Ethereum side's own claim, which any address
+  // can send. They show only when this wallet is that side; otherwise the pair is half done.
+  const badgeStatus =
+    !ethereumIsWallet && (status === "broken" || status === "signing")
+      ? "half"
+      : status;
   // Signers of the Safe on screen this wallet acts for, from its owners read or the Safes found.
   const arbitrumSigners =
     (isOwner ? owners!.length : undefined) ??
@@ -2187,15 +2193,26 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         </>
       ),
       body: step2Done ? (
-        step2Tx && (
-          <p
-            className="text-xs text-muted-foreground"
-            data-testid="l1-reg-l1-claim"
-            data-names={pairing?.ethereumNames ?? undefined}
-          >
-            <TxLink hash={step2Tx} chainId={l1Id} />
-          </p>
-        )
+        <>
+          {step2Tx && (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="l1-reg-l1-claim"
+              data-names={pairing?.ethereumNames ?? undefined}
+            >
+              <TxLink hash={step2Tx} chainId={l1Id} />
+            </p>
+          )}
+          {!ethereumIsWallet && !step1Done && (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="l1-reg-l1-claim-unchecked"
+            >
+              {E} sent this on Ethereum. Any address can name any Arbitrum One
+              address there, so it doesn&apos;t show who controls {E}.
+            </p>
+          )}
+        </>
       ) : (
         <>
           <p
@@ -2565,7 +2582,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 {left === 0 ? "All done" : `${left} left`}
               </span>
             )}
-            {status && !removed && <StatusBadge status={status} />}
+            {badgeStatus && !removed && <StatusBadge status={badgeStatus} />}
           </div>
         </CardHeader>
         <CardContent className="space-y-3">

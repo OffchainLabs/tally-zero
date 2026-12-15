@@ -1023,7 +1023,8 @@ describe("pairing states", () => {
       })
     );
     await type("l1-reg-l1-voter", OTHER);
-    expect(await status()).toBe("broken");
+    // OTHER's claim alone doesn't make the pair broken: this wallet isn't OTHER.
+    expect(await status()).toBe("half");
     expect(
       sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)
     ).not.toBeNull();
@@ -1035,6 +1036,22 @@ describe("pairing states", () => {
     expect(shown("l1-reg-l1-voter")).toBe(OTHER);
     expect(screen.getByTestId("l1-reg-nothing")).toBeTruthy();
     expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+  });
+
+  it("calls a pair half done, not signing per proposal, when its Ethereum side isn't this wallet", async () => {
+    // OTHER names ALICE on Ethereum; ALICE names no one. A link pairs them.
+    chain.l1.set(OTHER.toLowerCase(), ALICE);
+    mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+    renderPage();
+    expect(await status()).toBe("half");
+    expect(screen.getByTestId("l1-reg-status").textContent).toBe("Half done");
+    const step2 = screen.getByTestId("l1-reg-step-ethereum");
+    expect(step2.getAttribute("data-state")).toBe("done");
+    expect(
+      within(step2).getByTestId("l1-reg-l1-claim-unchecked").textContent
+    ).toBe(
+      `${OTHER} sent this on Ethereum. Any address can name any Arbitrum One address there, so it doesn't show who controls ${OTHER}.`
+    );
   });
 
   it("warns that naming a new Arbitrum address replaces the current pairing", async () => {
