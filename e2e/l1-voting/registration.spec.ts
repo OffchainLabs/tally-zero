@@ -112,7 +112,11 @@ test("a Safe revokes its voting address, then names a new one", async ({
 
   async function safeClaim(l1Voter: string) {
     await chooseSide(owner, "l1-reg-l1-voter", l1Voter);
-    await owner.getByTestId("l1-reg-safe-prepare").click();
+    if (l1Voter === ZERO)
+      await owner.getByTestId("l1-reg-arbitrum-replace-confirm").click({
+        timeout: 120_000,
+      });
+    await owner.getByTestId("l1-reg-safe-prepare").click({ timeout: 120_000 });
     const hash = (await owner
       .getByTestId("safe-tx-hash")
       .textContent())!.trim();

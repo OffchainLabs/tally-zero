@@ -70,7 +70,10 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
   );
   await chooseSide(first, "l1-reg-delegate", SAFE);
   await chooseSide(first, "l1-reg-l1-voter", voter.address);
-  await first.getByTestId("l1-reg-safe-prepare").click();
+  await first.getByTestId("l1-reg-arbitrum-replace-confirm").click({
+    timeout: 120_000,
+  });
+  await first.getByTestId("l1-reg-safe-prepare").click({ timeout: 120_000 });
   const safeTxHash = (await first
     .getByTestId("safe-tx-hash")
     .textContent())!.trim();
@@ -101,7 +104,10 @@ test("a 2-of-2 Safe registers through the Safe Transaction Service, signed off c
   );
   await chooseSide(second, "l1-reg-delegate", SAFE);
   await chooseSide(second, "l1-reg-l1-voter", voter.address);
-  await second.getByTestId("l1-reg-safe-prepare").click();
+  await second.getByTestId("l1-reg-arbitrum-replace-confirm").click({
+    timeout: 120_000,
+  });
+  await second.getByTestId("l1-reg-safe-prepare").click({ timeout: 120_000 });
   await expect(second.getByTestId("safe-tx-hash")).toHaveText(safeTxHash);
   await expect(owner(second, DEV_WALLETS.profile.address)).toHaveAttribute(
     "data-status",
