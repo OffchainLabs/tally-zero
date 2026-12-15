@@ -322,7 +322,7 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   // The page hands the Safe's step to Safe{Wallet}; the spec plays its signers.
   async function safeClaim(l1Voter: string) {
     await owner.getByTestId("l1-reg-l1-voter").fill(l1Voter);
-    await expectSafeHandoff(owner, l1Voter);
+    await expectSafeHandoff(owner);
     await claimThroughSafe(
       SAFE,
       mapping,

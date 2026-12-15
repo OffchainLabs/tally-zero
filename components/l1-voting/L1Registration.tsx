@@ -47,7 +47,6 @@ import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
-import { useSiwe } from "@/hooks/use-siwe";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { type DelegateRegistration, l1VotingApi } from "@/lib/l1-voting/api";
 import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
@@ -184,8 +183,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ensureL1 = useEnsureChain(l1Id);
   const ensureL2 = useEnsureChain(l2Id);
   const { writeContractAsync } = useWriteContract();
-  // Signed in acting as a Safe: that Safe is the Arbitrum One address this owner is here for.
-  const { actingAs } = useSiwe();
 
   // The connected wallet's own claims and the indexer's suggestions, for the default pair.
   const ownEthereumSide = useQuery({
@@ -283,9 +280,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     const onArbitrum = nonZero(ownArbitrumSide.data);
     if (onEthereum) return { arbitrum: onEthereum, ethereum: address };
     if (onArbitrum) return { arbitrum: address, ethereum: onArbitrum };
-    const safe = asAddress(actingAs);
-    if (safe && !isAddressEqual(safe, address))
-      return { arbitrum: safe, ethereum: address };
     if (namedBy.length > 0) return { arbitrum: "", ethereum: address };
     return { arbitrum: address, ethereum: address };
   }, [
@@ -294,7 +288,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     ownArbitrumSide.isError,
     ownEthereumSide.data,
     ownArbitrumSide.data,
-    actingAs,
     namedBy.length,
     address,
   ]);
@@ -767,18 +760,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 Checking the Safe&apos;s owners…
               </p>
             ) : owners && owners.length > 0 ? (
-              !step1Ready ? null : (
-                <SafeHandoff
-                  safe={arbitrum!}
-                  ethereum={ethereum!}
-                  l2MappingAddress={deployment.l2DelegateMapping}
-                  l2ChainId={l2Id}
-                  onConnect={() => {
-                    pinCurrent();
-                    open();
-                  }}
-                />
-              )
+              <SafeHandoff
+                safe={arbitrum!}
+                l2ChainId={l2Id}
+                onConnect={() => {
+                  pinCurrent();
+                  open();
+                }}
+              />
             ) : (
               <p className="text-sm text-muted-foreground">
                 <AddressName address={arbitrum!} /> is a contract this page
