@@ -162,6 +162,8 @@ test("registration: an EOA names a separate voting address, which accepts on Eth
     { timeout: 120_000 }
   );
   await chooseSide(owner, "l1-reg-l1-voter", w.sepVoter.address);
+  // Step 1 for an Ethereum address other than this wallet waits for the tick that it's the user's.
+  await owner.getByTestId("l1-reg-handover-confirm").check();
   await owner.getByTestId("l1-reg-l2-submit").click();
   await expect(owner.getByTestId("l1-reg-l2-claim")).toHaveAttribute(
     "data-names",
