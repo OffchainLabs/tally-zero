@@ -103,6 +103,8 @@ export const siweKeys = {
   elections: ["siwe", "elections"] as const,
   currentElection: ["siwe", "current-election"] as const,
   sharedDraft: (slug: string) => ["siwe", "shared-draft", slug] as const,
+  publicProfile: (address: string) =>
+    ["siwe", "public-profile", addr(address)] as const,
   publicCandidateProfile: (electionId: KeyPart, address: string) =>
     [
       "siwe",
