@@ -53,7 +53,11 @@ import { type DelegateRegistration, l1VotingApi } from "@/lib/l1-voting/api";
 import type { Pairing, PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
 import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
-import type { PinnedDeployment } from "@/lib/l1-voting/trust";
+import {
+  DEPLOYMENT_CHECK_FAILED,
+  DeploymentCheckError,
+  type PinnedDeployment,
+} from "@/lib/l1-voting/trust";
 
 const GET_VOTES_ABI = parseAbi([
   "function getVotes(address account) view returns (uint256)",
@@ -108,7 +112,7 @@ function clearDraft() {
 export function L1Registration() {
   const { address, isConnected } = useAccount();
   const { open } = useAppKit();
-  const { data: deployment, isPending } = useL1VotingDeployment();
+  const { data: deployment, isPending, error } = useL1VotingDeployment();
 
   if (!isPending && !deployment)
     return (
@@ -118,7 +122,9 @@ export function L1Registration() {
             className="text-sm text-muted-foreground"
             data-testid="l1-registration-unavailable"
           >
-            L1 voting is not available yet.
+            {error instanceof DeploymentCheckError
+              ? DEPLOYMENT_CHECK_FAILED
+              : "L1 voting is not available yet."}
           </p>
         </CardContent>
       </Card>

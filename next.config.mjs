@@ -1,3 +1,15 @@
+/**
+ * Refuse a production build with the local testnode chains on: there the app would take its L1
+ * voting addresses from the indexer or the env instead of the ones pinned in code.
+ */
+export function assertBuildEnv(env) {
+  if (env.VERCEL_ENV === "production" && env.NEXT_PUBLIC_LOCAL_CHAINS === "1")
+    throw new Error(
+      "NEXT_PUBLIC_LOCAL_CHAINS=1 is for local development and can't be used in a production build."
+    );
+}
+assertBuildEnv(process.env);
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   images: {
