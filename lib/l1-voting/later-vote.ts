@@ -91,6 +91,9 @@ export type LaterVoteBlocker =
       /** The Ethereum address it names on Arbitrum One now, if that could be read. */
       claimedNow: Address | null;
       delegateIsContract: boolean;
+      /** The delegate's voting power at the snapshot, read before the claim was checked. */
+      votingPower: bigint;
+      l2Block: bigint;
     }
   | { code: "L2_UNREADABLE"; l2Block: bigint; detail: string };
 
@@ -409,6 +412,8 @@ export async function readLaterVote(
           claimed,
           claimedNow,
           delegateIsContract,
+          votingPower,
+          l2Block,
         });
       }
     }
@@ -433,6 +438,34 @@ export async function readLaterVote(
     addressProven: registered !== null,
     l1Claim,
   };
+}
+
+const tokenVotesAbi = parseAbi([
+  "function getVotes(address account) view returns (uint256)",
+]);
+
+/**
+ * The delegate's voting power on Arbitrum One now, from the token the pinned mirror proves
+ * against. Before the first vote locks the snapshot this is only a preview: the vote counts the
+ * power at the snapshot's Arbitrum One block, which can differ.
+ */
+export async function readCurrentVotes(
+  deps: Pick<LaterVoteDeps, "l1" | "l2"> & {
+    deployment: Pick<LaterVoteDeployment, "stateMirror">;
+  },
+  delegate: Address
+): Promise<bigint> {
+  const token = await deps.l1.readContract({
+    address: deps.deployment.stateMirror,
+    abi: L2StateMirrorAbi,
+    functionName: "l2TokenAddress",
+  });
+  return deps.l2.readContract({
+    address: token,
+    abi: tokenVotesAbi,
+    functionName: "getVotes",
+    args: [delegate],
+  });
 }
 
 /** The EIP-712 ClaimL1Address payload L2StateMirror.claimL1AddressBySig verifies. */

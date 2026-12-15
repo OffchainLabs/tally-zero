@@ -37,6 +37,12 @@ import {
   useWriteContract,
 } from "wagmi";
 
+import {
+  type Chain,
+  ChainLogo,
+  chainName,
+} from "@/components/l1-voting/ChainLogo";
+import { AddressName } from "@/components/l1-voting/registration/AddressName";
 import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button } from "@/components/ui/Button";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
@@ -71,6 +77,7 @@ import {
   type LaterVoteBlocker,
   type ProofCall,
   proofTransaction,
+  readCurrentVotes,
   readLaterVote,
   signsWithOwnKey,
   type VoteStepKind,
@@ -415,15 +422,14 @@ function VotePanel({
     arbitrum: forDelegate,
     ethereum: voter,
   });
-  // Voting with this address's own votes, where on Arbitrum One it's a contract (a Safe) that
-  // doesn't name itself: a Safe lives on one chain, so its owners don't control this address on
-  // Ethereum. Its votes go through the Ethereum wallet it names instead.
   const ownVotes =
     !authorizeFor &&
     !!forDelegate &&
     !!voter &&
     isAddressEqual(forDelegate, voter);
-  const arbitrumContractSelf =
+  // Voting with this address's own votes, where on Arbitrum One it's a contract (a Safe) that
+  // doesn't name itself.
+  const arbitrumContract =
     ownVotes &&
     !!pairing &&
     !pairing.arbitrumSigns &&
@@ -446,6 +452,14 @@ function VotePanel({
     enabled: !!l1 && !!address,
     staleTime: Infinity,
   });
+  // That contract has no code on Ethereum: a Safe lives on one chain, so its owners don't control
+  // this address there, and its votes go through the Ethereum wallet it names instead. A contract
+  // on both chains gets the usual header. Until the code read settles, neither is shown.
+  const arbitrumContractSelf =
+    arbitrumContract && codeStatus === "success" && !voterIsContract;
+  const arbitrumContractUnknown = arbitrumContract && codeStatus !== "success";
+  // Not known to be a contract on Ethereum too: nothing tells it to pair with itself.
+  const maybeArbitrumOnly = arbitrumContractSelf || arbitrumContractUnknown;
 
   const stopReason =
     deployment === null
@@ -571,8 +585,45 @@ function VotePanel({
     retry: 1,
   });
 
+  // The delegate's power at the snapshot, once the read knows it: on a ready vote, and on a
+  // contract delegate's NEEDS_L2_CLAIM read, where only the wallet it named then (if any) can use it.
+  const snapshotPower: SnapshotPowerValue | null =
+    vote?.status === "ready"
+      ? { votingPower: vote.votingPower, l2Block: vote.l2Block }
+      : vote?.status === "blocked" && vote.blocker.code === "NEEDS_L2_CLAIM"
+        ? {
+            votingPower: vote.blocker.votingPower,
+            l2Block: vote.blocker.l2Block,
+            onlyFrom: vote.blocker.claimed,
+          }
+        : null;
+  // Before the first vote there is no snapshot block to read: show the delegate's power now, as a
+  // preview. A failed read only leaves the preview out.
+  const beforeFirstVote =
+    vote?.status === "blocked" &&
+    (vote.blocker.code === "NOT_STARTED" || vote.blocker.code === "NOT_LOCKED");
+  const { data: powerNow } = useQuery({
+    queryKey: ["l1-voting", "votes-now", chainId, forDelegate, l2Url],
+    queryFn: () =>
+      readCurrentVotes(
+        { l1: l1!, l2: l2!, deployment: deployment! },
+        forDelegate!
+      ),
+    enabled:
+      beforeFirstVote &&
+      !!l1 &&
+      !!l2 &&
+      !!deployment &&
+      !!forDelegate &&
+      !stopReason,
+    staleTime: 60_000,
+    // Delegations can move while the panel is open. Off once the snapshot's power shows.
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+
   // The snapshot's Arbitrum block, dated, for the voting power line.
-  const l2Block = vote?.status === "ready" ? vote.l2Block : null;
+  const l2Block = snapshotPower?.l2Block ?? null;
   const { data: l2BlockTime } = useQuery({
     queryKey: ["l1-voting", "l2-block-time", l2Block?.toString()],
     queryFn: async () =>
@@ -949,6 +1000,40 @@ function VotePanel({
     !!ready_?.signer &&
     isAddressEqual(ready_.signer, address) &&
     !!voterIsContract;
+  // Power is shown until the vote is sent (or, signing for another address, until that's done).
+  const showPower =
+    !!forDelegate &&
+    !stopReason &&
+    !voteTx &&
+    !authorizeDone &&
+    claimStatus !== "error";
+  const shownPower: ShownPower | null = !showPower
+    ? null
+    : snapshotPower
+      ? { kind: "snapshot", ...snapshotPower, l2BlockTime: l2BlockTime ?? null }
+      : beforeFirstVote && powerNow != null
+        ? { kind: "now", votingPower: powerNow }
+        : null;
+  // Who votes with what, and with how much. A delegate signing for another address sees only the
+  // power line: the votes are its own.
+  const showsHeader =
+    !!forDelegate &&
+    !stopReason &&
+    !authorizeFor &&
+    !arbitrumContractSelf &&
+    !arbitrumContractUnknown &&
+    !(ownVotes && pairingLoading);
+  const codeReadError = codeStatus === "error" && (
+    <div data-testid="l1-vote-code-error" className="space-y-2">
+      <p className="text-sm text-destructive">
+        Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
+        {codeError.message}
+      </p>
+      <Button variant="outline" onClick={() => void refetchCode()}>
+        Try again
+      </Button>
+    </div>
+  );
 
   return (
     <div
@@ -1000,6 +1085,20 @@ function VotePanel({
         <ArbitrumContractSelf
           address={forDelegate}
           names={pairing?.arbitrumNames ?? null}
+          atSnapshot={
+            vote?.status === "blocked" && vote.blocker.code === "NEEDS_L2_CLAIM"
+              ? { claimed: vote.blocker.claimed }
+              : vote?.status === "blocked" &&
+                  vote.blocker.code === "OTHER_L1_ADDRESS"
+                ? { claimed: vote.blocker.registered }
+                : null
+          }
+          noVote={
+            vote?.status === "blocked" &&
+            (vote.blocker.code === "CLOSED" ||
+              vote.blocker.code === "NO_VOTING_POWER")
+          }
+          power={shownPower}
         />
       )}
 
@@ -1027,34 +1126,42 @@ function VotePanel({
         </p>
       )}
 
-      {forDelegate &&
-        !stopReason &&
-        !authorizeFor &&
-        !arbitrumContractSelf &&
-        !(ownVotes && pairingLoading) && (
-          <VotingAs
-            voter={address}
-            delegate={forDelegate}
-            linked={!!linkedDelegate}
-            brokenLink={
-              pairing?.status === "broken"
-                ? { names: pairing.arbitrumNames, signs: pairing.arbitrumSigns }
-                : null
-            }
-            signsPerProposal={pairing?.status === "signing"}
-            open={choosingDelegate}
-            disabled={running}
-            input={delegateInput}
-            suggested={suggested}
-            suggestedPowers={suggestedPowers}
-            onToggle={() => setChoosingDelegate((o) => !o)}
-            onInput={setDelegateInput}
-            onPick={(delegate) => {
-              setDelegateInput(delegate);
-              setChoosingDelegate(false);
-            }}
-          />
-        )}
+      {showsHeader && forDelegate && (
+        <VotingAs
+          voter={address}
+          delegate={forDelegate}
+          power={shownPower}
+          linked={!!linkedDelegate}
+          brokenLink={
+            pairing?.status === "broken"
+              ? { names: pairing.arbitrumNames, signs: pairing.arbitrumSigns }
+              : null
+          }
+          signsPerProposal={pairing?.status === "signing"}
+          open={choosingDelegate}
+          disabled={running}
+          input={delegateInput}
+          suggested={suggested}
+          suggestedPowers={suggestedPowers}
+          onToggle={() => setChoosingDelegate((o) => !o)}
+          onInput={setDelegateInput}
+          onPick={(delegate) => {
+            setDelegateInput(delegate);
+            setChoosingDelegate(false);
+          }}
+        />
+      )}
+
+      {authorizeFor && shownPower && (
+        <div className="space-y-1 text-sm">
+          <p>
+            Your voting power: <PowerAmount power={shownPower} />
+          </p>
+          <p className="text-xs text-muted-foreground">
+            <PowerDetail power={shownPower} />
+          </p>
+        </div>
+      )}
 
       {stopReason ? (
         <p data-testid="l1-vote-stopped" className="text-sm text-destructive">
@@ -1129,14 +1236,19 @@ function VotePanel({
             on Arbitrum One…
           </p>
         )
+      ) : arbitrumContractUnknown && codeReadError && !running ? (
+        // Until the read settles, this contract may not exist on Ethereum: no blocker, which would
+        // ask it to pair with itself.
+        codeReadError
       ) : vote.status === "blocked" &&
         vote.blocker.code === "NEEDS_L2_CLAIM" &&
-        arbitrumContractSelf ? null : vote.status === "blocked" && !running ? (
+        maybeArbitrumOnly ? null : vote.status === "blocked" && !running ? (
         <Blocked
           blocker={vote.blocker}
           ctx={ctx}
-          // Its readiness copy is about pairing this address, which can't vote from here.
-          pairing={arbitrumContractSelf ? null : pairingNow}
+          // Its readiness copy is about pairing this address, which can't vote from here, or may
+          // not (the Ethereum code read hasn't settled).
+          pairing={maybeArbitrumOnly ? null : pairingNow}
           contractOnEthereum={codeStatus === "success" && !!voterIsContract}
           onOpenRpcSettings={() => openSettings("rpc")}
         />
@@ -1148,16 +1260,8 @@ function VotePanel({
             isAddressEqual(pairing.arbitrumNames, ctx.voter)
           }
         />
-      ) : codeStatus === "error" && !running ? (
-        <div data-testid="l1-vote-code-error" className="space-y-2">
-          <p className="text-sm text-destructive">
-            Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
-            {codeError.message}
-          </p>
-          <Button variant="outline" onClick={() => void refetchCode()}>
-            Try again
-          </Button>
-        </div>
+      ) : codeReadError && !running ? (
+        codeReadError
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"
@@ -1197,7 +1301,6 @@ function VotePanel({
           supportLabel={supportLabel}
           onSupport={setSupport}
           onVote={() => void runVote()}
-          l2BlockTime={l2BlockTime ?? null}
           ctx={ctx}
         />
       )}
@@ -1206,53 +1309,181 @@ function VotePanel({
 }
 
 /**
- * Who votes with what: the connected Ethereum wallet, and the Arbitrum One votes it casts.
- * Pairing always starts on Arbitrum One, on the registration page; here a wallet only picks among
- * Arbitrum One addresses that already named it (or its own votes).
+ * Who votes with what, as two labelled rows: the Ethereum wallet that votes, and the Arbitrum One
+ * address whose voting power it uses, with that power once read. The connected wallet shows as a
+ * "Connected wallet" pill, as on the registration page. `action` sits at the end of the second row.
  */
+function VoteRoute({
+  voter,
+  delegate,
+  power,
+  action,
+  noVoter = "None yet",
+}: {
+  /** Null: no Ethereum wallet is named yet. */
+  voter: Address | null;
+  delegate: Address;
+  power: ShownPower | null;
+  action?: ReactNode;
+  /** Shown in place of a null `voter`. */
+  noVoter?: string;
+}) {
+  const label = "w-28 shrink-0 text-xs text-muted-foreground";
+  return (
+    <dl
+      className="space-y-1"
+      data-testid="l1-vote-as-route"
+      data-same={voter && isAddressEqual(voter, delegate) ? "true" : undefined}
+    >
+      <div className="flex gap-x-2">
+        <dt className={label}>Voting wallet</dt>
+        <dd className="flex flex-wrap items-center gap-x-2">
+          <ChainTag chain="ethereum" />
+          {voter ? (
+            <AddressName address={voter} on="ethereum" />
+          ) : (
+            <span className="text-muted-foreground">{noVoter}</span>
+          )}
+        </dd>
+      </div>
+      <div className="flex gap-x-2">
+        <dt className={label}>Voting power from</dt>
+        <dd className="min-w-0 flex-1 space-y-0.5">
+          <span className="flex flex-wrap items-center gap-x-2">
+            <ChainTag chain="arbitrum" />
+            <AddressName address={delegate} on="arbitrum" />
+            {power && (
+              <>
+                <span aria-hidden className="text-muted-foreground">
+                  ·
+                </span>
+                <PowerAmount power={power} />
+              </>
+            )}
+            {action}
+          </span>
+          {power && (
+            <span className="block text-xs text-muted-foreground">
+              <PowerDetail power={power} voter={voter} />
+            </span>
+          )}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 /**
  * The connected address is a contract wallet (a Safe) on Arbitrum One. It exists only there, so
  * it can't vote from this address on Ethereum: the wallet it names on Arbitrum One votes for it.
+ * Same rows as any voter, with that wallet as the voting wallet, and what to do under them.
  */
 function ArbitrumContractSelf({
   address,
   names,
+  atSnapshot,
+  noVote,
+  power,
 }: {
   address: Address;
   /** The Ethereum address it names on Arbitrum One now. */
   names: Address | null;
+  /** Once the snapshot is locked: the Ethereum address it named there, if any. */
+  atSnapshot: { claimed: Address | null } | null;
+  /** No wallet can vote with it on this proposal (closed, or no voting power): nothing to do. */
+  noVote: boolean;
+  power: ShownPower | null;
 }) {
+  // No query: for a connected contract the page leaves the Ethereum side empty.
+  const pairHref = REGISTRATION_PATH;
+  // On a locked proposal the wallet named at the snapshot votes; one named since counts later.
+  const voting = atSnapshot ? atSnapshot.claimed : names;
+  const namedSince =
+    atSnapshot && names && !(voting && isAddressEqual(voting, names))
+      ? names
+      : null;
+  const since = namedSince && (
+    <p
+      data-testid="l1-vote-arbitrum-contract-since"
+      className="text-xs text-muted-foreground"
+    >
+      It names <Addr value={namedSince} on="ethereum" /> now. That pairing came
+      too late for this proposal&apos;s snapshot, so it applies to later
+      proposals, not this one.
+    </p>
+  );
   return (
     <div data-testid="l1-vote-arbitrum-contract" className="space-y-2 text-sm">
-      <p className="font-medium">
-        <Addr value={address} on="arbitrum" /> is a contract wallet (like a
-        Safe) on Arbitrum One
-      </p>
-      <p className="text-muted-foreground">
-        It exists only on Arbitrum One: its owners don&apos;t control{" "}
-        <Addr value={address} on="ethereum" /> on Ethereum, so it can&apos;t
-        vote from here. Its votes are cast on Ethereum by the wallet it names on
-        Arbitrum One.{" "}
-        {names ? (
-          <>
-            It names <Addr value={names} on="ethereum" /> now. Connect{" "}
-            <Addr value={names} on="ethereum" /> on Ethereum to vote with its
-            votes.
-          </>
-        ) : (
-          "It hasn't named one yet."
-        )}{" "}
-        A new or changed pairing takes {PAIRING_WAIT} to count on Ethereum.
-      </p>
-      <Button asChild size="sm" variant="outline">
-        {/* No query: for a connected contract the page leaves the Ethereum side empty. */}
-        <Link
-          href={REGISTRATION_PATH}
-          data-testid="l1-vote-arbitrum-contract-pair"
-        >
-          {names ? "Change it on Arbitrum One" : "Pair on Arbitrum One"}
-        </Link>
-      </Button>
+      <VoteRoute
+        voter={voting}
+        noVoter={
+          atSnapshot ? "None in time for this proposal's snapshot" : undefined
+        }
+        delegate={address}
+        power={power}
+        action={
+          names && (
+            <Link
+              href={pairHref}
+              data-testid="l1-vote-arbitrum-contract-pair"
+              className="text-xs text-muted-foreground underline"
+            >
+              Change pairing
+            </Link>
+          )
+        }
+      />
+      {noVote ? null : voting ? (
+        <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2">
+          <p className="font-medium">
+            Connect <Addr value={voting} on="ethereum" /> to vote
+          </p>
+          <p className="text-xs text-muted-foreground">
+            A contract wallet like a Safe exists only on Arbitrum One, so its
+            votes are cast from the Ethereum wallet it names. A change takes{" "}
+            {PAIRING_WAIT} to count.
+          </p>
+          {since}
+        </div>
+      ) : atSnapshot ? (
+        <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+          <p className="font-medium">
+            No Ethereum wallet was paired in time for this proposal&apos;s
+            snapshot
+          </p>
+          <p className="text-xs text-muted-foreground">
+            A contract wallet like a Safe exists only on Arbitrum One, so it
+            votes through an Ethereum wallet it names there.
+            {!names &&
+              ` A pairing takes ${PAIRING_WAIT} to count on Ethereum, so one made now applies to later proposals.`}
+          </p>
+          {since}
+          {!names && (
+            <Button asChild size="sm" variant="outline">
+              <Link
+                href={pairHref}
+                data-testid="l1-vote-arbitrum-contract-pair"
+              >
+                Pair on Arbitrum One
+              </Link>
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+          <p className="font-medium">Name an Ethereum wallet to vote</p>
+          <p className="text-xs text-muted-foreground">
+            A contract wallet like a Safe exists only on Arbitrum One, so it
+            votes through an Ethereum wallet it names there. Pairing takes{" "}
+            {PAIRING_WAIT} to count.
+          </p>
+          <Button asChild size="sm" variant="outline">
+            <Link href={pairHref} data-testid="l1-vote-arbitrum-contract-pair">
+              Pair on Arbitrum One
+            </Link>
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1343,6 +1574,7 @@ function SuggestedDelegates({
 function VotingAs({
   voter,
   delegate,
+  power,
   linked,
   brokenLink,
   signsPerProposal,
@@ -1357,6 +1589,8 @@ function VotingAs({
 }: {
   voter: Address;
   delegate: Address;
+  /** The delegate's voting power, once read. */
+  power: ShownPower | null;
   /** This address already names the delegate on Ethereum: changing it is the pairing page's job. */
   linked: boolean;
   /**
@@ -1394,35 +1628,36 @@ function VotingAs({
       data-testid="l1-vote-as"
       data-linked={linked ? (brokenLink ? "broken" : "true") : undefined}
     >
-      <p>
-        Voting on Ethereum as <Addr value={voter} on="ethereum" />, with the
-        votes delegated to <Addr value={delegate} on="arbitrum" /> on Arbitrum
-        One
-        {self ? " (the same address)" : ""}.{" "}
-        {linked ? (
-          !brokenLink &&
-          !signsPerProposal && (
-            <Link
-              href={registrationHref({ arbitrum: delegate, ethereum: voter })}
-              data-testid="l1-vote-change-delegate"
+      <VoteRoute
+        voter={voter}
+        delegate={delegate}
+        power={power}
+        action={
+          linked ? (
+            !brokenLink &&
+            !signsPerProposal && (
+              <Link
+                href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+                data-testid="l1-vote-change-delegate"
+                className="text-xs text-muted-foreground underline"
+              >
+                Change pairing
+              </Link>
+            )
+          ) : (
+            <button
+              type="button"
+              data-testid="l1-vote-change"
+              aria-expanded={open}
               className="text-xs text-muted-foreground underline"
+              onClick={onToggle}
+              disabled={disabled}
             >
-              Change pairing
-            </Link>
+              {open ? "Close" : "Change"}
+            </button>
           )
-        ) : (
-          <button
-            type="button"
-            data-testid="l1-vote-change"
-            aria-expanded={open}
-            className="text-xs text-muted-foreground underline"
-            onClick={onToggle}
-            disabled={disabled}
-          >
-            {open ? "Close" : "Change"}
-          </button>
-        )}
-      </p>
+        }
+      />
 
       {linked && brokenLink && (
         <div
@@ -1555,6 +1790,19 @@ function VotingAs({
         </div>
       )}
     </div>
+  );
+}
+
+/** A chain's logo and name, in front of an address on that chain. */
+function ChainTag({ chain }: { chain: Chain }) {
+  return (
+    <span
+      data-chain={chain}
+      className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+    >
+      <ChainLogo chain={chain} />
+      {chainName(chain)}
+    </span>
   );
 }
 
@@ -2018,6 +2266,76 @@ function SigningLinkSteps({
   );
 }
 
+const arb = (wei: bigint) => Number(formatUnits(wei, 18)).toLocaleString();
+
+type SnapshotPowerValue = {
+  votingPower: bigint;
+  l2Block: bigint;
+  /**
+   * Set on a NEEDS_L2_CLAIM read: the Ethereum wallet the delegate named at the snapshot, the only
+   * one that can vote with this power on this proposal, or null for none.
+   */
+  onlyFrom?: Address | null;
+};
+
+/**
+ * The delegate's voting power as the panel shows it: at the snapshot's Arbitrum One block (what
+ * the proposal counts), or before the first vote fixes that block, now, as a preview.
+ */
+type ShownPower =
+  | ({ kind: "snapshot"; l2BlockTime: Date | null } & SnapshotPowerValue)
+  | { kind: "now"; votingPower: bigint };
+
+function PowerAmount({ power }: { power: ShownPower }) {
+  return power.kind === "snapshot" ? (
+    <strong data-testid="l1-vote-power">{arb(power.votingPower)} ARB</strong>
+  ) : (
+    <strong data-testid="l1-vote-power-now">
+      {arb(power.votingPower)} ARB{" "}
+      <span className="font-normal text-muted-foreground">now</span>
+    </strong>
+  );
+}
+
+function PowerDetail({
+  power,
+  voter,
+}: {
+  power: ShownPower;
+  /** The voting wallet shown beside it, if any. */
+  voter?: Address | null;
+}) {
+  // Not counted for the voting wallet shown when only another wallet, or none, can use it.
+  const elsewhere =
+    power.kind === "snapshot" &&
+    power.onlyFrom !== undefined &&
+    !(power.onlyFrom && voter && isAddressEqual(power.onlyFrom, voter));
+  return power.kind === "snapshot" ? (
+    <span data-testid="l1-vote-power-at">
+      {elsewhere ? "Voting power" : "Counted"} at Arbitrum One block{" "}
+      {power.l2Block.toLocaleString()}
+      {power.l2BlockTime ? ` (${power.l2BlockTime.toLocaleDateString()})` : ""},
+      the block this proposal&apos;s snapshot uses
+      {elsewhere &&
+        (power.onlyFrom ? (
+          <>
+            . Only <Addr value={power.onlyFrom} on="ethereum" /> can vote with
+            it on this proposal.
+          </>
+        ) : (
+          ". No Ethereum wallet can vote with it on this proposal."
+        ))}
+    </span>
+  ) : (
+    <span data-testid="l1-vote-power-now-note">
+      This number can change before you vote. This proposal counts voting power
+      at an Arbitrum One block from about {ARBITRUM_CONFIRMATION_DAYS} days
+      before its snapshot. The first vote fixes that block, and this panel then
+      shows the power that counts.
+    </span>
+  );
+}
+
 /**
  * The spec's actions for a voter after the first (L1 voting user flow, steps 4 to 6, then the
  * vote), always all shown: each is either still to do or already on chain for this proposal.
@@ -2227,7 +2545,6 @@ function Ready({
   supportLabel,
   onSupport,
   onVote,
-  l2BlockTime,
   ctx,
 }: {
   vote: ReadyVote | null;
@@ -2251,7 +2568,6 @@ function Ready({
   supportLabel: string;
   onSupport: (value: number) => void;
   onVote: () => void;
-  l2BlockTime: Date | null;
   ctx: CopyCtx;
 }) {
   const shownPlan = plan ?? vote;
@@ -2269,24 +2585,9 @@ function Ready({
     env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO === "true";
   const signatures = prompts.filter((k) => k === "sign").length;
   const transactions = prompts.length - signatures;
-  const power = vote
-    ? Number(formatUnits(vote.votingPower, 18)).toLocaleString()
-    : null;
 
   return (
     <div className="space-y-4">
-      {vote && power && (
-        <p className="text-sm" data-testid="l1-vote-power">
-          Voting power: <strong>{power} ARB</strong>
-          <span className="text-muted-foreground">
-            {" "}
-            delegated to <Addr value={ctx.delegate} on="arbitrum" /> on Arbitrum
-            One at block {vote.l2Block.toLocaleString()}
-            {l2BlockTime ? ` (${l2BlockTime.toLocaleDateString()})` : ""}
-          </span>
-        </p>
-      )}
-
       {!authorize && (
         <div className="flex gap-2" role="radiogroup" aria-label="Support">
           {SUPPORT.map((s) => (
