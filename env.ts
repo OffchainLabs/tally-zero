@@ -28,9 +28,9 @@ export const env = createEnv({
     NEXT_PUBLIC_STAGES_SOURCE: z
       .enum(["indexer", "gov-tracker"])
       .default("gov-tracker"),
-    // Safe Transaction Service for a Safe delegate's registration. Defaults to
-    // Safe's hosted service on Arbitrum One; the local chains get one only
-    // when this is set.
+    // Safe Transaction Service for a Safe delegate's registration on the local
+    // chains, which have no hosted one. Ignored elsewhere: Arbitrum One always
+    // uses Safe's hosted service.
     NEXT_PUBLIC_SAFE_TX_SERVICE_URL: z.string().url().optional(),
   },
   runtimeEnv: {
