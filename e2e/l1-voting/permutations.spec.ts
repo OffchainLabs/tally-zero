@@ -327,12 +327,14 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
     SAFE_OWNER_1,
     "/delegates/l1-registration"
   );
-  await chooseSide(owner, "l1-reg-delegate", SAFE);
 
   const mapping = (await api("/api/l1-voting/deployment")).l2DelegateMapping;
-  // The page hands the Safe's step to Safe{Wallet}; the spec plays its signers.
+  // A signer's page only says to connect the Safe; the spec plays the Safe's signers. The pair
+  // comes in a link, as a signer's own wallet can't set it up for the Safe.
   async function safeClaim(l1Voter: string) {
-    await chooseSide(owner, "l1-reg-l1-voter", l1Voter);
+    await owner.goto(
+      `/delegates/l1-registration?arbitrum=${SAFE}&ethereum=${l1Voter}`
+    );
     await expectSafeHandoff(owner);
     await claimThroughSafe(
       SAFE,

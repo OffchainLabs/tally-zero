@@ -44,7 +44,6 @@ import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
-import { useSiwe } from "@/hooks/use-siwe";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { l1VotingApi } from "@/lib/l1-voting/api";
 import { signsWithOwnKey } from "@/lib/l1-voting/later-vote";
@@ -184,9 +183,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const ensureL1 = useEnsureChain(l1Id);
   const ensureL2 = useEnsureChain(l2Id);
   const { writeContractAsync } = useWriteContract();
-  // Signed in acting as a Safe: that Safe is the Arbitrum One address this owner is here for.
-  // The session also lists the Safes the signer is known to own.
-  const { actingAs, session } = useSiwe();
 
   // The connected wallet's own claims and the indexer's suggestions, for the default pair.
   const ownEthereumSide = useQuery({
@@ -254,59 +250,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   });
   const [userPair, setUserPair] = useState<Pair | null>(linkPair);
   // The pair saved by an earlier wallet. It comes back on load only for one of its two addresses
-  // (the wallet switch between step 1 and step 2). An owner of its Arbitrum One Safe gets it back
-  // by picking that Safe under "Whose votes?". Any other wallet opens on its own pairing.
+  // (the wallet switch between step 1 and step 2). Any other wallet opens on its own pairing.
   const [draft, setDraft] = useState<Pair | null>(() =>
     linkPair ? null : loadDraft()
   );
-  const draftArbitrum = asAddress(draft?.arbitrum);
   const draftHasWallet =
     !!draft &&
     [draft.arbitrum, draft.ethereum].some(
       (side) => isAddress(side) && isAddressEqual(side, address)
     );
-  // Safes this wallet may own: the session's, the one acted as, and the saved pair's. Each is
-  // offered under "Whose votes?" only once Arbitrum One confirms this wallet is an owner.
-  const safeCandidates = useMemo(() => {
-    const out: Address[] = [];
-    for (const value of [
-      ...(session?.safes ?? []),
-      actingAs,
-      draft?.arbitrum,
-    ]) {
-      const safe = asAddress(value);
-      if (!safe || isAddressEqual(safe, address)) continue;
-      if (!out.some((a) => isAddressEqual(a, safe))) out.push(safe);
-    }
-    return out;
-  }, [session?.safes, actingAs, draft?.arbitrum, address]);
-  const ownedSafes = useQuery({
-    queryKey: ["l1-voting", "owned-safes", address, safeCandidates],
-    queryFn: async () => {
-      const owned: Address[] = [];
-      for (const safe of safeCandidates) {
-        try {
-          if (signsWithOwnKey(await l2!.getCode({ address: safe }))) continue;
-          const value = await l2!.readContract({
-            address: safe,
-            abi: SAFE_ABI,
-            functionName: "getOwners",
-          });
-          if (
-            Array.isArray(value) &&
-            value.some((o) => isAddress(o) && isAddressEqual(o, address))
-          )
-            owned.push(safe);
-        } catch {
-          // A Safe that can't be read isn't offered.
-        }
-      }
-      return owned;
-    },
-    enabled: !!l2 && safeCandidates.length > 0,
-    retry: false,
-  });
-  const safes = useMemo(() => ownedSafes.data ?? [], [ownedSafes.data]);
   const [changing, setChanging] = useState(false);
   const [confirmChange, setConfirmChange] = useState(false);
   // The side being chosen, and what's typed for it. The pair changes only on Continue.
@@ -364,62 +316,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     namedBy.length,
     address,
   ]);
-  // "Whose votes?": the Arbitrum One address picked there (the wallet itself or a Safe it owns),
-  // undefined until a pick. Before one, a Safe acted as is preselected.
-  const [picked, setPicked] = useState<Address | undefined>(undefined);
-  const actingSafe = asAddress(actingAs);
-  const forSafe =
-    picked !== undefined
-      ? isAddressEqual(picked, address)
-        ? null
-        : picked
-      : actingSafe && !isAddressEqual(actingSafe, address)
-        ? actingSafe
-        : null;
-  const l2ClaimQuery = (who: Address | null) => ({
-    queryKey: ["l1-voting", "l2-claim", who],
-    queryFn: () =>
-      l2!.readContract({
-        address: deployment.l2DelegateMapping,
-        abi: DelegateMappingAbi,
-        functionName: "claimed",
-        args: [who!],
-      }) as Promise<Address>,
-  });
-  const safeClaim = useQuery({
-    ...l2ClaimQuery(forSafe),
-    enabled: !!l2 && !!forSafe,
-  });
-  // A Safe opens on the Ethereum address it names today, so the page shows where it stands; else
-  // on the side saved for it; else the Ethereum side is still to choose.
-  const safePair = useMemo((): Pair | null => {
-    if (!forSafe || safeClaim.isPending) return null;
-    const named = safeClaim.isSuccess ? nonZero(safeClaim.data) : null;
-    if (named) return { arbitrum: forSafe, ethereum: named };
-    if (
-      draft &&
-      draftArbitrum &&
-      isAddressEqual(draftArbitrum, forSafe) &&
-      isAddress(draft.ethereum)
-    )
-      return { arbitrum: forSafe, ethereum: draft.ethereum };
-    return { arbitrum: forSafe, ethereum: "" };
-  }, [
-    forSafe,
-    safeClaim.isPending,
-    safeClaim.isSuccess,
-    safeClaim.data,
-    draft,
-    draftArbitrum,
-  ]);
-  const restored = draftHasWallet && picked === undefined ? draft : null;
-  const pair =
-    userPair ??
-    (picked !== undefined
-      ? forSafe
-        ? safePair
-        : defaultPair
-      : (restored ?? (forSafe ? safePair : defaultPair)));
+  const restored = draftHasWallet ? draft : null;
+  const pair = userPair ?? restored ?? defaultPair;
   const pinned = userPair !== null || restored !== null;
 
   const edit = (next: Pair) => {
@@ -430,26 +328,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     clearDraft();
     setDraft(null);
     setUserPair(null);
-    setPicked(address);
     setChanging(false);
     setConfirmChange(false);
     setChoosing(null);
-  };
-  // A Safe's claim is read before switching to it, so the card changes in one step instead of
-  // dropping to the loading skeleton.
-  const [picking, setPicking] = useState(false);
-  const pick = async (option: Address) => {
-    if (!isAddressEqual(option, address) && l2) {
-      setPicking(true);
-      await queryClient.fetchQuery(l2ClaimQuery(option)).catch(() => undefined);
-      setPicking(false);
-    }
-    setUserPair(null);
-    setPicked(option);
-    setChanging(false);
-    setConfirmChange(false);
-    setChoosing(null);
-    setTyped("");
   };
   const choose = (side: Side, next?: Pair) => {
     if (next) edit(next);
@@ -494,7 +375,8 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     retry: false,
   });
 
-  // The Arbitrum One side's owners if it's a Safe (none for an EOA): an owner acts for it.
+  // The Arbitrum One side's owners if it's a Safe (none for an EOA): that tells a Safe, which is
+  // connected from Safe{Wallet}, from a contract this page can't drive.
   const { data: owners, isLoading: ownersLoading } = useQuery({
     queryKey: ["l1-voting", "safe-owners", arbitrum],
     queryFn: async () => {
@@ -532,7 +414,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       }),
     enabled: !!l2 && !!token && !!arbitrum,
   });
-  // The wallet's own voting power, and each owned Safe's, for "Whose votes?" and the step 2 note.
+  // The wallet's own voting power, for the step 2 note.
   const { data: ownVotes } = useQuery({
     queryKey: ["l1-voting", "votes-now", token, address],
     queryFn: () =>
@@ -543,21 +425,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         args: [address],
       }),
     enabled: !!l2 && !!token,
-  });
-  const { data: safeVotes } = useQuery({
-    queryKey: ["l1-voting", "votes-now-safes", token, safes],
-    queryFn: () =>
-      Promise.all(
-        safes.map((safe) =>
-          l2!.readContract({
-            address: token!,
-            abi: GET_VOTES_ABI,
-            functionName: "getVotes",
-            args: [safe],
-          })
-        )
-      ),
-    enabled: !!l2 && !!token && safes.length > 0,
   });
 
   const onSettled = useCallback(() => {
@@ -679,24 +546,14 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
 
   const status = pairing?.status;
   const lockedPaired = status === "paired" && !changing;
-  const isOwner = !!owners && owners.some((o) => isAddressEqual(o, address));
-  // Which side the connected wallet is. Its side is fixed; only the other side can be chosen.
-  // An owner of the Arbitrum One Safe (or signed in acting as it) acts for that side, and picks
-  // the Ethereum address.
+  // Which side the connected wallet is. Its side is fixed; only the other side can be chosen. A
+  // Safe's side is set up only with the Safe itself connected, so a signer's wallet is just itself.
   const arbitrumIsWallet = !!arbitrum && isAddressEqual(arbitrum, address);
   const ethereumIsWallet = !!ethereum && isAddressEqual(ethereum, address);
-  const actsForArbitrum =
-    !!arbitrum &&
-    !arbitrumIsWallet &&
-    (isOwner ||
-      (!!asAddress(actingAs) &&
-        isAddressEqual(asAddress(actingAs)!, arbitrum)));
   const sameWallet = arbitrumIsWallet && ethereumIsWallet;
   const canChoose: Record<Side, boolean> = {
-    arbitrum:
-      !lockedPaired && !sameWallet && !arbitrumIsWallet && !actsForArbitrum,
-    ethereum:
-      !lockedPaired && !sameWallet && (!ethereumIsWallet || actsForArbitrum),
+    arbitrum: !lockedPaired && !sameWallet && !arbitrumIsWallet,
+    ethereum: !lockedPaired && !sameWallet && !ethereumIsWallet,
   };
   // An empty side that can be chosen opens its input straight away.
   const inputOpen = (side: Side) =>
@@ -732,7 +589,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     if (side === "arbitrum") {
       if (pairing ? !pairing.arbitrumSigns : !!owners?.length)
         tags.push("Safe");
-      if (actsForArbitrum) tags.push("You own this Safe");
     }
     return tags;
   };
@@ -796,9 +652,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         {invalid && (
           <p className="text-xs text-destructive">Enter a full address.</p>
         )}
-        {side === "ethereum" && actsForArbitrum && (
+        {side === "ethereum" && arbitrumIsWallet && !!owners?.length && (
           <p className="text-xs text-muted-foreground">
-            To remove the Ethereum address the Safe names, enter{" "}
+            To remove the Ethereum address this Safe names, enter{" "}
             <code>{zeroAddress}</code>.
           </p>
         )}
@@ -868,78 +724,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     );
   };
 
-  // A wallet that owns a Safe picks whose Arbitrum One votes this pairing is for: its own, or a
-  // Safe's. The wallet's own option covers every pair whose Arbitrum One side isn't one of them.
-  const whoseVotes = () => {
-    if (safes.length === 0) return null;
-    const viewing =
-      (arbitrum && safes.find((safe) => isAddressEqual(safe, arbitrum))) ||
-      address;
-    const options = [
-      { address, label: "Connected wallet", votes: ownVotes },
-      ...safes.map((safe, i) => ({
-        address: safe,
-        label: "Safe · you own it",
-        votes: safeVotes?.[i],
-      })),
-    ];
-    return (
-      <div className="space-y-2" data-testid="l1-reg-whose">
-        <p
-          className="text-xs font-medium uppercase tracking-wide text-muted-foreground"
-          id="l1-reg-whose-label"
-        >
-          Whose votes?
-        </p>
-        <div
-          role="radiogroup"
-          aria-labelledby="l1-reg-whose-label"
-          className="grid gap-2 sm:grid-cols-2"
-        >
-          {options.map((option) => {
-            const selected = isAddressEqual(option.address, viewing);
-            return (
-              <button
-                key={option.address}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`l1-reg-whose-${option.address.toLowerCase()}`}
-                disabled={!!busy || picking}
-                onClick={() => {
-                  if (!selected) void pick(option.address);
-                }}
-                className={`flex items-center justify-between gap-3 rounded-md border p-3 text-left text-sm transition-colors ${
-                  selected
-                    ? "border-primary/60 bg-primary/10"
-                    : "border-border/50 hover:bg-muted/30"
-                }`}
-              >
-                <span className="min-w-0">
-                  <span className="block font-medium">{option.label}</span>
-                  <span
-                    className="block font-mono text-xs text-muted-foreground"
-                    title={option.address}
-                  >
-                    {shortenAddress(option.address)}
-                  </span>
-                </span>
-                {option.votes !== undefined && (
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    <span className="font-medium text-foreground">
-                      {formatVotingPower(option.votes)}
-                    </span>{" "}
-                    ARB
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    );
-  };
-
   const stepState = (done: boolean, ready: boolean): StepState =>
     done ? "done" : ready ? "now" : "later";
 
@@ -991,7 +775,6 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
           )}
         </CardHeader>
         <CardContent className="space-y-4">
-          {whoseVotes()}
           <div className="divide-y divide-border/50 rounded-md border border-border/50 bg-muted/20 px-3 py-3">
             {sideRow("arbitrum")}
             {sideRow("ethereum")}
