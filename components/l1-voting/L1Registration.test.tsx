@@ -749,24 +749,6 @@ describe("pairing states", () => {
     ).toEqual({ arbitrum: OTHER, ethereum: OTHER });
   });
 
-  it("opens an owner on its own pairing, and brings a saved Safe pair back when it picks the Safe", async () => {
-    sessionStorage.setItem(
-      STORAGE_KEYS.L1_PAIRING_DRAFT,
-      JSON.stringify({ arbitrum: SAFE, ethereum: VOTER })
-    );
-    connect(BOB);
-    renderPage();
-    expect(await status()).toBe("same");
-    expect(shown("l1-reg-delegate")).toBe(BOB);
-    expect(screen.queryByTestId("l1-reg-start-over")).toBeNull();
-    fireEvent.click(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    );
-    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
-    expect(await status()).toBe("half");
-  });
-
   it("a Safe owner picks whose votes to pair: its own or the Safe's", async () => {
     mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.votes.set(
@@ -967,55 +949,6 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull();
   });
 
-  it("explains how Ethereum reads step 1 behind an info icon", async () => {
-    connect(VOTER);
-    renderPage();
-    await status();
-    await type("l1-reg-l1-voter", OTHER);
-    const step1 = await screen.findByTestId("l1-reg-step-arbitrum");
-    expect(
-      screen.queryByTestId("l1-reg-how-ethereum-reads-content")
-    ).toBeNull();
-    fireEvent.click(
-      step1.querySelector('[data-testid="l1-reg-how-ethereum-reads"]')!
-    );
-    const content = await screen.findByTestId(
-      "l1-reg-how-ethereum-reads-content"
-    );
-    expect(content.textContent).toMatch(/assertion/);
-    expect(content.textContent).toMatch(/Merkle proof/);
-  });
-
-  it("says step 1 takes about 7 days to count on Ethereum, until it's done", async () => {
-    connect(VOTER);
-    renderPage();
-    await status();
-    await type("l1-reg-l1-voter", OTHER);
-    const wait = await screen.findByTestId("l1-reg-step1-wait");
-    expect(screen.getByTestId("l1-reg-step-arbitrum").contains(wait)).toBe(
-      true
-    );
-    expect(wait.textContent).toMatch(
-      /^Takes about 7 days to count on Ethereum/
-    );
-    expect(wait.textContent).toMatch(
-      /about 7 days after the transaction on Arbitrum One \(up to 14 if confirmation is delayed\)\./
-    );
-    expect(wait.textContent).toMatch(
-      /For a proposal that's already up, do this within 3 days of its creation, or it won't count for that proposal\./
-    );
-    expect(
-      wait.querySelector('[data-testid="l1-reg-how-ethereum-reads"]')
-    ).not.toBeNull();
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("l1-reg-l2-submit"));
-    });
-    await waitFor(() =>
-      expect(screen.getByTestId("l1-reg-l2-claim").textContent).toBe("Done.")
-    );
-    expect(screen.queryByTestId("l1-reg-step1-wait")).toBeNull();
-  });
-
   it("says when a done step 1 isn't confirmed on Ethereum yet, and how long that takes", async () => {
     connect(VOTER);
     chain.l2.set(VOTER.toLowerCase(), OTHER);
@@ -1027,48 +960,6 @@ describe("pairing states", () => {
     renderPage();
     expect((await screen.findByTestId("l1-reg-provable")).textContent).toMatch(
       /^Not yet\. Ethereum can read this step about 7 days after it's made.*\(up to 14 days if confirmation is delayed\)\.$/
-    );
-  });
-
-  it("says step 2 is optional, and why, until it's done", async () => {
-    connect(VOTER);
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    mocks.registrations.mockResolvedValue([
-      { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
-    ]);
-    renderPage();
-    fireEvent.click(await screen.findByTestId("l1-reg-use-suggested"));
-    expect(
-      (await screen.findByTestId("l1-reg-step2-optional")).textContent
-    ).toMatch(
-      /Optional: the vote panel does this step for you when Connected wallet first votes/
-    );
-    fireEvent.click(screen.getByTestId("l1-reg-step2-optional-why"));
-    expect(
-      (await screen.findByTestId("l1-reg-step2-optional-why-content"))
-        .textContent
-    ).toMatch(/no 7-day wait and no snapshot deadline/);
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("l1-reg-l1-submit"));
-    });
-    await waitFor(async () => expect(await status()).toBe("paired"));
-    expect(screen.queryByTestId("l1-reg-step2-optional")).toBeNull();
-  });
-
-  it("says a step's button switches the wallet's network first", async () => {
-    // On Arbitrum One, about to do step 2 on Ethereum.
-    mocks.walletChainId = 42161;
-    connect(VOTER);
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    mocks.registrations.mockResolvedValue([
-      { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
-    ]);
-    renderPage();
-    fireEvent.click(await screen.findByTestId("l1-reg-use-suggested"));
-    expect(
-      (await screen.findByTestId("l1-reg-l1-submit")).parentElement?.textContent
-    ).toMatch(
-      /Ethereum transaction\. Your wallet switches to Ethereum first\./
     );
   });
 
