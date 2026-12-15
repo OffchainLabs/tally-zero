@@ -58,6 +58,7 @@ const deployment = {
   excludeAddress: addr(6),
   l1ChainId: 1,
   l2ChainId: 42161,
+  l2Token: addr(7),
 } as PinnedDeployment;
 
 const mocks = vi.hoisted(() => ({
