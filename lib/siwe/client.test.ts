@@ -222,6 +222,20 @@ describe("siweApi request shaping", () => {
     ).rejects.toBeInstanceOf(SiweApiError);
   });
 
+  it("reads any address's public profile with a plain GET", async () => {
+    const spy = mockFetchOnce(
+      { name: null, sources: { name: null } },
+      { status: 200 }
+    );
+
+    await siweApi.getProfile("0xAbC");
+
+    const { url, init } = firstCall(spy);
+    expect(url).toBe("/api/governance-indexer/api/profiles/0xAbC");
+    expect(init?.method).toBe("GET");
+    expect(init?.body).toBeUndefined();
+  });
+
   it("encodes both segments of the public candidate profile path", async () => {
     const spy = mockFetchOnce({ version: 1 }, { status: 200 });
 

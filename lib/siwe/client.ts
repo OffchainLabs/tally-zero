@@ -16,6 +16,7 @@ import type {
   MyCandidateProfile,
   ProfileFields,
   ProfilePatchResult,
+  ResolvedProfile,
 } from "./types";
 
 const BASE = "/api/governance-indexer";
@@ -261,6 +262,15 @@ export const siweApi = {
   // page that is the ordinary case rather than an error. Without this the
   // `| null` in the return type is unreachable and every caller writing
   // `if (!profile)` gets a rejection on the common path. Everything else throws.
+  /**
+   * Public. Any address's resolved profile, with where each field came from: the profile its owner
+   * saved here ("owned"), the Tally delegate profile imported as seed data ("seed"), or for the
+   * name, its ENS name ("ens").
+   */
+  getProfile(address: string): Promise<ResolvedProfile> {
+    return send<ResolvedProfile>(`/api/profiles/${seg(address)}`, "GET");
+  },
+
   async getPublicCandidateProfile(
     electionId: string,
     address: string
