@@ -15,11 +15,16 @@ const EXPLORER_CHAINS_BY_ID: Record<number, ChainId> = {
   1: "ethereum",
   42161: "arb1",
   42170: "nova",
+  // The local testnode chains (config/chains.ts) have no explorer of their
+  // own. They link to the mainnet explorers, so a local setup whose state
+  // mirrors real transactions can be checked there; a purely local hash 404s.
+  1337: "ethereum",
+  412346: "arb1",
 };
 
 /**
- * The explorer for a numeric chain id, or null for a chain without one (the
- * local testnode chains), whose hashes are shown without a link
+ * The explorer for a numeric chain id, or null for a chain without one, whose
+ * hashes are shown without a link
  */
 export function explorerChainForChainId(chainId: number): ChainId | null {
   return EXPLORER_CHAINS_BY_ID[chainId] ?? null;
