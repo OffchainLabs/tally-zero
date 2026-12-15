@@ -58,6 +58,7 @@ const deployment = {
   excludeAddress: addr(6),
   l1ChainId: 1,
   l2ChainId: 42161,
+  l2Token: addr(7),
 } as PinnedDeployment;
 
 const mocks = vi.hoisted(() => ({
@@ -74,6 +75,8 @@ const mocks = vi.hoisted(() => ({
   l2Code: vi.fn(),
   /** Ethereum: the connected account's code. */
   l1Code: vi.fn(),
+  /** Arbitrum One multicall: the suggested addresses' voting power. */
+  l2Multicall: vi.fn(),
   openSettings: vi.fn(),
   l2Rpc: "https://arb.example",
   env: {} as Record<string, string | undefined>,
@@ -111,6 +114,7 @@ vi.mock("viem", async (importActual) => ({
     getBlock: async () => ({ timestamp: BigInt(1_764_000_000) }),
     readContract: ({ args }: { args: [string] }) => mocks.l2Claimed(args[0]),
     getCode: ({ address }: { address: Address }) => mocks.l2Code(address),
+    multicall: (args: unknown) => mocks.l2Multicall(args),
   }),
 }));
 vi.mock("wagmi", () => ({
@@ -285,6 +289,7 @@ beforeEach(() => {
   );
   mocks.l2Code.mockResolvedValue("0x");
   mocks.l1Code.mockResolvedValue("0x");
+  mocks.l2Multicall.mockRejectedValue(new Error("no multicall"));
   chain.head = BigInt(100);
   chain.blocker = null;
   chain.voters.clear();
@@ -768,7 +773,12 @@ describe("which delegate", () => {
       DELEGATE,
     ]);
     expect(screen.getByTestId("l1-vote-suggested").textContent).toMatch(
-      /^The indexer says 0x.+ named this address as its Ethereum address\. Voting checks this on Arbitrum One before anything is sent\./
+      new RegExp(
+        `^The indexer says ${DELEGATE} named this address as its Ethereum address\\.`
+      )
+    );
+    expect(screen.getByTestId("l1-vote-suggested-note").textContent).toMatch(
+      /Anyone on Arbitrum One can name this address/
     );
     // Only a suggestion: nothing is read for it until the voter picks it.
     expect(
@@ -791,6 +801,60 @@ describe("which delegate", () => {
         expect.objectContaining({ delegate: VOTER, l1Voter: VOTER })
       )
     );
+  });
+
+  it("lists the suggestions with the most voting power first, three at a time", async () => {
+    const named = [0xe1, 0xe2, 0xe3, 0xe4, 0xe5].map(addr);
+    const powers = [BigInt(0), POWER * BigInt(3), BigInt(1), POWER, BigInt(0)];
+    mocks.registrations.mockResolvedValue(
+      named.map((a) => ({ l2Delegate: a, l1Address: VOTER }))
+    );
+    mocks.l2Multicall.mockImplementation(
+      async ({ contracts }: { contracts: { args: [Address] }[] }) =>
+        contracts.map(({ args: [a] }) => {
+          const i = named.indexOf(a);
+          return i === 2
+            ? { status: "failure", error: new Error("reverted") }
+            : { status: "success", result: powers[i] };
+        })
+    );
+    renderPanel();
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("l1-vote-use-suggested")
+          .map((b) => b.getAttribute("data-delegate"))
+      ).toEqual([named[1], named[3], named[0]])
+    );
+    expect(
+      screen.getAllByTestId("l1-vote-suggested-power").map((p) => p.textContent)
+    ).toEqual([
+      "Voting power on Arbitrum One: 3K ARB",
+      "Voting power on Arbitrum One: 1K ARB",
+      "Voting power on Arbitrum One: 0 ARB",
+    ]);
+    fireEvent.click(screen.getByTestId("l1-vote-suggested-more"));
+    expect(
+      screen
+        .getAllByTestId("l1-vote-use-suggested")
+        .map((b) => b.getAttribute("data-delegate"))
+    ).toEqual([named[1], named[3], named[0], named[4], named[2]]);
+    expect(screen.queryByTestId("l1-vote-suggested-more")).toBeNull();
+  });
+
+  it("keeps the indexer's order when voting power can't be read", async () => {
+    const named = [0xe1, 0xe2, 0xe3, 0xe4].map(addr);
+    mocks.registrations.mockResolvedValue(
+      named.map((a) => ({ l2Delegate: a, l1Address: VOTER }))
+    );
+    renderPanel();
+    await screen.findByTestId("l1-vote-suggested-more");
+    expect(
+      screen
+        .getAllByTestId("l1-vote-use-suggested")
+        .map((b) => b.getAttribute("data-delegate"))
+    ).toEqual(named.slice(0, 3));
+    expect(screen.queryByTestId("l1-vote-suggested-power")).toBeNull();
   });
 
   it("still votes when the indexer can't list registrations", async () => {

@@ -261,10 +261,11 @@ describe("safeTxServiceUrl", () => {
     );
   });
 
-  it("prefers the configured URL", () => {
+  it("ignores the configured URL off the local chains", () => {
     expect(safeTxServiceUrl(42161, "https://example.test", false)).toBe(
-      "https://example.test"
+      "https://safe-transaction-arbitrum.safe.global"
     );
+    expect(safeTxServiceUrl(1, "https://example.test", false)).toBeNull();
   });
 });
 

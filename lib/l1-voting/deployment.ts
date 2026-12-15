@@ -37,6 +37,8 @@ export interface PinnedDeployment extends Deployment {
   excludeAddress: Address;
   /** The governor's deploy block on L1: where ProposalCreated scans start. */
   governorDeployBlock: bigint;
+  /** The ARB token on L2, as the state mirror names it (`l2TokenAddress`). */
+  l2Token: Address;
 }
 
 /**
@@ -100,11 +102,16 @@ export async function pinDeployment(
   }
 ): Promise<PinnedDeployment> {
   const base = await resolveDeployment(l1, governor);
-  const [rollup, excludeAddress, l1ChainId] = await Promise.all([
+  const [rollup, l2Token, excludeAddress, l1ChainId] = await Promise.all([
     l1.readContract({
       address: base.stateMirror,
       abi: L2StateMirrorAbi,
       functionName: "rollup",
+    }),
+    l1.readContract({
+      address: base.stateMirror,
+      abi: L2StateMirrorAbi,
+      functionName: "l2TokenAddress",
     }),
     l1.readContract({
       address: governor,
@@ -121,5 +128,69 @@ export async function pinDeployment(
     multicall3: extra.multicall3 ?? MULTICALL3,
     excludeAddress,
     governorDeployBlock: extra.governorDeployBlock,
+    l2Token,
   };
+}
+
+/**
+ * Where a pin and the chain disagree, one line each; empty when they agree. The pin stays the
+ * trust root: this only catches a pin typed wrong (or an RPC that answers wrong), so the app can
+ * stop instead of sending to it. Ported from the indexer repo's l1-voting-tooling
+ * (src/deployments.ts), with the L2 token added.
+ */
+export async function checkDeployment(
+  l1: PublicClient,
+  pinned: PinnedDeployment
+): Promise<string[]> {
+  const problems: string[] = [];
+  const same = (label: string, want: Address, got: Address) => {
+    if (getAddress(want) !== getAddress(got))
+      problems.push(`${label}: pinned ${want}, chain says ${got}`);
+  };
+  const chainId = await l1.getChainId();
+  if (chainId !== pinned.l1ChainId)
+    problems.push(`chain id: pinned ${pinned.l1ChainId}, RPC is ${chainId}`);
+  // A call to an address without code succeeds and does nothing, so check for code first.
+  const contracts = {
+    governor: pinned.governor,
+    votingTokenMirror: pinned.votingTokenMirror,
+    stateMirror: pinned.stateMirror,
+    l1DelegateMapping: pinned.l1DelegateMapping,
+    multicall3: pinned.multicall3,
+  };
+  const codes = await Promise.all(
+    Object.values(contracts).map((address) => l1.getCode({ address }))
+  );
+  Object.entries(contracts).forEach(([label, address], i) => {
+    const code = codes[i];
+    if (!code || code === "0x")
+      problems.push(`${label}: no code at ${address}`);
+  });
+  if (problems.length) return problems;
+  const base = await resolveDeployment(l1, pinned.governor);
+  same("governor.token", pinned.votingTokenMirror, base.votingTokenMirror);
+  same("stateMirror", pinned.stateMirror, base.stateMirror);
+  same("l1DelegateMapping", pinned.l1DelegateMapping, base.l1DelegateMapping);
+  same("l2DelegateMapping", pinned.l2DelegateMapping, base.l2DelegateMapping);
+  const [rollup, l2Token, excludeAddress] = await Promise.all([
+    l1.readContract({
+      address: pinned.stateMirror,
+      abi: L2StateMirrorAbi,
+      functionName: "rollup",
+    }),
+    l1.readContract({
+      address: pinned.stateMirror,
+      abi: L2StateMirrorAbi,
+      functionName: "l2TokenAddress",
+    }),
+    l1.readContract({
+      address: pinned.governor,
+      abi: L1ArbitrumGovernorAbi,
+      functionName: "EXCLUDE_ADDRESS",
+    }),
+  ]);
+  same("rollup", pinned.rollup, rollup);
+  same("l2Token", pinned.l2Token, l2Token);
+  same("EXCLUDE_ADDRESS", pinned.excludeAddress, excludeAddress);
+  return problems;
 }

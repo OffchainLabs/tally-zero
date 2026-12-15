@@ -23,6 +23,7 @@ import {
   http,
   isAddress,
   isAddressEqual,
+  parseAbi,
   type PublicClient,
   type ReplacementReason,
   WaitForTransactionReceiptTimeoutError,
@@ -58,7 +59,7 @@ import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useRpcSettings } from "@/hooks/use-rpc-settings";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { getAddressExplorerUrl } from "@/lib/explorer-utils";
-import { shortenAddress } from "@/lib/format-utils";
+import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { estimateL1BlockDate } from "@/lib/l1-proposal";
 import { l1VotingApi } from "@/lib/l1-voting/api";
 import {
@@ -93,6 +94,12 @@ type ReadyVote = Extract<LaterVote, { status: "ready" }>;
 type RowStatus = "todo" | "wallet" | "confirming" | "done" | "queued";
 type RunRow = { kind: VoteStepKind; status: RowStatus; tx?: Hex };
 const STEP_ORDER: VoteStepKind[] = ["sign", "proofs", "claim", "vote"];
+
+const GET_VOTES_ABI = parseAbi([
+  "function getVotes(address account) view returns (uint256)",
+]);
+/** Suggested Arbitrum One addresses listed before "Show more". */
+const SUGGESTED_SHOWN = 3;
 
 /** Thrown by the run's wallet calls once the panel that started the run has unmounted. */
 class RunCancelledError extends Error {
@@ -476,6 +483,39 @@ function VotePanel({
     }
     return out;
   }, [registrations, address]);
+  // Each suggestion's voting power on Arbitrum One now, to put the ones that hold votes first.
+  // Anyone can name this address, so the list can hold strangers. Only shown: picking one re-reads
+  // everything. A failed read leaves the indexer's order.
+  const { data: suggestedPowers } = useQuery({
+    queryKey: [
+      "l1-voting",
+      "suggested-powers",
+      l2Url,
+      deployment?.l2Token,
+      suggested,
+    ],
+    queryFn: async () => {
+      // Multicall3 sits at the same address on both chains.
+      const results = await l2!.multicall({
+        multicallAddress: deployment!.multicall3,
+        allowFailure: true,
+        contracts: suggested.map((d) => ({
+          address: deployment!.l2Token,
+          abi: GET_VOTES_ABI,
+          functionName: "getVotes",
+          args: [d],
+        })),
+      });
+      const powers = new Map<Address, bigint>();
+      results.forEach((r, i) => {
+        if (r.status === "success") powers.set(suggested[i]!, r.result);
+      });
+      return powers;
+    },
+    enabled: !!l2 && !!deployment && suggested.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const read = (delegate: Address, l1Voter: Address) =>
     readLaterVote(
@@ -1006,6 +1046,7 @@ function VotePanel({
             disabled={running}
             input={delegateInput}
             suggested={suggested}
+            suggestedPowers={suggestedPowers}
             onToggle={() => setChoosingDelegate((o) => !o)}
             onInput={setDelegateInput}
             onPick={(delegate) => {
@@ -1216,6 +1257,89 @@ function ArbitrumContractSelf({
   );
 }
 
+/**
+ * Arbitrum One addresses that, the indexer says, named this address as their Ethereum address.
+ * Anyone can name any address, so the ones with voting power come first, each shows in full, and
+ * only a few show until asked.
+ */
+function SuggestedDelegates({
+  suggested,
+  powers,
+  disabled,
+  onPick,
+}: {
+  suggested: Address[];
+  powers: ReadonlyMap<Address, bigint> | undefined;
+  disabled: boolean;
+  onPick: (delegate: Address) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  if (suggested.length === 0) return null;
+  const powerOf = (d: Address) => powers?.get(d) ?? BigInt(-1);
+  const sorted = powers
+    ? [...suggested].sort((a, b) =>
+        powerOf(b) > powerOf(a) ? 1 : powerOf(b) < powerOf(a) ? -1 : 0
+      )
+    : suggested;
+  const shown = showAll ? sorted : sorted.slice(0, SUGGESTED_SHOWN);
+  return (
+    <div className="space-y-1">
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="l1-vote-suggested-note"
+      >
+        Anyone on Arbitrum One can name this address as its Ethereum address, so
+        being listed here proves nothing. Pick one only if you know who runs it.
+      </p>
+      <ul className="space-y-1" data-testid="l1-vote-suggested">
+        {shown.map((d) => {
+          const power = powers?.get(d);
+          return (
+            <li
+              key={d}
+              className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+            >
+              <span className="min-w-0 flex-1">
+                The indexer says <Addr value={d} on="arbitrum" full /> named
+                this address as its Ethereum address.
+                {power !== undefined && (
+                  <span
+                    className="block text-muted-foreground"
+                    data-testid="l1-vote-suggested-power"
+                  >
+                    Voting power on Arbitrum One: {formatVotingPower(power)} ARB
+                  </span>
+                )}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="l1-vote-use-suggested"
+                data-delegate={d}
+                disabled={disabled}
+                onClick={() => onPick(d)}
+              >
+                Vote with its votes
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      {sorted.length > shown.length && (
+        <button
+          type="button"
+          className="text-xs text-muted-foreground underline"
+          data-testid="l1-vote-suggested-more"
+          onClick={() => setShowAll(true)}
+        >
+          Show {sorted.length - shown.length} more
+        </button>
+      )}
+    </div>
+  );
+}
+
 function VotingAs({
   voter,
   delegate,
@@ -1226,6 +1350,7 @@ function VotingAs({
   disabled,
   input,
   suggested,
+  suggestedPowers,
   onToggle,
   onInput,
   onPick,
@@ -1249,6 +1374,8 @@ function VotingAs({
   disabled: boolean;
   input: string;
   suggested: Address[];
+  /** Arbitrum One voting power by suggested address, where it could be read. */
+  suggestedPowers: ReadonlyMap<Address, bigint> | undefined;
   onToggle: () => void;
   onInput: (value: string) => void;
   onPick: (delegate: Address) => void;
@@ -1366,33 +1493,12 @@ function VotingAs({
         </div>
       )}
 
-      {others.length > 0 && (
-        <ul className="space-y-1" data-testid="l1-vote-suggested">
-          {others.map((d) => (
-            <li
-              key={d}
-              className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs"
-            >
-              <span className="flex-1">
-                The indexer says <Addr value={d} on="arbitrum" /> named this
-                address as its Ethereum address. Voting checks this on Arbitrum
-                One before anything is sent.
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="l1-vote-use-suggested"
-                data-delegate={d}
-                disabled={disabled}
-                onClick={() => onPick(d)}
-              >
-                Vote with its votes
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <SuggestedDelegates
+        suggested={others}
+        powers={suggestedPowers}
+        disabled={disabled}
+        onPick={onPick}
+      />
 
       {open && !linked && (
         <div
