@@ -156,15 +156,15 @@ describe("verifyProposal", () => {
     expect(p.createdBlock).toBe(CREATED);
   });
 
-  it("refuses a log whose description was swapped", async () => {
-    await expect(
-      verifyProposal(
-        l1Serving(event({ description: "# Harmless housekeeping" })),
-        deployment,
-        id,
-        SCAN
-      )
-    ).rejects.toThrow(/not genuine/);
+  it("refuses a log whose description was swapped, and doesn't call it missing", async () => {
+    const verifying = verifyProposal(
+      l1Serving(event({ description: "# Harmless housekeeping" })),
+      deployment,
+      id,
+      SCAN
+    );
+    await expect(verifying).rejects.toThrow(/not genuine/);
+    await expect(verifying).rejects.not.toBeInstanceOf(ProposalNotFoundError);
   });
 
   it("refuses a log whose actions were swapped", async () => {
@@ -248,17 +248,6 @@ describe("verifyProposal", () => {
     expect(miss.stateReads).toEqual([
       { address: deployment.governor, functionName: "state", args: [id] },
     ]);
-  });
-
-  it("does not report a forged log as a missing one", async () => {
-    await expect(
-      verifyProposal(
-        l1Serving(event({ description: "# Harmless housekeeping" })),
-        deployment,
-        id,
-        SCAN
-      )
-    ).rejects.not.toBeInstanceOf(ProposalNotFoundError);
   });
 
   it("reads the head again when the hint is above it, then reads only the hinted block", async () => {
