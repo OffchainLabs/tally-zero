@@ -181,7 +181,10 @@ export type TallyProposalIndexEntry = {
    * hash by scanning `ProposalCreated` logs over the recent window.
    */
   creationTxHash?: string | null;
-  /** L2 block of the `ProposalCreated` event. Optional for older deployments. */
+  /**
+   * Block of the `ProposalCreated` event, on the governor's chain: Arbitrum One, or Ethereum for
+   * L1 voting. Optional for older deployments.
+   */
   createdAtBlock?: number | null;
   /**
    * Unix seconds of the `ProposalCreated` block. The indexer serializes it as

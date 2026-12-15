@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { act, cleanup, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -29,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   useL1Proposal: vi.fn(),
   useProposalById: vi.fn(),
   useQuery: vi.fn(),
+  useVerifiedProposal: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -64,7 +67,10 @@ vi.mock("@/components/l1-voting/L1VotePanel", () => ({
 // The trust hooks read Ethereum through wagmi; here the chain agrees with the indexer.
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: () => mocks.deployment,
-  useVerifiedProposal: () => mocks.verification,
+  useVerifiedProposal: (...args: unknown[]) => {
+    mocks.useVerifiedProposal(...args);
+    return mocks.verification;
+  },
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -113,8 +119,8 @@ function l1Proposal(
   };
 }
 
-function renderPage(govId: string) {
-  mocks.searchParams = new URLSearchParams({ govId });
+function renderPage(govId: string, params: Record<string, string> = {}) {
+  mocks.searchParams = new URLSearchParams({ govId, ...params });
   return renderToStaticMarkup(<ProposalPage proposalId="42" />);
 }
 
@@ -147,6 +153,64 @@ describe("ProposalPage for an L1 voting proposal", () => {
       governorAddress: L1_GOVERNOR,
       chainId: 1337,
     });
+  });
+
+  it("starts the Ethereum check at the indexer's creation block, once the entry has loaded", () => {
+    const entry = l1Proposal().entry!;
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: { ...entry, createdAtBlock: 77 } })
+    );
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useVerifiedProposal).toHaveBeenLastCalledWith(
+      "42",
+      { governor: L1_GOVERNOR },
+      77
+    );
+
+    mocks.useL1Proposal.mockReturnValue(l1Proposal({ entry: null }));
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeNull();
+
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: null, isLoading: true })
+    );
+    renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+  });
+
+  it("starts the Ethereum check without the creation block once the indexer has been pending for a while", () => {
+    vi.useFakeTimers();
+    try {
+      mocks.useL1Proposal.mockReturnValue(
+        l1Proposal({ entry: null, isLoading: true })
+      );
+      mocks.searchParams = new URLSearchParams({
+        govId: `eip155:1337:${L1_GOVERNOR}`,
+      });
+      const { rerender } = render(<ProposalPage proposalId="42" />);
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+
+      act(() => vi.advanceTimersByTime(2_999));
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeNull();
+
+      // Another proposal waits for its own entry
+      rerender(<ProposalPage proposalId="43" />);
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[0]).toBe("43");
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBeUndefined();
+
+      // An entry that answers later still passes its creation block
+      mocks.useL1Proposal.mockReturnValue(
+        l1Proposal({ entry: { ...l1Proposal().entry!, createdAtBlock: 77 } })
+      );
+      rerender(<ProposalPage proposalId="43" />);
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[2]).toBe(77);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("shows the governor, state, title and description", () => {
@@ -285,6 +349,52 @@ describe("ProposalPage for an L1 voting proposal", () => {
       proposalId: "42",
       governorAddress: FOREIGN_GOVERNOR,
       chainId: 1337,
+    });
+  });
+
+  describe("when the proposal could not be confirmed", () => {
+    const ADVICE =
+      "If your Ethereum RPC limits log ranges, lower the L1 block range in RPC settings.";
+    const failWith = (error: Error) => {
+      mocks.verification = {
+        data: undefined,
+        isError: true,
+        isPending: false,
+        error,
+      };
+    };
+
+    it("says why, and in dev mode what to try for a log range cap", () => {
+      failWith(new Error("eth_getLogs is limited to a 500 block range"));
+      const html = renderPage(`eip155:1337:${L1_GOVERNOR}`, {
+        devmode: "true",
+      });
+      expect(html).toContain('data-testid="l1-proposal-unverified"');
+      expect(html).toContain(
+        "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
+      );
+      expect(html).toContain(ADVICE);
+    });
+
+    it.each([
+      "Invalid parameters were provided to the RPC method.\n\nDetails: Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range",
+      "Request exceeds defined limit.\n\nDetails: query returned more than 10000 results",
+    ])("gives the advice for a provider's range cap: %s", (message) => {
+      failWith(new Error(message));
+      expect(
+        renderPage(`eip155:1337:${L1_GOVERNOR}`, { DevMode: "true" })
+      ).toContain(ADVICE);
+    });
+
+    it("gives no advice outside dev mode, where the RPC settings cannot be opened", () => {
+      failWith(new Error("eth_getLogs is limited to a 500 block range"));
+      for (const params of [{}, { devmode: "1" }] as Record<string, string>[]) {
+        const html = renderPage(`eip155:1337:${L1_GOVERNOR}`, params);
+        expect(html).toContain(
+          "Could not confirm this proposal on Ethereum: eth_getLogs is limited to a 500 block range"
+        );
+        expect(html).not.toContain(ADVICE);
+      }
     });
   });
 
