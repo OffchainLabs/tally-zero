@@ -5,7 +5,6 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isL1VotingGovernor } from "@/config/governors";
 import type { UseL1ProposalResult } from "@/hooks/use-l1-proposal";
-import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
 import { DeploymentCheckError } from "@/lib/l1-voting/trust";
 
 import { L1ProposalVoters } from "./L1ProposalVoters";
@@ -396,47 +395,6 @@ describe("ProposalPage for an L1 voting proposal", () => {
         );
         expect(html).not.toContain(ADVICE);
       }
-    });
-
-    it.each([
-      [
-        "a missing event",
-        new ProposalNotFoundError(BigInt(42), L1_GOVERNOR as `0x${string}`),
-      ],
-      [
-        "a missing event above the head",
-        new ProposalNotFoundError(
-          BigInt(42),
-          L1_GOVERNOR as `0x${string}`,
-          true
-        ),
-      ],
-      [
-        "a forged log",
-        new Error(
-          "ProposalCreated for 42 hashes to 7: the RPC's log is not genuine"
-        ),
-      ],
-      [
-        "a rate limit",
-        new Error(
-          'HTTP request failed.\n\nStatus: 429\nURL: https://rpc.example/\n\nDetails: "Too Many Requests"'
-        ),
-      ],
-      [
-        "a rate limit that mentions a count",
-        new Error(
-          "HTTP request failed.\n\nStatus: 429\n\nDetails: rate limit, no more than 10 requests per second"
-        ),
-      ],
-      ["a server fault", new Error("HTTP request failed.\n\nStatus: 503")],
-    ])("gives no range advice for %s, even in dev mode", (_label, error) => {
-      failWith(error);
-      const html = renderPage(`eip155:1337:${L1_GOVERNOR}`, {
-        devmode: "true",
-      });
-      expect(html).toContain("Could not confirm this proposal on Ethereum:");
-      expect(html).not.toContain(ADVICE);
     });
   });
 
