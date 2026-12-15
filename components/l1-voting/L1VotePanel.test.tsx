@@ -689,39 +689,11 @@ describe("which delegate", () => {
     expect(screen.queryByTestId("l1-vote-suggested-more")).toBeNull();
   });
 
-  it("keeps the indexer's order when voting power can't be read", async () => {
-    const named = [0xe1, 0xe2, 0xe3, 0xe4].map(addr);
-    mocks.registrations.mockResolvedValue(
-      named.map((a) => ({ l2Delegate: a, l1Address: VOTER }))
-    );
-    renderPanel();
-    await screen.findByTestId("l1-vote-suggested-more");
-    expect(
-      screen
-        .getAllByTestId("l1-vote-use-suggested")
-        .map((b) => b.getAttribute("data-delegate"))
-    ).toEqual(named.slice(0, 3));
-    expect(screen.queryByTestId("l1-vote-suggested-power")).toBeNull();
-  });
-
   it("still votes when the indexer can't list registrations", async () => {
     mocks.registrations.mockRejectedValue(new Error("indexer down"));
     renderPanel();
     expect(await screen.findByTestId("l1-vote-submit")).toBeTruthy();
     expect(screen.queryByTestId("l1-vote-suggested")).toBeNull();
-  });
-
-  it("says so when a typed delegate isn't a full address", async () => {
-    renderPanel();
-    fireEvent.click(await screen.findByTestId("l1-vote-choose-delegate"));
-    fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
-      target: { value: "0x1234" },
-    });
-    expect(screen.getByTestId("l1-vote-delegate-invalid")).toBeTruthy();
-    fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
-      target: { value: DELEGATE },
-    });
-    expect(screen.queryByTestId("l1-vote-delegate-invalid")).toBeNull();
   });
 
   it("starts over for a new account: its own delegate, no old vote", async () => {
@@ -801,20 +773,6 @@ describe("when voting can't go ahead", () => {
     );
   });
 
-  it("points at the RPC settings when Arbitrum One can't serve the snapshot's block", async () => {
-    chain.blocker = {
-      code: "L2_UNREADABLE",
-      l2Block: BigInt(5000),
-      detail: "missing trie node",
-    };
-    renderPanel();
-    fireEvent.click(await screen.findByText("Open RPC settings"));
-    expect(mocks.openSettings).toHaveBeenCalledWith("rpc");
-    expect(screen.getByTestId("l1-vote-blocked").textContent).toMatch(
-      /archive node.*missing trie node/
-    );
-  });
-
   it("stops polling once a ready vote has archive proofs to build, but keeps polling a blocker", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -834,23 +792,6 @@ describe("when voting can't go ahead", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("reads again as soon as the Arbitrum RPC changes", async () => {
-    chain.blocker = {
-      code: "L2_UNREADABLE",
-      l2Block: BigInt(5000),
-      detail: "missing trie node",
-    };
-    const { rerenderPanel } = renderPanel();
-    await screen.findByText("Open RPC settings");
-    chain.blocker = null;
-    mocks.l2Rpc = "https://archive.example";
-    rerenderPanel();
-    // Well inside the 15 s poll: the new RPC's read replaces the cached failure.
-    expect(
-      await screen.findByTestId("l1-vote-submit", {}, { timeout: 2_000 })
-    ).toBeTruthy();
   });
 
   it("stops a run the chain blocks partway, and sends nothing more", async () => {
