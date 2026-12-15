@@ -1290,4 +1290,496 @@ describe("pairing states", () => {
     expect(submit.disabled).toBe(false);
     expect(regText("step-arbitrum")).not.toMatch(/View transaction/);
   });
+
+  function renderRemoval() {
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    renderPage({
+      arbitrum: ALICE,
+      ethereum: zeroAddress,
+    });
+  }
+
+  it("shows a broken pairing and what each side names", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    chain.l2.set(ALICE.toLowerCase(), OTHER);
+    renderPage();
+    expect(await status()).toBe("broken");
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /This wallet names 0x\S+ on Ethereum, but 0x\S+ doesn't name it back on Arbitrum One, so its votes on Ethereum don't count on new proposals\./
+      )
+    );
+    const current = await source(ALICE);
+    expect(current.textContent).toMatch(
+      /CurrentDoesn't count today: it doesn't name this wallet back on Arbitrum One\./
+    );
+    expect(regElement("l2-claim").getAttribute("data-names")).toBe(OTHER);
+    expect(regElement("switch-arbitrum")).toBeTruthy();
+  });
+
+  it("calls an EOA that signs for this address per proposal that, not broken, and points at step 1", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    renderPage();
+    expect(await status()).toBe("signing");
+    expect(regText("status")).toBe("Signs per proposal");
+    // Its votes count only on proposals the EOA signs for, and Today says so.
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /^TodayThis wallet votes on Ethereum with 0x\S+'s voting power: 5M ARB, but only on proposals 0x\S+ signs for\. Send 0x\S+ each proposal's signing link from the vote panel\. Once 0x\S+ names this wallet on Arbitrum One, no signature is needed\.$/
+      )
+    );
+    expect(todayText()).not.toMatch(/don't count/);
+    expect(stepState("arbitrum")).toBe("now");
+    // Step 1's wait note agrees: until then the EOA signs per proposal.
+    expect(regText("step1-wait")).toMatch(
+      /Until then, votes from Connected wallet on Ethereum use 0x\S+'s voting power only on proposals 0x\S+ signs for, with the signing link from the vote panel\.$/
+    );
+  });
+
+  it("shows a working pairing as current and done, and picking its own voting power undoes it on Ethereum", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    renderPage();
+    expect(await status()).toBe("paired");
+    const safe = await source(SAFE);
+    expect(safe.getAttribute("aria-checked")).toBe("true");
+    expect(safe.textContent).toMatch(/Current/);
+    for (const step of ["arbitrum", "ethereum"]) {
+      const row = screen.getByTestId(`l1-reg-step-${step}`);
+      expect(row.getAttribute("data-state")).toBe("done");
+      // Each step shows the logo of the chain its transaction goes to.
+      expect(
+        row
+          .querySelector("img[data-chain-logo]")
+          ?.getAttribute("data-chain-logo")
+      ).toBe(step);
+    }
+    expect(regText("nothing")).toBe("Nothing to do. This pairing is set up.");
+
+    // Its own voting power: the Ethereum side names this wallet itself instead, and says what that
+    // replaces.
+    fireEvent.click(await source(VOTER));
+    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(VOTER));
+    expect(queryRegElement("step-arbitrum")).toBeNull();
+    expect(await findRegText("replaces")).toMatch(
+      /This replaces your current pairing with 0x5afe.*\(5M ARB now\)\. On new proposals voted on Ethereum, its votes use its own voting power \(5M ARB now\) instead\. Proposals already open keep the old one\./i
+    );
+    const undo = regElement("l1-submit");
+    expect(undo.textContent).toMatch(
+      /^Name this wallet as its own Arbitrum One address/
+    );
+    await clickAction(undo);
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    expectClaim(L1_MAPPING, VOTER, 1);
+    await waitFor(async () => expect(await status()).toBe("same"));
+  });
+
+  it("undoes the wallet's Arbitrum One claim when it picks itself to vote with its voting power", async () => {
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    renderPage();
+    expect(await status()).toBe("half");
+    await waitFor(() =>
+      expect(voters().find((v) => v.ethereum === ALICE)?.text).toMatch(
+        /^This wallet itself/
+      )
+    );
+    fireEvent.click(
+      screen
+        .getAllByTestId("l1-reg-voter")
+        .find((row) => row.getAttribute("data-ethereum") === ALICE)!
+    );
+    const step = await findRegElement("step-arbitrum");
+    expect(step.textContent).toMatch(
+      /^1On Arbitrum One, this wallet names itself/
+    );
+    // Until step 1 counts, the wallet signs as itself and VOTER can still use its voting power.
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /^TodayThis wallet votes on Ethereum with its own voting power: 5M ARB, signing for each proposal\. On Arbitrum One it still names 0x\S+, which can vote with this voting power too\. On each proposal, whichever of the two votes first uses it\.$/
+      )
+    );
+    const wait = regText("step1-wait");
+    expect(wait).toMatch(
+      /Until then, this wallet can still vote on Ethereum with its own voting power by signing for each proposal, and 0x\S+ can vote with it too\. On each proposal, whichever of the two votes first uses it\.$/
+    );
+    expect(wait).not.toMatch(/Connected wallet|can't use/);
+    const submit = regElement("l2-submit") as HTMLButtonElement;
+    expect(submit.textContent).toMatch(
+      /^Name this wallet as its own Ethereum address/
+    );
+    // It replaces what the wallet names today, so it waits for the confirm.
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(regElement("arbitrum-replace-confirm"));
+    await clickAction(submit);
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    expectClaim(L2_MAPPING, ALICE, 42161);
+    await waitFor(async () => expect(await status()).toBe("same"));
+  });
+
+  it("shows both sides with Change when the linked pair has neither side this wallet", async () => {
+    connect(OTHER);
+    renderPage({ arbitrum: SAFE, ethereum: VOTER });
+    expect(await status()).toBe("half");
+    expect(shown("l1-reg-delegate")).toBe(SAFE);
+    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(regElement("delegate-change")).toBeTruthy();
+    expect(regElement("l1-voter-change")).toBeTruthy();
+    expect(queryRegElement("source")).toBeNull();
+    expect(queryRegElement("voter")).toBeNull();
+    expect(await findRegText("safe-handoff")).toMatch(
+      /^Next: connect .* from Safe\{Wallet\}/
+    );
+  });
+
+  it("calls a pair half done, not signing per proposal, when its Ethereum side isn't this wallet", async () => {
+    // OTHER names ALICE on Ethereum; ALICE names no one. A link pairs them.
+    chain.l1.set(OTHER.toLowerCase(), ALICE);
+    renderPage({ arbitrum: ALICE, ethereum: OTHER });
+    expect(await status()).toBe("half");
+    expect(regText("status")).toBe("Half done");
+    const step2 = regElement("step-ethereum");
+    expect(step2.getAttribute("data-state")).toBe("done");
+    expect(
+      within(step2).getByTestId("l1-reg-l1-claim-unchecked").textContent
+    ).toBe(
+      `${OTHER} sent this on Ethereum. Any address can name any Arbitrum One address there, so it doesn't show who controls ${OTHER}.`
+    );
+  });
+
+  it("warns that naming a new Arbitrum address replaces the current pairing", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), OTHER);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    renderPage();
+    // Paired on Ethereum with OTHER, an EOA that never named it back: it signs per proposal.
+    expect(await status()).toBe("signing");
+    await type("l1-reg-delegate", SAFE);
+    expect(await findRegText("replaces")).toMatch(
+      /replaces your current pairing/
+    );
+  });
+
+  it("spells out and confirms a step 1 that replaces what the Arbitrum address names", async () => {
+    // ALICE is paired with VOTER. A link pairs her with OTHER instead.
+    chain.l2.set(ALICE.toLowerCase(), VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    renderPage({ arbitrum: ALICE, ethereum: OTHER });
+    expect(await status()).toBe("half");
+    const notice = await findRegElement("arbitrum-replaces");
+    expect(notice.textContent).toContain(VOTER);
+    expect(notice.textContent).toContain(OTHER);
+    const submit = regElement("l2-submit") as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    // From a link, the button names the full address.
+    expect(submit.textContent).toContain(OTHER);
+
+    fireEvent.click(regElement("arbitrum-replace-confirm"));
+    // The replace is confirmed; OTHER still has to be ticked as the user's.
+    expect(queryRegElement("arbitrum-replace-confirm")).toBeNull();
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(regElement("handover-confirm"));
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
+  });
+
+  describe("step 1 for another Ethereum address", () => {
+    const check = () => queryRegElement("handover-check");
+
+    it("prints the address in full, says what step 1 does, and waits for a tick", async () => {
+      chain.votes.set(ALICE.toLowerCase(), BigInt(20) * MILLION_ARB);
+      renderPage({ arbitrum: ALICE, ethereum: OTHER });
+      const box = await findRegElement("handover-check");
+      expect(
+        within(box).getByTestId("l1-reg-handover-address").textContent
+      ).toBe(OTHER);
+      expect(box.textContent).toContain(
+        "This step lets it vote on Ethereum with your voting power (20M ARB now) on every new proposal, until you name another Ethereum address. Only continue if it's your own Ethereum wallet, or you confirmed it with its owner yourself."
+      );
+      const submit = regElement("l2-submit") as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      fireEvent.click(submit);
+      expect(chain.l2.get(ALICE.toLowerCase())).toBeUndefined();
+
+      const tick = within(box).getByTestId(
+        "l1-reg-handover-confirm"
+      ) as HTMLInputElement;
+      fireEvent.click(tick);
+      expect(submit.disabled).toBe(false);
+      // Unticking takes it back.
+      fireEvent.click(tick);
+      expect(submit.disabled).toBe(true);
+    });
+
+    it("asks again if the claim being replaced changes on chain", async () => {
+      chain.l2.set(ALICE.toLowerCase(), BOB);
+      const client = renderPage({ arbitrum: ALICE, ethereum: OTHER });
+      fireEvent.click(await findRegElement("arbitrum-replace-confirm"));
+      fireEvent.click(await findRegElement("handover-confirm"));
+      const submit = () => regElement("l2-submit") as HTMLButtonElement;
+      expect(submit().disabled).toBe(false);
+      chain.l2.set(ALICE.toLowerCase(), VOTER);
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ["l1-voting", "claim"] });
+      });
+      await waitFor(() =>
+        expect(regText("arbitrum-replaces")).toContain(VOTER)
+      );
+      expect(submit().disabled).toBe(true);
+      expect(queryRegElement("arbitrum-replace-confirm")).toBeTruthy();
+      expect((regElement("handover-confirm") as HTMLInputElement).checked).toBe(
+        false
+      );
+    });
+
+    it("asks again after a change, even when returning to the first address", async () => {
+      chain.l2.set(ALICE.toLowerCase(), BOB);
+      renderPage({ arbitrum: ALICE, ethereum: OTHER });
+      fireEvent.click(await findRegElement("arbitrum-replace-confirm"));
+      fireEvent.click(await findRegElement("handover-confirm"));
+      for (const target of [VOTER, OTHER]) {
+        await type("l1-reg-l1-voter", target);
+        await waitFor(() => expect(shown("l1-reg-l1-voter")).toBe(target));
+        expect(await findRegElement("arbitrum-replace-confirm")).toBeTruthy();
+        const tick = await findRegElement("handover-confirm");
+        expect((tick as HTMLInputElement).checked).toBe(false);
+        expect((regElement("l2-submit") as HTMLButtonElement).disabled).toBe(
+          true
+        );
+      }
+    });
+
+    it("isn't asked when the wallet names itself or removes its Ethereum address", async () => {
+      renderRemoval();
+      await findRegElement("l2-submit");
+      expect(check()).toBeNull();
+    });
+
+    it("isn't shown to the Ethereum wallet, which doesn't send step 1", async () => {
+      connect(VOTER);
+      chain.l1.set(VOTER.toLowerCase(), ALICE);
+      renderPage();
+      await findRegElement("switch-arbitrum");
+      expect(check()).toBeNull();
+    });
+
+    it("isn't shown to a signer looking at a Safe's step, only to the Safe connected", async () => {
+      renderPage({ arbitrum: SAFE, ethereum: VOTER });
+      expect(await findRegElement("safe-handoff")).toBeTruthy();
+      expect(check()).toBeNull();
+
+      cleanup();
+      connect(SAFE);
+      renderPage();
+      const box = await findRegElement("handover-check");
+      expect(box.textContent).toContain("your voting power");
+      const submit = regElement("l2-submit") as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      fireEvent.click(within(box).getByTestId("l1-reg-handover-confirm"));
+      expect(submit.disabled).toBe(false);
+    });
+  });
+
+  describe("a pair from a link", () => {
+    const linkNotice = () => queryRegElement("from-link");
+
+    it("says where it came from and prints both addresses", async () => {
+      renderPage({ arbitrum: ALICE, ethereum: OTHER });
+      expect(await status()).toBe("half");
+      expect(await findRegText("from-link")).toBe(
+        `This pair came from a link. Before you send anything, check both addresses with whoever sent it.Arbitrum OneConnected walletEthereum${OTHER}Use my own pairing instead`
+      );
+      expect(
+        JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
+      ).toEqual({ arbitrum: ALICE, ethereum: OTHER, fromLink: true });
+    });
+
+    it("says so again after the wallet switch", async () => {
+      sessionStorage.setItem(
+        STORAGE_KEYS.L1_PAIRING_DRAFT,
+        JSON.stringify({ arbitrum: ALICE, ethereum: OTHER, fromLink: true })
+      );
+      connect(OTHER);
+      renderPage();
+      expect(await status()).toBe("half");
+      expect(await findRegElement("from-link")).toBeTruthy();
+    });
+
+    it("goes back to the wallet's own pairing on request", async () => {
+      renderPage({ arbitrum: ALICE, ethereum: OTHER });
+      fireEvent.click(await findRegElement("from-link-own"));
+      expect(await status()).toBe("same");
+      expect(linkNotice()).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+    });
+  });
+
+  it("says what a Safe's step 1 replaces, and to connect the Safe to do it", async () => {
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    renderPage({ arbitrum: SAFE, ethereum: OTHER });
+    await findRegElement("arbitrum-replaces");
+    expect(await findRegElement("safe-handoff")).toBeTruthy();
+    expect(queryRegElement("l2-submit")).toBeNull();
+  });
+
+  it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
+    renderRemoval();
+    expect(await findRegText("arbitrum-replaces")).toMatch(/removes it/);
+    expect((regElement("l2-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect(regText("arbitrum-replace-confirm")).toBe("Remove it");
+  });
+
+  it("says a finished removal is done, and doesn't offer it again", async () => {
+    renderRemoval();
+    fireEvent.click(await findRegElement("arbitrum-replace-confirm"));
+    await clickAction(regElement("l2-submit"));
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(queryRegElement("step-arbitrum")).toBeNull());
+    expect(queryRegElement("l2-submit")).toBeNull();
+    expect(regText("nothing")).toBe(
+      "Nothing to do. On Arbitrum One, this address names no Ethereum address."
+    );
+    expect(queryRegElement("status")).toBeNull();
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("Removed on Arbitrum One");
+    expect(chain.l2.get(ALICE.toLowerCase())).toBe(zeroAddress);
+  });
+
+  it("starts on Arbitrum One: step 2 has no button until step 1 is done", async () => {
+    connect(VOTER);
+    renderPage();
+    await status();
+    await type("l1-reg-delegate", ALICE);
+    expect(await findRegText("step2-waits")).toBe(
+      "Available after the step above."
+    );
+    expect(regElement("step-arbitrum")).toBeTruthy();
+    expect(queryRegElement("l1-submit")).toBeNull();
+  });
+
+  it("keeps the pair across the switch to the wallet that does step 1", async () => {
+    // VOTER names ALICE on Ethereum; ALICE, an EOA, names no one on Arbitrum One.
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    renderPage();
+    expect(await status()).toBe("signing");
+    expect(await findRegElement("switch-arbitrum")).toBeTruthy();
+
+    // The user switches to ALICE in the wallet; the page remounts for her.
+    cleanup();
+    connect(ALICE);
+    renderPage();
+    expect(await status()).toBe("half");
+    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect((await step1Control("l1-reg-l2-submit")).textContent).toContain(
+      `Name ${VOTER} as your Ethereum address`
+    );
+  });
+
+  it("drops only its own query params from the link", async () => {
+    renderPage({
+      arbitrum: SAFE,
+      ethereum: VOTER,
+      ref: "vote-panel",
+    });
+    await status();
+    expect(mocks.replace).toHaveBeenCalledWith(
+      "/delegates/l1-registration?ref=vote-panel",
+      { scroll: false }
+    );
+  });
+
+  it("doesn't restore a saved pair the connected wallet isn't in", async () => {
+    savePair(OTHER, OTHER);
+    connect(VOTER);
+    renderPage();
+    expect(await status()).toBe("same");
+    expect(shown("l1-reg-delegate")).toBe(VOTER);
+    // Kept for when a wallet in it comes back.
+    expect(
+      JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
+    ).toEqual({ arbitrum: OTHER, ethereum: OTHER });
+  });
+
+  it("lets a wallet with voting power of its own pick another source, and shows what each uses", async () => {
+    mocks.registrations.mockResolvedValue([
+      { l2Delegate: SAFE.toLowerCase(), l1Address: ALICE.toLowerCase() },
+    ]);
+    chain.votes.set(
+      ALICE.toLowerCase(),
+      BigInt(601) * BigInt(10) ** BigInt(24)
+    );
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    expect(await status()).toBe("same");
+    // Today it names nothing on Ethereum, so it votes with its own: that row is current.
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        "TodayThis wallet votes on Ethereum with its own voting power: 601M ARB."
+      )
+    );
+    const own = await source(ALICE);
+    // None of the 601M is ARB it holds: all of it was delegated to it.
+    await waitFor(() =>
+      expect(own.textContent).toBe(
+        "Your own voting powerCurrentAll of it delegated to you by other holders601M ARB"
+      )
+    );
+    const safe = await source(SAFE);
+    await waitFor(() =>
+      expect(safe.textContent).toMatch(/Named this wallet5M ARB$/)
+    );
+
+    fireEvent.click(safe);
+    expect(await status()).toBe("half");
+    // Afterwards it votes with its own on Arbitrum One and the Safe's on Ethereum.
+    expect(afterTiles()).toEqual([
+      "Arbitrum One · You vote with601M ARB",
+      "Ethereum · You vote with5M ARB",
+    ]);
+    expect(barParts().map(([part]) => part)).toEqual(["unused", "theirs"]);
+    // The Safe already names it: only this wallet's step is left, to name the Safe on Ethereum.
+    expect(stepState("arbitrum")).toBe("done");
+    expect(regElement("step-ethereum").contains(regElement("l1-submit"))).toBe(
+      true
+    );
+    expect(regText("tx-details")).toMatch(
+      /claim\(0x5afe.*\) on the delegate mapping on Ethereum$/i
+    );
+
+    // Back to its own: nothing to do.
+    fireEvent.click(own);
+    await waitFor(async () => expect(await status()).toBe("same"));
+    expect(queryRegElement("l1-submit")).toBeNull();
+    expect(regElement("nothing")).toBeTruthy();
+  });
+
+  it("pairs with the typed Safe without moving any of the wallet’s own ARB", async () => {
+    chain.votes.set(ALICE.toLowerCase(), BigInt(100) * MILLION_ARB);
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * MILLION_ARB);
+    chain.delegatesTo.set(ALICE.toLowerCase(), ALICE);
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    renderPage();
+    await status();
+    await waitFor(async () =>
+      expect((await source(ALICE)).textContent).toMatch(
+        /80M ARB you hold \+ 20M ARB delegated to you by others100M ARB$/
+      )
+    );
+    await type("l1-reg-delegate", SAFE);
+    const submit = await findRegElement("l1-submit");
+    expect(queryRegElement("step-delegate")).toBeNull();
+    expect(regText("tx-details")).not.toMatch(/delegate\(/);
+    await waitFor(() =>
+      expect(afterTiles()).toEqual([
+        "Arbitrum One · You vote with100M ARB",
+        "Ethereum · You vote with5M ARB",
+      ])
+    );
+    await clickAction(submit);
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+    expectClaim(L1_MAPPING, SAFE, 1);
+  });
 });
