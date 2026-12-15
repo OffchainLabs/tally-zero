@@ -6,7 +6,6 @@ import { useAccount } from "wagmi";
 
 import { useAddressDisplayRecord } from "@/lib/delegate-cache";
 import { getAddressExplorerUrl } from "@/lib/explorer-utils";
-import { shortenAddress } from "@/lib/format-utils";
 
 /**
  * The explorer page for an address on the chain it's about: Etherscan for an Ethereum address,
@@ -23,10 +22,15 @@ export function addressExplorerHref(
   );
 }
 
+/** Why a name beside an address is only a hint. */
+export const NAME_HINT =
+  "From this address's profile or ENS name. Whoever runs the address picks it, so check the address itself.";
+
 /**
- * A delegate's display name with its short address, or the short address alone, linked to the
- * block explorer of the chain it's about. The connected wallet shows as a "Connected wallet"
- * pill instead (its address is in the link and the tooltip).
+ * An address in full, linked to the block explorer of the chain it's about, then its display name
+ * in muted text. Full, because two addresses can share their first and last characters; the name
+ * second, because each address's owner sets its own. The connected wallet shows as a "Connected
+ * wallet" pill instead (its address is in the link and the tooltip).
  */
 export function AddressName({
   address,
@@ -38,7 +42,6 @@ export function AddressName({
 }) {
   const { address: connected } = useAccount();
   const record = useAddressDisplayRecord(address);
-  const short = shortenAddress(address);
   const isConnected = !!connected && isAddressEqual(connected, address);
   const href = addressExplorerHref(address, on);
   if (isConnected)
@@ -56,23 +59,26 @@ export function AddressName({
       </a>
     );
   return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={address}
-      className="underline underline-offset-2"
-    >
-      {record?.label ? (
-        <>
-          {record.label}{" "}
-          <span className="font-mono text-xs text-muted-foreground">
-            {short}
-          </span>
-        </>
-      ) : (
-        <span className="font-mono">{short}</span>
+    <span className="break-all">
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={address}
+        className="font-mono text-[0.9em] underline underline-offset-2"
+      >
+        {address}
+      </a>
+      {record?.label && (
+        <span
+          className="text-muted-foreground"
+          title={NAME_HINT}
+          data-address-label=""
+        >
+          {" "}
+          ({record.label})
+        </span>
       )}
-    </a>
+    </span>
   );
 }

@@ -21,7 +21,6 @@ import {
 } from "vitest";
 
 import { STORAGE_KEYS } from "@/config/storage-keys";
-import { shortenAddress } from "@/lib/format-utils";
 import {
   mergedSignatures,
   prevalidatedSignatures,
@@ -483,7 +482,7 @@ describe("pairing states", () => {
     ).toBe(VOTER);
     // Step 1 done: step 2 now says which wallet does it.
     expect(screen.getByTestId("l1-reg-switch-ethereum").textContent).toMatch(
-      /Next: connect 0x0000\.\.\.00e1 on Ethereum\./i
+      new RegExp(`Next: connect ${VOTER} on Ethereum\\.`, "i")
     );
     // The pair is kept for the switch to the Ethereum wallet.
     expect(
@@ -548,7 +547,7 @@ describe("pairing states", () => {
     renderPage();
     expect(await status()).toBe("broken");
     expect(screen.getByTestId("l1-reg-status-detail").textContent).toMatch(
-      /on Arbitrum One 0x\S+ names 0x0000\.\.\.00e2/i
+      new RegExp(`on Arbitrum One 0x\\S+ names ${OTHER}`, "i")
     );
     expect(screen.getByTestId("l1-reg-switch-arbitrum")).toBeTruthy();
   });
@@ -917,7 +916,10 @@ describe("pairing states", () => {
     // Step 2 says which address does it, not "your Ethereum address".
     const step2 = screen.getByTestId("l1-reg-step-ethereum").textContent;
     expect(step2).toMatch(
-      /On Ethereum, 0x0000\.\.\.00e1 names Connected wallet as its Arbitrum One address/i
+      new RegExp(
+        `On Ethereum, ${VOTER} names Connected wallet as its Arbitrum One address`,
+        "i"
+      )
     );
     // The pill still links to the connected wallet's explorer page.
     const pill = screen
@@ -931,7 +933,9 @@ describe("pairing states", () => {
     expect(screen.getByTestId("l1-reg-delegate").textContent).toBe(
       "Connected wallet"
     );
-    expect(step2).toMatch(/Next: connect 0x0000\.\.\.00e1 on Ethereum\./i);
+    expect(step2).toMatch(
+      new RegExp(`Next: connect ${VOTER} on Ethereum\\.`, "i")
+    );
     // This wallet is the Safe: its side is fixed, and the Ethereum side can change.
     expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull();
     expect(screen.getByTestId("l1-reg-l1-voter-change")).toBeTruthy();
@@ -946,7 +950,7 @@ describe("pairing states", () => {
       (await screen.findByTestId("l1-reg-step-arbitrum")).textContent
     ).toMatch(
       new RegExp(
-        `On Arbitrum One, ${shortenAddress(ALICE).replace(/\./g, "\\.")} names Connected wallet as its Ethereum address`,
+        `On Arbitrum One, ${ALICE} names Connected wallet as its Ethereum address`,
         "i"
       )
     );
