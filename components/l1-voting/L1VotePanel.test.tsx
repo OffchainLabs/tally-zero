@@ -108,8 +108,8 @@ vi.mock("@/lib/l1-voting/later-vote", async (importActual) => ({
   readLaterVote: mocks.readLaterVote,
   readCurrentVotes: mocks.readCurrentVotes,
 }));
-vi.mock("@/lib/delegate-cache", () => ({
-  useAddressDisplayRecord: () => undefined,
+vi.mock("@/hooks/use-profile-name", () => ({
+  useProfileName: () => null,
 }));
 vi.mock("@/lib/l1-voting/api", () => ({
   l1VotingApi: { registrations: mocks.registrations },
