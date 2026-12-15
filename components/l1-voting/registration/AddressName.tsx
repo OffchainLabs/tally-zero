@@ -5,7 +5,9 @@ import { type Address, isAddressEqual } from "viem";
 import { useAccount } from "wagmi";
 
 import { useProfileName } from "@/hooks/use-profile-name";
+import { useAddressFormat } from "@/lib/address-format";
 import { getAddressExplorerUrl } from "@/lib/explorer-utils";
+import { shortenAddress } from "@/lib/format-utils";
 
 /**
  * The explorer page for an address on the chain it's about: Etherscan for an Ethereum address,
@@ -32,9 +34,10 @@ export const NAME_FROM = {
 } as const;
 
 /**
- * An address in full, linked to the block explorer of the chain it's about, then its display name
- * in muted text with where the name came from: its ENS name, or a name it set on its delegate
- * profile. Full, because two addresses can share their first and last characters; the name
+ * An address linked to the block explorer of the chain it's about, then its display name in muted
+ * text with where the name came from: its ENS name, or a name it set on its delegate profile. The
+ * address prints short or in full as the page's address format says (the tooltip always has it in
+ * full); `full` prints it in full regardless, where someone is about to act on it. The name comes
  * second, because each address's owner sets its own. The connected wallet shows as a "Connected
  * wallet" pill instead (its address is in the link and the tooltip).
  */
@@ -42,15 +45,20 @@ export function AddressName({
   address,
   on,
   link = true,
+  full = false,
 }: {
   address: Address;
   /** Which chain's explorer to link to. */
   on: "ethereum" | "arbitrum";
   /** False inside a control (a radio's label): the same, with no link. */
   link?: boolean;
+  /** Every character, whatever the address format: for an address someone is about to act on. */
+  full?: boolean;
 }) {
   const { address: connected } = useAccount();
   const name = useProfileName(address);
+  const format = useAddressFormat();
+  const shown = full || format === "full" ? address : shortenAddress(address);
   const isConnected = !!connected && isAddressEqual(connected, address);
   const href = addressExplorerHref(address, on);
   const label = name && (
@@ -74,7 +82,9 @@ export function AddressName({
       </span>
     ) : (
       <span className="break-all">
-        <span className="font-mono text-[0.9em]">{address}</span>
+        <span className="font-mono text-[0.9em]" title={address}>
+          {shown}
+        </span>
         {label}
       </span>
     );
@@ -101,7 +111,7 @@ export function AddressName({
         title={address}
         className="font-mono text-[0.9em] underline underline-offset-2"
       >
-        {address}
+        {shown}
       </a>
       {label}
     </span>

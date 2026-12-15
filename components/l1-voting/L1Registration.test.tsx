@@ -161,6 +161,11 @@ vi.mock("@reown/appkit/react", () => ({
 vi.mock("@/hooks/use-profile-name", () => ({
   useProfileName: () => null,
 }));
+// These tests read addresses as printed in full; the short default has its own tests.
+vi.mock("@/lib/address-format", () => ({
+  useAddressFormat: () => "full",
+  setAddressFormat: vi.fn(),
+}));
 vi.mock("@/hooks/use-ensure-chain", () => ({
   useEnsureChain: (chainId: number) => ({
     ensure: async () => {},

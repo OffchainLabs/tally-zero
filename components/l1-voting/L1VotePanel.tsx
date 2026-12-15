@@ -37,6 +37,7 @@ import {
   useWriteContract,
 } from "wagmi";
 
+import { AddressFormatToggle } from "@/components/l1-voting/AddressFormatToggle";
 import {
   type Chain,
   ChainLogo,
@@ -63,6 +64,7 @@ import { env } from "@/env";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { useL1Pairing } from "@/hooks/use-l1-pairing";
 import { useRpcSettings } from "@/hooks/use-rpc-settings";
+import { useAddressFormat } from "@/lib/address-format";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { getAddressExplorerUrl } from "@/lib/explorer-utils";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
@@ -218,20 +220,23 @@ function useArbitrumClient(): {
 }
 
 /**
- * A short address, linked to the block explorer of the chain it's about: Etherscan for an
- * Ethereum address, Arbiscan for an Arbitrum One delegate. The local chains link there too
- * (they have no explorer of their own), so those pages show mainnet data, not the local state.
+ * An address, short or in full as the page's address format says, linked to the block explorer of
+ * the chain it's about: Etherscan for an Ethereum address, Arbiscan for an Arbitrum One delegate.
+ * The local chains link there too (they have no explorer of their own), so those pages show
+ * mainnet data, not the local state.
  */
 function Addr({
   value,
   on,
-  full,
+  full: always,
 }: {
   value: Address;
   on: "ethereum" | "arbitrum";
-  /** Show every character, where a look-alike address must not pass. */
+  /** Every character whatever the address format: where someone is about to act on it. */
   full?: boolean;
 }) {
+  const format = useAddressFormat();
+  const full = always || format === "full";
   return (
     <a
       href={getAddressExplorerUrl(
@@ -1055,7 +1060,10 @@ function VotePanel({
       }
       className="rounded-lg border p-4 space-y-4"
     >
-      <h3 className="font-semibold">Vote on Ethereum</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Vote on Ethereum</h3>
+        <AddressFormatToggle />
+      </div>
 
       {forDelegate && !stopReason && authorizeFor && (
         <div data-testid="l1-vote-authorize-as" className="space-y-2 text-sm">

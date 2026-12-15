@@ -36,6 +36,7 @@ import {
 } from "viem";
 import { useAccount, usePublicClient, useWriteContract } from "wagmi";
 
+import { AddressFormatToggle } from "@/components/l1-voting/AddressFormatToggle";
 import { ChainLogo } from "@/components/l1-voting/ChainLogo";
 import {
   addressExplorerHref,
@@ -2388,6 +2389,9 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     <div className="space-y-4" data-testid="l1-registration">
       <Card variant="glass">
         <CardContent className="space-y-5 pt-6">
+          <div className="flex justify-end">
+            <AddressFormatToggle />
+          </div>
           {showLinked && (
             <div
               data-testid="l1-reg-from-link"
@@ -2405,9 +2409,13 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 pl-6 text-xs">
                 <dt className="text-muted-foreground">Arbitrum One</dt>
-                <dd>{A}</dd>
+                <dd>
+                  <AddressName address={arbitrum!} on="arbitrum" full />
+                </dd>
                 <dt className="text-muted-foreground">Ethereum</dt>
-                <dd>{E}</dd>
+                <dd>
+                  <AddressName address={ethereum!} on="ethereum" full />
+                </dd>
               </dl>
               <div className="pl-6">
                 <Button

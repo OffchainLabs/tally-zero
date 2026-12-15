@@ -704,7 +704,7 @@ describe("which delegate", () => {
     renderPanel();
     await screen.findByTestId("l1-vote-power");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereumConnected walletVoting power fromArbitrum One0x00000000000000000000000000000000000000d1·1,000 ARBChange pairingCounted at/i
+      /^Voting walletEthereumConnected walletVoting power fromArbitrum One0x0000\.\.\.00d1·1,000 ARBChange pairingCounted at/i
     );
     // The Ethereum voter links to Etherscan, the Arbitrum One delegate to Arbiscan.
     expect(
@@ -1237,7 +1237,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(screen.queryByTestId("l1-vote-submit")).toBeNull();
     expect(screen.getByTestId("l1-vote-power").textContent).toBe("1,000 ARB");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /Voting power fromArbitrum One0x00000000000000000000000000000000000000d1·1,000 ARB/i
+      /Voting power fromArbitrum One0x0000\.\.\.00d1·1,000 ARB/i
     );
     // The flow, in order, with the voter's step first.
     const steps = [
@@ -1603,7 +1603,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       "l1-vote-as-route"
     );
     expect(route.textContent).toMatch(
-      /^Voting walletEthereumConnected walletVoting power fromArbitrum One0x00000000000000000000000000000000000000d1(·.+ ARB( now)?)?Change/i
+      /^Voting walletEthereumConnected walletVoting power fromArbitrum One0x0000\.\.\.00d1(·.+ ARB( now)?)?Change/i
     );
     expect(
       [...route.querySelectorAll("a[target=_blank]")].map((a) =>
@@ -1759,7 +1759,7 @@ describe("before the snapshot locks", () => {
     });
     await waitFor(() =>
       expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-        /Arbitrum One0x00000000000000000000000000000000000000d1·2,500 ARB now/i
+        /Arbitrum One0x0000\.\.\.00d1·2,500 ARB now/i
       )
     );
     expect(mocks.readCurrentVotes).toHaveBeenLastCalledWith(
@@ -1843,7 +1843,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     // The same rows as any voter: the wallet it names votes, with the Safe's votes and power.
     await screen.findByTestId("l1-vote-power");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereum0x00000000000000000000000000000000000000b2Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
+      /^Voting walletEthereum0x0000\.\.\.00b2Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
     );
     expect(notice.textContent).toMatch(
       /Connect 0x0000\.\.\.00b2 to voteA contract wallet like a Safe exists only on Arbitrum One, so its votes are cast from the Ethereum wallet it names\. A change takes about 7 days to count\.$/i
@@ -1920,7 +1920,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     await screen.findByTestId("l1-vote-power");
     const route = screen.getByTestId("l1-vote-as-route");
     expect(route.textContent).toMatch(
-      /^Voting walletEthereum0x00000000000000000000000000000000000000d1Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
+      /^Voting walletEthereum0x0000\.\.\.00d1Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
     );
     expect(route.querySelector("a[target=_blank]")!.getAttribute("href")).toBe(
       `https://etherscan.io/address/${DELEGATE}`
@@ -1938,7 +1938,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
     await screen.findByTestId("l1-vote-blocked");
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereum0x00000000000000000000000000000000000000d1Voting power fromArbitrum One/i
+      /^Voting walletEthereum0x0000\.\.\.00d1Voting power fromArbitrum One/i
     );
     expect(notice.textContent).toMatch(/Connect 0x0000\.\.\.00d1 to vote/i);
     expect(notice.textContent).not.toMatch(/Connect 0x0000\.\.\.00b2/i);
@@ -1988,7 +1988,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     expect(screen.queryByTestId("l1-vote-as")).toBeNull();
     // No snapshot yet: the wallet it names now is the one that votes.
     expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereum0x00000000000000000000000000000000000000b2Voting power fromArbitrum One/i
+      /^Voting walletEthereum0x0000\.\.\.00b2Voting power fromArbitrum One/i
     );
     expect(screen.getByTestId("l1-vote-arbitrum-contract").textContent).toMatch(
       /Connect 0x0000\.\.\.00b2 to vote/
