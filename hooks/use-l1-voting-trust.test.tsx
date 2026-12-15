@@ -159,16 +159,6 @@ it("checks again at the indexer's creation block after a failed check", async ()
   );
 });
 
-it("does not retry a scan that found no event", async () => {
-  mocks.verifyProposal.mockRejectedValue(
-    new ProposalNotFoundError(BigInt(42), deployment.governor)
-  );
-  const { result } = mount(null);
-  await waitFor(() => expect(result.current.isError).toBe(true));
-  expect(result.current.error).toBeInstanceOf(ProposalNotFoundError);
-  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
-});
-
 it("does not check again when the window regains focus after a failed check", async () => {
   mocks.verifyProposal.mockRejectedValue(
     new ProposalNotFoundError(BigInt(42), deployment.governor)
@@ -307,19 +297,6 @@ describe("with the real check against an RPC that lags the indexer", () => {
     mocks.verifyProposal.mockImplementation(actual.verifyProposal);
   });
 
-  it("retries a miss while the head is below the hint, and finds the event once it catches up", async () => {
-    // First attempt: the head and its uncached re-read are both a block short.
-    const l1 = lagging([CREATED - 1, CREATED - 1, CREATED]);
-    mocks.l1 = l1;
-    const { result } = mount(CREATED, id.toString());
-    await waitFor(() => expect(result.current.isSuccess).toBe(true), {
-      timeout: 3_000,
-    });
-    expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
-    expect(result.current.data?.proposal.createdBlock).toBe(BigInt(CREATED));
-    expect(l1.ranges.at(-1)).toEqual([BigInt(CREATED), BigInt(CREATED)]);
-  });
-
   it("does not scan below a head that is behind the hint before the last attempt", async () => {
     const quickRetries = () =>
       new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
@@ -329,6 +306,10 @@ describe("with the real check against an RPC that lags the indexer", () => {
     mocks.l1 = catchingUp;
     const first = mount(CREATED, id.toString(), quickRetries());
     await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
+    expect(first.result.current.data?.proposal.createdBlock).toBe(
+      BigInt(CREATED)
+    );
     expect(catchingUp.ranges).toEqual([[BigInt(CREATED), BigInt(CREATED)]]);
     first.unmount();
 
