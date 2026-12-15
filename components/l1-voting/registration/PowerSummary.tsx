@@ -1,0 +1,291 @@
+import { AlertTriangle } from "lucide-react";
+import { type Address, zeroAddress } from "viem";
+
+import { ChainLogo } from "@/components/l1-voting/ChainLogo";
+import { AddressName } from "@/components/l1-voting/registration/AddressName";
+import { type EthereumToday } from "@/components/l1-voting/registration/voting-power";
+import {
+  type Part,
+  PowerBar,
+  Tile,
+} from "@/components/l1-voting/registration/VotingChoice";
+import { Button } from "@/components/ui/Button";
+import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
+import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
+
+import type { Registration } from "./use-registration";
+
+export function registrationPowerSummary(registration: Registration) {
+  const {
+    draft,
+    power,
+    todayInfo,
+    arbitrumIsWallet,
+    mode,
+    claim,
+    fmt,
+    delegation,
+  } = registration;
+  const { arbitrum, ethereum } = draft;
+  // What's in place today, before any change.
+  const today = (() => {
+    if (mode === "voter") {
+      if (!todayInfo.ethereumToday) return null;
+      return {
+        warn: todayInfo.ethereumToday.counts === false,
+        text: (
+          <EthereumTodayText
+            today={todayInfo.ethereumToday}
+            signing={todayInfo.todayStatus === "signing"}
+            failed={todayInfo.todayFailed}
+            alsoVotes={draft.ownNamesOtherOnArbitrum}
+          />
+        ),
+      };
+    }
+    if (
+      mode !== "holder" ||
+      !arbitrum ||
+      draft.arbitrumClaim.isPending ||
+      claim.arbitrumClaimFailed
+    )
+      return null;
+    return {
+      warn: false,
+      text: claim.arbitrumNamesNow ? (
+        <>
+          This wallet names{" "}
+          <AddressName address={claim.arbitrumNamesNow} on="ethereum" /> as its
+          Ethereum wallet.
+        </>
+      ) : signsWithOwnKey(draft.ownArbitrumCode.data) ? (
+        draft.ownNamesOtherOnEthereum ? (
+          <>
+            This wallet names no other Ethereum wallet, but on Ethereum it names{" "}
+            <AddressName address={draft.ownEthereumNames!} on="arbitrum" />, so
+            its votes there don&apos;t use its own voting power.
+          </>
+        ) : (
+          "This wallet names no other Ethereum wallet: it votes on Ethereum from itself."
+        )
+      ) : (
+        <>
+          This wallet names no Ethereum wallet, so its voting power isn&apos;t
+          used on Ethereum.
+        </>
+      ),
+    };
+  })();
+
+  // After this: what each side votes with once the To do list is done.
+  const theirsLabel = arbitrum
+    ? `${shortenAddress(arbitrum)}'s voting power`
+    : "Their voting power";
+  const afterThis = (() => {
+    if (mode === "voter" && arbitrum) {
+      const onEthereum = arbitrumIsWallet ? power.ownVotes : power.votingPower;
+      const vp = power.votingPower ?? BigInt(0);
+      const own = power.ownVotes ?? BigInt(0);
+      const parts: { part: Part; value: bigint; label: string }[] =
+        arbitrumIsWallet
+          ? []
+          : delegation.alreadyDelegated
+            ? [
+                {
+                  part: "yours",
+                  value: delegation.delegatedToArbitrum!,
+                  label: "The ARB you hold",
+                },
+                {
+                  part: "theirs",
+                  value:
+                    vp > delegation.delegatedToArbitrum!
+                      ? vp - delegation.delegatedToArbitrum!
+                      : BigInt(0),
+                  label: theirsLabel,
+                },
+                {
+                  part: "unused",
+                  value: own,
+                  label: "Delegated to you by others, not used",
+                },
+              ]
+            : [
+                {
+                  part: "unused",
+                  value: own,
+                  label: "Your voting power, not used",
+                },
+                { part: "theirs", value: vp, label: theirsLabel },
+              ];
+      return (
+        <div className="space-y-2.5">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Tile
+              chain="arbitrum"
+              who="You vote with"
+              value={fmt(power.ownVotes)}
+              testId="l1-reg-after-arbitrum"
+            />
+            <Tile
+              chain="ethereum"
+              who="You vote with"
+              value={fmt(onEthereum)}
+              testId="l1-reg-after-ethereum"
+            />
+          </div>
+          {parts.length > 0 && (
+            <PowerBar
+              parts={parts.map((p) => ({ ...p, amount: fmt(p.value) }))}
+            />
+          )}
+        </div>
+      );
+    }
+    if (!arbitrum) return null;
+    const holder = arbitrumIsWallet ? "This wallet" : shortenAddress(arbitrum);
+    const voter =
+      ethereum && ethereum !== zeroAddress ? shortenAddress(ethereum) : null;
+    return (
+      <div className="space-y-2">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Tile
+            chain="arbitrum"
+            who={`${holder} votes with`}
+            value={fmt(power.votingPower)}
+            testId="l1-reg-after-arbitrum"
+          />
+          <Tile
+            chain="ethereum"
+            who={voter ? `${voter} votes with` : "Nobody votes with it"}
+            value={voter ? fmt(power.votingPower) : "Not used"}
+            testId="l1-reg-after-ethereum"
+          />
+        </div>
+      </div>
+    );
+  })();
+
+  return {
+    afterThis,
+    current: (
+      <>
+        {today && (
+          <p
+            className={`flex items-start gap-2 rounded-md px-3 py-2 text-sm ${
+              today.warn ? "bg-amber-500/10" : "bg-muted/40"
+            }`}
+            data-testid="l1-reg-today"
+          >
+            {today.warn ? (
+              <AlertTriangle
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-500"
+                aria-hidden
+              />
+            ) : (
+              <span className="flex h-5 items-center">
+                <ChainLogo
+                  chain={mode === "holder" ? "arbitrum" : "ethereum"}
+                />
+              </span>
+            )}
+            <span>
+              <span className="mr-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                Today
+              </span>
+              {today.text}
+            </span>
+          </p>
+        )}
+        {mode === "voter" &&
+          todayInfo.ethereumToday &&
+          todayInfo.todayFailed && (
+            <div className="space-y-2" data-testid="l1-reg-today-error">
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read whether{" "}
+                <AddressName
+                  address={todayInfo.ethereumToday.source}
+                  on="arbitrum"
+                />{" "}
+                names this wallet back on Arbitrum One:{" "}
+                {todayInfo.todayPairingError?.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void todayInfo.refetchTodayPairing()}
+              >
+                Try again
+              </Button>
+            </div>
+          )}
+      </>
+    ),
+  };
+}
+/** What the connected wallet votes with on Ethereum now, in one line. */
+function EthereumTodayText({
+  today,
+  signing,
+  failed,
+  alsoVotes,
+}: {
+  today: EthereumToday;
+  /** The source is an EOA that names nobody: it signs for this wallet on each proposal. */
+  signing: boolean;
+  /** Whether the source names this wallet back couldn't be read. */
+  failed: boolean;
+  /** The Ethereum address the wallet names on Arbitrum One, if another: it can vote too. */
+  alsoVotes: Address | null;
+}) {
+  const amount = (
+    <span className="font-medium">
+      {today.votes === undefined
+        ? "…"
+        : `${formatVotingPower(today.votes)} ARB`}
+    </span>
+  );
+  if (today.own)
+    return alsoVotes ? (
+      <>
+        This wallet votes on Ethereum with its own voting power: {amount},
+        signing for each proposal. On Arbitrum One it still names{" "}
+        <AddressName address={alsoVotes} on="ethereum" />, which can vote with
+        this voting power too. On each proposal, whichever of the two votes
+        first uses it.
+      </>
+    ) : (
+      <>This wallet votes on Ethereum with its own voting power: {amount}.</>
+    );
+  const X = <AddressName address={today.source} on="arbitrum" />;
+  // Not known yet whether the source counts: no claim either way.
+  if (today.counts === undefined)
+    return (
+      <>
+        This wallet names {X} on Ethereum.
+        {!failed && <> Checking whether {X} names it back on Arbitrum One…</>}
+      </>
+    );
+  if (today.counts === false)
+    return (
+      <>
+        This wallet names {X} on Ethereum, but {X} doesn&apos;t name it back on
+        Arbitrum One, so its votes on Ethereum don&apos;t count on new
+        proposals.
+      </>
+    );
+  if (signing)
+    return (
+      <>
+        This wallet votes on Ethereum with {X}&apos;s voting power: {amount},
+        but only on proposals {X} signs for. Send {X} each proposal&apos;s
+        signing link from the vote panel. Once {X} names this wallet on Arbitrum
+        One, no signature is needed.
+      </>
+    );
+  return (
+    <>
+      This wallet votes on Ethereum with {X}&apos;s voting power: {amount}.
+    </>
+  );
+}
