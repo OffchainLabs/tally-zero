@@ -1,0 +1,529 @@
+import { AlertTriangle, Clock, Wallet } from "lucide-react";
+import { type ReactNode } from "react";
+import { type Hex, isAddress, isAddressEqual, isHash, zeroAddress } from "viem";
+
+import {
+  addressExplorerHref,
+  AddressName,
+} from "@/components/l1-voting/registration/AddressName";
+import { SafeHandoff } from "@/components/l1-voting/registration/SafeHandoff";
+import {
+  HowEthereumReads,
+  WhyStepTwoIsOptional,
+} from "@/components/l1-voting/registration/StepInfo";
+import { TxButton } from "@/components/l1-voting/registration/tx";
+import { TxLink } from "@/components/l1-voting/TxLink";
+import { Button } from "@/components/ui/Button";
+import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
+import { registrationPlan } from "@/lib/l1-voting/pairing";
+import { SAFE_WALLET, safeAppHref } from "@/lib/l1-voting/safe";
+import {
+  ARBITRUM_CONFIRMATION_DAYS,
+  ARBITRUM_CONFIRMATION_WORST_DAYS,
+  PAIRING_WINDOW_DAYS,
+} from "@/lib/l1-voting/timing";
+
+import type { Registration } from "./use-registration";
+
+export function registrationSteps(registration: Registration) {
+  const {
+    draft,
+    actions,
+    claim,
+    safe,
+    power,
+    status,
+    arbitrumIsWallet,
+    ethereumIsWallet,
+    mode,
+    E,
+    A,
+    fmt,
+  } = registration;
+  const { address, arbitrum, ethereum, pairing } = draft;
+  const { steps, removed, sameWallet, replaces, handover } = registrationPlan(
+    pairing,
+    address
+  );
+  const step1Done = pairing?.arbitrumSideOk;
+  const step2Done = pairing?.ethereumSideOk;
+  const consent =
+    (!replaces || draft.confirmation.replace) &&
+    (!handover || draft.confirmation.handover);
+  // A done row links the transaction that did it: the one sent from this page, else the indexer's
+  // record of the claim on screen.
+  const sentTx = (id: string) =>
+    actions.states[id]?.phase === "done" ? actions.states[id].hash : undefined;
+  const indexedTx = (claim: { txHash: Hex } | null | undefined) =>
+    claim && isHash(claim.txHash) ? claim.txHash : undefined;
+  const step1Tx = sentTx("name-ethereum") ?? indexedTx(claim.indexedClaim);
+  const step2Tx =
+    sentTx("name-arbitrum") ??
+    indexedTx(
+      claim.indexed?.l1Claimers?.find(
+        (c) =>
+          !!ethereum &&
+          isAddress(c.l1Address) &&
+          isAddressEqual(c.l1Address, ethereum)
+      )
+    );
+  const step2Action = pairing && !step2Done && ethereum !== zeroAddress && (
+    <>
+      {!sameWallet && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="l1-reg-step2-optional"
+        >
+          Optional: the vote panel does this step for you when {E} first votes
+          on Ethereum, as one more Ethereum transaction.{" "}
+          <WhyStepTwoIsOptional />
+        </p>
+      )}
+      {!sameWallet && !pairing.arbitrumSideOk ? (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="l1-reg-step2-waits"
+        >
+          Available after the step above.
+        </p>
+      ) : ethereumIsWallet ? (
+        <>
+          {pairing.ethereumNames && (
+            <Notice testId="l1-reg-replaces">
+              This replaces your current pairing with{" "}
+              <AddressName address={pairing.ethereumNames} on="arbitrum" />
+              {power.todayVotes !== undefined && (
+                <> ({formatVotingPower(power.todayVotes)} ARB now)</>
+              )}
+              . On new proposals voted on Ethereum, its votes use{" "}
+              {sameWallet ? "its own" : <>{A}&apos;s</>} voting power
+              {power.votingPower !== undefined && (
+                <> ({formatVotingPower(power.votingPower)} ARB now)</>
+              )}{" "}
+              instead. Proposals already open keep the old one.
+            </Notice>
+          )}
+          <TxButton
+            data-testid="l1-reg-l1-submit"
+            state={actions.states["name-arbitrum"]}
+            idle={
+              sameWallet
+                ? "Name this wallet as its own Arbitrum One address"
+                : `Name ${shortenAddress(arbitrum!)} as your Arbitrum One address`
+            }
+            note={
+              actions.ensureL1.isWrongNetwork
+                ? "Ethereum transaction. Your wallet switches to Ethereum first."
+                : "Ethereum transaction"
+            }
+            queueHref={safeAppHref(draft.l1Id, address, "queue")}
+            disabled={!!actions.busy}
+            onClick={() => void actions.claimOn("ethereum")}
+          />
+        </>
+      ) : (
+        <SwitchWallet
+          testId="l1-reg-switch-ethereum"
+          text={<>Next: connect {E} on Ethereum.</>}
+          onSwitch={() => actions.open()}
+        />
+      )}
+    </>
+  );
+
+  const step1Body = pairing && (
+    <>
+      <p
+        className="text-xs text-muted-foreground"
+        data-testid="l1-reg-l2-claim"
+        data-names={claim.arbitrumNamesNow ?? undefined}
+        hidden={step1Done && !step1Tx}
+      >
+        {step1Done ? (
+          step1Tx && <TxLink hash={step1Tx} chainId={draft.l2Id} />
+        ) : claim.arbitrumNamesNow ? (
+          <>
+            Today it names{" "}
+            <AddressName address={claim.arbitrumNamesNow} on="ethereum" />.
+          </>
+        ) : claim.revoked ? (
+          "Not done: it names nobody (removed)."
+        ) : (
+          "Not done yet."
+        )}
+      </p>
+      {step1Done && claim.arbitrumNamesNow && !sameWallet && (
+        <p className="text-xs text-muted-foreground">
+          Confirmed on Ethereum <HowEthereumReads />:{" "}
+          <span data-testid="l1-reg-provable">
+            {claim.provable
+              ? "Yes. Ethereum can read this step now."
+              : claim.provable === false
+                ? `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${claim.visibleBy ? `, around ${claim.visibleBy}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
+                : "Unknown"}
+          </span>
+        </p>
+      )}
+      {!step1Done && (
+        <>
+          <p
+            className="flex gap-2 text-xs text-muted-foreground"
+            data-testid="l1-reg-step1-wait"
+          >
+            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              <span className="font-medium text-foreground">
+                Takes about {ARBITRUM_CONFIRMATION_DAYS} days to count on
+                Ethereum <HowEthereumReads />
+              </span>{" "}
+              Ethereum can use this step about {ARBITRUM_CONFIRMATION_DAYS} days
+              after the transaction on Arbitrum One (up to{" "}
+              {ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed).{" "}
+              {sameWallet && pairing.arbitrumSigns && claim.arbitrumNamesNow ? (
+                // The wallet signs as itself; the address it names can vote too.
+                <>
+                  Until then, this wallet can still vote on Ethereum with its
+                  own voting power by signing for each proposal, and{" "}
+                  <AddressName address={claim.arbitrumNamesNow} on="ethereum" />{" "}
+                  can vote with it too. On each proposal, whichever of the two
+                  votes first uses it.
+                </>
+              ) : pairing.arbitrumSigns && !sameWallet ? (
+                // An address with its own key can sign for the Ethereum wallet on each proposal.
+                <>
+                  Until then, votes from {E} on Ethereum use {A}&apos;s voting
+                  power only on proposals {A} signs for, with the signing link
+                  from the vote panel.
+                </>
+              ) : (
+                <>
+                  Until then, votes from {E} on Ethereum can&apos;t use {A}
+                  &apos;s voting power. For a proposal voted on Ethereum
+                  that&apos;s already up, do this within {
+                    PAIRING_WINDOW_DAYS
+                  }{" "}
+                  days of its creation, or it won&apos;t count for that
+                  proposal.
+                </>
+              )}
+            </span>
+          </p>
+          {replaces && (
+            <div className="space-y-2">
+              <Notice testId="l1-reg-arbitrum-replaces">
+                On Arbitrum One, {A} names{" "}
+                <a
+                  href={addressExplorerHref(
+                    claim.arbitrumNamesNow!,
+                    "ethereum"
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="break-all font-mono underline underline-offset-2"
+                >
+                  {claim.arbitrumNamesNow}
+                </a>{" "}
+                today.{" "}
+                {ethereum === zeroAddress ? (
+                  "This step removes it."
+                ) : (
+                  <>
+                    This step replaces it with{" "}
+                    <a
+                      href={addressExplorerHref(ethereum!, "ethereum")}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="break-all font-mono underline underline-offset-2"
+                    >
+                      {ethereum}
+                    </a>
+                    .
+                  </>
+                )}{" "}
+                Votes from{" "}
+                <AddressName address={claim.arbitrumNamesNow!} on="ethereum" />{" "}
+                on Ethereum stop counting on new proposals, and switching back
+                takes about {ARBITRUM_CONFIRMATION_DAYS} days.
+              </Notice>
+              {!draft.confirmation.replace && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="l1-reg-arbitrum-replace-confirm"
+                  onClick={() =>
+                    draft.setConfirmation({
+                      ...draft.confirmation,
+                      replace: true,
+                    })
+                  }
+                >
+                  {ethereum === zeroAddress ? "Remove it" : "Replace it"}
+                </Button>
+              )}
+            </div>
+          )}
+          {handover && (
+            <div
+              data-testid="l1-reg-handover-check"
+              className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+            >
+              <p className="flex gap-2 font-medium">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
+                  aria-hidden
+                />
+                Check this Ethereum address before you continue
+              </p>
+              <p
+                className="break-all pl-6 font-mono"
+                data-testid="l1-reg-handover-address"
+              >
+                {ethereum}
+              </p>
+              <p className="pl-6">
+                This step lets it vote on Ethereum with your voting power
+                {power.votingPower !== undefined && (
+                  <> ({fmt(power.votingPower)} now)</>
+                )}{" "}
+                on every new proposal, until you name another Ethereum address.
+                Only continue if it&apos;s your own Ethereum wallet, or you
+                confirmed it with its owner yourself. Being sent a link or a
+                message about it, or seeing it name your address on Ethereum,
+                doesn&apos;t show who controls it.
+              </p>
+              <label className="flex cursor-pointer items-start gap-2 pl-6">
+                <input
+                  type="checkbox"
+                  data-testid="l1-reg-handover-confirm"
+                  checked={draft.confirmation.handover}
+                  disabled={!!actions.busy}
+                  onChange={(e) =>
+                    draft.setConfirmation({
+                      ...draft.confirmation,
+                      handover: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+                />
+                <span>
+                  It&apos;s my Ethereum wallet, or I confirmed it with its owner
+                </span>
+              </label>
+            </div>
+          )}
+          {arbitrumIsWallet ? (
+            <TxButton
+              data-testid="l1-reg-l2-submit"
+              state={actions.states["name-ethereum"]}
+              idle={
+                ethereum === zeroAddress
+                  ? "Remove your Ethereum address"
+                  : sameWallet
+                    ? "Name this wallet as its own Ethereum address"
+                    : `Name ${ethereum} as your Ethereum address`
+              }
+              note={
+                !pairing.arbitrumSigns
+                  ? `Arbitrum One transaction, sent to the Safe's queue in ${SAFE_WALLET}`
+                  : actions.ensureL2.isWrongNetwork
+                    ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
+                    : "Arbitrum One transaction"
+              }
+              queueHref={safeAppHref(draft.l2Id, arbitrum!, "queue")}
+              disabled={!!actions.busy || !consent}
+              onClick={() => void actions.claimOn("arbitrum")}
+            />
+          ) : pairing.arbitrumSigns ? (
+            <SwitchWallet
+              testId="l1-reg-switch-arbitrum"
+              text={<>Next: connect {A} on Arbitrum One.</>}
+              onSwitch={() => actions.open()}
+            />
+          ) : safe.ownersLoading ? (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="l1-reg-safe-owners-loading"
+            >
+              Checking the Safe&apos;s owners…
+            </p>
+          ) : safe.ownersError ? (
+            <div className="space-y-2" data-testid="l1-reg-safe-owners-error">
+              <p className="text-sm text-destructive">
+                Couldn&apos;t read who owns {A}: {safe.ownersError.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void safe.refetchOwners()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : safe.owners && safe.owners.length > 0 ? (
+            <SafeHandoff
+              safe={arbitrum!}
+              l2ChainId={draft.l2Id}
+              onConnect={() => {
+                actions.pinCurrent();
+                actions.open();
+              }}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {A} is a contract this page can&apos;t drive. Have it call{" "}
+              <code className="text-xs">
+                DelegateMapping.claim({shortenAddress(ethereum!)})
+              </code>{" "}
+              on Arbitrum One.
+            </p>
+          )}
+        </>
+      )}
+    </>
+  );
+
+  const rows = steps.map((step) =>
+    step.chain === "arbitrum"
+      ? {
+          ...step,
+          optional: false,
+          title:
+            ethereum === zeroAddress ? (
+              <>On Arbitrum One, {A} removes the Ethereum address it names</>
+            ) : sameWallet ? (
+              <>On Arbitrum One, this wallet names itself</>
+            ) : (
+              <>
+                On Arbitrum One, {A} names {E} as its Ethereum address
+              </>
+            ),
+          body: step1Body,
+          call: (
+            <>
+              <Call>claim({ethereum})</Call> on the delegate mapping on Arbitrum
+              One, sent by{" "}
+              {arbitrumIsWallet ? "this wallet" : shortenAddress(arbitrum!)}
+            </>
+          ),
+        }
+      : {
+          ...step,
+          optional: !sameWallet,
+          title: sameWallet ? (
+            <>On Ethereum, this wallet names itself</>
+          ) : (
+            <>
+              On Ethereum, {E} names {A} as its Arbitrum One address
+            </>
+          ),
+          body: step2Done ? (
+            <>
+              {step2Tx && (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="l1-reg-l1-claim"
+                  data-names={pairing?.ethereumNames ?? undefined}
+                >
+                  <TxLink hash={step2Tx} chainId={draft.l1Id} />
+                </p>
+              )}
+              {!ethereumIsWallet && !step1Done && (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="l1-reg-l1-claim-unchecked"
+                >
+                  {E} sent this on Ethereum. Any address can name any Arbitrum
+                  One address there, so it doesn&apos;t show who controls {E}.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="l1-reg-l1-claim"
+                data-names={pairing?.ethereumNames ?? undefined}
+              >
+                {pairing?.ethereumNames ? (
+                  <>
+                    Today it names{" "}
+                    <AddressName
+                      address={pairing.ethereumNames}
+                      on="arbitrum"
+                    />
+                    .
+                  </>
+                ) : (
+                  "Not done yet."
+                )}
+              </p>
+              {step2Action}
+            </>
+          ),
+          call: (
+            <>
+              <Call>claim({arbitrum})</Call> on the delegate mapping on Ethereum
+            </>
+          ),
+        }
+  );
+  const left = rows.filter((r) => r.state !== "done").length;
+  const nothingToDo =
+    arbitrum && ethereum && !pairing
+      ? draft.pairingError
+        ? null
+        : "Checking the chains…"
+      : status === "same"
+        ? "Nothing to do. On Ethereum this wallet votes with its own voting power."
+        : removed
+          ? "Nothing to do. On Arbitrum One, this address names no Ethereum address."
+          : !ethereum || !arbitrum
+            ? mode === "holder"
+              ? "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
+              : "Nothing to do yet. Choose both addresses above."
+            : "Nothing to do. This pairing is set up.";
+
+  return { removed, rows, left, nothingToDo };
+}
+/** One contract call, as listed under "Transaction details". */
+function Call({ children }: { children: ReactNode }) {
+  return <code className="break-all text-[11px]">{children}</code>;
+}
+
+function Notice({
+  testId,
+  children,
+}: {
+  testId: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <p
+      data-testid={testId}
+      className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+    >
+      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+      <span>{children}</span>
+    </p>
+  );
+}
+
+function SwitchWallet({
+  testId,
+  text,
+  onSwitch,
+}: {
+  testId: string;
+  text: React.ReactNode;
+  onSwitch: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-3" data-testid={testId}>
+      <p className="flex-1 text-sm text-muted-foreground">{text}</p>
+      <Button variant="outline" onClick={onSwitch}>
+        <Wallet className="mr-2 h-4 w-4" />
+        Switch wallet
+      </Button>
+    </div>
+  );
+}
