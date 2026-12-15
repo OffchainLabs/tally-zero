@@ -1269,7 +1269,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     );
     expect(authorizeAs.textContent).not.toMatch(/sent you/);
     expect(signingSteps[1]!.textContent).toMatch(
-      /Once you have, only 0x0000\.\.\.00b2 can vote with this voting power on this proposal, and that can't be undone\./
+      /Once you have, only 0x0000\.\.\.00b2 can vote with this voting power on this proposal, and on any other proposal that reads the same Arbitrum One snapshot\. That can't be undone\./
     );
     expect(signingSteps[2]!.textContent).toMatch(
       /^30x0000\.\.\.00b2 opens this proposal from this link, pairs/i
@@ -1398,7 +1398,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       renderPanel();
       const warning = await screen.findByTestId("l1-vote-sign-overrides");
       expect(warning.textContent).toBe(
-        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x0000...00b2 vote on this proposal, not 0x0000...00e1."
+        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x0000...00b2 vote instead of 0x0000...00e1 on this proposal, and on any other proposal that reads the same Arbitrum One snapshot."
       );
       expect(
         [...warning.querySelectorAll("a")].map((a) => a.getAttribute("title"))

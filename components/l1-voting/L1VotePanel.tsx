@@ -1930,7 +1930,8 @@ function SigningLinkSteps({
       <>
         You sign a free message and submit the proofs below: 1 signature and 1
         Ethereum transaction. Once you have, only {short(voter)} can vote with
-        this voting power on this proposal, and that can&apos;t be undone.
+        this voting power on this proposal, and on any other proposal that reads
+        the same Arbitrum One snapshot. That can&apos;t be undone.
         {namesNow && (
           <span
             data-testid="l1-vote-sign-overrides"
@@ -1938,8 +1939,9 @@ function SigningLinkSteps({
           >
             On Arbitrum One you name <Addr value={namesNow} on="ethereum" /> as
             your Ethereum address now. Signing lets{" "}
-            <Addr value={voter} on="ethereum" /> vote on this proposal, not{" "}
-            <Addr value={namesNow} on="ethereum" />.
+            <Addr value={voter} on="ethereum" /> vote instead of{" "}
+            <Addr value={namesNow} on="ethereum" /> on this proposal, and on any
+            other proposal that reads the same Arbitrum One snapshot.
           </span>
         )}
       </>
