@@ -1943,6 +1943,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 ? "Ethereum transaction. Your wallet switches to Ethereum first."
                 : "Ethereum transaction"
             }
+            queueHref={safeAppHref(l1Id, address, "queue")}
             disabled={!!busy}
             onClick={() => void nameArbitrum()}
           />
@@ -2196,6 +2197,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
               : "Arbitrum One transaction"
           }
+          queueHref={safeAppHref(l2Id, address, "queue")}
           disabled={!!busy}
           onClick={() => void delegateToArbitrum()}
         />

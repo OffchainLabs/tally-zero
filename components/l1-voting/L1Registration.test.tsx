@@ -1960,7 +1960,12 @@ describe("Safe steps", () => {
     await act(async () => {
       fireEvent.click(submit);
     });
-    expect(await screen.findByTestId("tx-queued")).toBeTruthy();
+    const queued = await screen.findByTestId("tx-queued");
+    expect(
+      within(queued)
+        .getByText(/Open the queue/)
+        .getAttribute("href")
+    ).toBe(`https://app.safe.global/transactions/queue?safe=eth:${SAFE}`);
     expect(chain.l1.get(SAFE.toLowerCase())).toBeUndefined();
   });
 });
