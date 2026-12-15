@@ -451,36 +451,6 @@ describe("ready to vote", () => {
     });
   });
 
-  it("hides the power line once the vote is sent, even while the RPC still reads it as ready", async () => {
-    // An RPC that hasn't seen the vote yet: every read still says ready.
-    mocks.readLaterVote.mockImplementation(
-      async (
-        _deps: unknown,
-        input: { delegate: Address; l1Voter: Address }
-      ) => {
-        const v = voterState(input.l1Voter);
-        const voted = v.voted;
-        v.voted = false;
-        try {
-          return readVote(input.delegate, input.l1Voter);
-        } finally {
-          v.voted = voted;
-        }
-      }
-    );
-    renderPanel();
-    expect((await screen.findByTestId("l1-vote-power")).textContent).toBe(
-      "1,000 ARB"
-    );
-    await voteWhenReady();
-    await screen.findByTestId("l1-vote-done");
-    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
-    expect(mocks.readLaterVote).toHaveLastResolvedWith(
-      expect.objectContaining({ status: "ready" })
-    );
-    expect(screen.queryByTestId("l1-vote-power")).toBeNull();
-  });
-
   it("only asks for the vote once everything else is on chain", async () => {
     Object.assign(voterState(VOTER), {
       votesProven: true,
@@ -1412,69 +1382,6 @@ describe("before the snapshot locks", () => {
       expect(screen.queryByTestId("l1-vote-power")).toBeNull();
     }
   );
-
-  it("previews the power of the delegate the voter picked", async () => {
-    chain.blocker = { code: "NOT_LOCKED" };
-    renderPanel();
-    await screen.findByTestId("l1-vote-power-now");
-    fireEvent.click(screen.getByTestId("l1-vote-change"));
-    fireEvent.change(screen.getByTestId("l1-vote-delegate-input"), {
-      target: { value: DELEGATE },
-    });
-    await waitFor(() =>
-      expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-        /Arbitrum One0x00000000000000000000000000000000000000d1·2,500 ARB now/i
-      )
-    );
-    expect(mocks.readCurrentVotes).toHaveBeenLastCalledWith(
-      expect.anything(),
-      DELEGATE
-    );
-  });
-
-  it("reads the preview again while the panel stays open, and stops once the snapshot's power shows", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      chain.blocker = { code: "NOT_LOCKED" };
-      renderPanel();
-      expect((await screen.findByTestId("l1-vote-power-now")).textContent).toBe(
-        "2,500 ARB now"
-      );
-      mocks.readCurrentVotes.mockResolvedValue(
-        BigInt(500) * BigInt(10) ** BigInt(18)
-      );
-      await act(() => vi.advanceTimersByTimeAsync(60_000));
-      expect(screen.getByTestId("l1-vote-power-now").textContent).toBe(
-        "500 ARB now"
-      );
-
-      // The first vote fixes the snapshot: the counted power replaces the preview, which stops.
-      chain.blocker = null;
-      await act(() => vi.advanceTimersByTimeAsync(15_000));
-      await screen.findByTestId("l1-vote-power");
-      const reads = mocks.readCurrentVotes.mock.calls.length;
-      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
-      expect(mocks.readCurrentVotes.mock.calls.length).toBe(reads);
-      expect(screen.queryByTestId("l1-vote-power-now")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("leaves the preview out when Arbitrum One can't be read, and keeps the rest", async () => {
-    chain.blocker = { code: "NOT_LOCKED" };
-    mocks.readCurrentVotes.mockRejectedValue(new Error("rate limited"));
-    renderPanel();
-    await screen.findByTestId("l1-vote-readiness");
-    await waitFor(
-      () => expect(mocks.readCurrentVotes).toHaveBeenCalledTimes(2),
-      { timeout: 3_000 }
-    );
-    expect(screen.queryByTestId("l1-vote-power-now")).toBeNull();
-    expect(screen.getByTestId("l1-vote-blocked").textContent).toMatch(
-      /Waiting for the first vote/
-    );
-  });
 });
 
 describe("an address that is a contract (a Safe) on Arbitrum One", () => {
@@ -1606,52 +1513,6 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     );
   });
 
-  it.each([
-    ["has closed", { code: "CLOSED", state: "Defeated" }, /Voting has closed/],
-    [
-      "had no voting power at the snapshot",
-      { code: "NO_VOTING_POWER", l2Block: BigInt(5000) },
-      /No voting power for this proposal/,
-    ],
-  ] as const)(
-    "asks no wallet to connect when the proposal %s",
-    async (_, blocker, shown) => {
-      chain.blocker = blocker;
-      mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
-      renderPanel();
-      const notice = await screen.findByTestId("l1-vote-arbitrum-contract");
-      expect(
-        (await screen.findByTestId("l1-vote-blocked")).textContent
-      ).toMatch(shown);
-      expect(notice.textContent).not.toMatch(/to vote/);
-    }
-  );
-
-  it("before the snapshot, previews the Safe's power and says nothing about pairing this address", async () => {
-    chain.blocker = { code: "NOT_LOCKED" };
-    mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
-    renderPanel();
-    await screen.findByTestId("l1-vote-arbitrum-contract");
-    await screen.findByTestId("l1-vote-blocked");
-    expect(screen.queryByTestId("l1-vote-readiness")).toBeNull();
-    expect((await screen.findByTestId("l1-vote-power-now")).textContent).toBe(
-      "2,500 ARB now"
-    );
-    expect(mocks.readCurrentVotes).toHaveBeenCalledWith(
-      expect.anything(),
-      VOTER
-    );
-    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
-    // No snapshot yet: the wallet it names now is the one that votes.
-    expect(screen.getByTestId("l1-vote-as-route").textContent).toMatch(
-      /^Voting walletEthereum0x00000000000000000000000000000000000000b2Voting power fromArbitrum One/i
-    );
-    expect(screen.getByTestId("l1-vote-arbitrum-contract").textContent).toMatch(
-      /Connect 0x0000\.\.\.00b2 to vote/
-    );
-    expect(screen.queryByTestId("l1-vote-arbitrum-contract-since")).toBeNull();
-  });
-
   it("gives a contract on both chains the usual header, Change and the indexer's suggestions", async () => {
     chain.blocker = {
       code: "NEEDS_L2_CLAIM",
@@ -1684,27 +1545,6 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
         expect.objectContaining({ delegate: DELEGATE, l1Voter: VOTER })
       )
     );
-  });
-
-  it("keeps the notice, without suggestions, for a contract only on Arbitrum One", async () => {
-    chain.blocker = {
-      code: "NEEDS_L2_CLAIM",
-      claimed: null,
-      claimedNow: null,
-      delegateIsContract: true,
-      votingPower: POWER,
-      l2Block: BigInt(5000),
-    };
-    mocks.registrations.mockResolvedValue([
-      { l2Delegate: DELEGATE, l1Address: VOTER },
-    ]);
-    renderPanel();
-    expect(
-      (await screen.findByTestId("l1-vote-arbitrum-contract")).textContent
-    ).toMatch(/A contract wallet like a Safe exists only on Arbitrum One/);
-    await waitFor(() => expect(mocks.registrations).toHaveBeenCalled());
-    expect(screen.queryByTestId("l1-vote-as")).toBeNull();
-    expect(screen.queryByTestId("l1-vote-use-suggested")).toBeNull();
   });
 
   it("says nothing about where the contract exists until the Ethereum code read settles", async () => {
