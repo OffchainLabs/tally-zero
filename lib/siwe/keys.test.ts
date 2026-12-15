@@ -66,6 +66,9 @@ describe("siweKeys", () => {
   it("keeps public reads free of any identity", () => {
     expect(startsWith(siweKeys.elections, SUBJECT_SCOPE)).toBe(false);
     expect(startsWith(siweKeys.sharedDraft("slug"), SUBJECT_SCOPE)).toBe(false);
+    expect(startsWith(siweKeys.publicProfile("0xa"), SUBJECT_SCOPE)).toBe(
+      false
+    );
   });
 
   // Addresses arrive checksummed from wagmi and lowercase from the indexer. One
@@ -80,6 +83,9 @@ describe("siweKeys", () => {
     expect(siweKeys.safes("0xAbCdEf")).toEqual(siweKeys.safes("0xabcdef"));
     expect(siweKeys.publicCandidateProfile("0xgov:7", "0xAbCdEf")).toEqual(
       siweKeys.publicCandidateProfile("0xgov:7", "0xabcdef")
+    );
+    expect(siweKeys.publicProfile("0xAbCdEf")).toEqual(
+      siweKeys.publicProfile("0xabcdef")
     );
   });
 

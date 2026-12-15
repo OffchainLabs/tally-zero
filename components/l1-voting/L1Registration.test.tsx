@@ -158,8 +158,8 @@ vi.mock("next/navigation", () => {
 vi.mock("@reown/appkit/react", () => ({
   useAppKit: () => ({ open: vi.fn() }),
 }));
-vi.mock("@/lib/delegate-cache", () => ({
-  useAddressDisplayRecord: () => undefined,
+vi.mock("@/hooks/use-profile-name", () => ({
+  useProfileName: () => null,
 }));
 vi.mock("@/hooks/use-ensure-chain", () => ({
   useEnsureChain: (chainId: number) => ({
