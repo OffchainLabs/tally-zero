@@ -19,7 +19,6 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
-import { chooseSide } from "./registration-page";
 import { claimThroughSafe, expectSafeHandoff } from "./safe";
 import {
   INDEXER_REPO,
@@ -96,17 +95,16 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
 }) => {
   test.setTimeout(30 * 60_000);
   deployment ??= await api("/api/l1-voting/deployment");
-  // A real multisig: the baked Safe is 1-of-2, so make it 2-of-2 first. The page hands the Safe's
-  // step to Safe{Wallet}; the spec plays its signers: owner #2 approves, owner #1 executes.
+  // A real multisig: the baked Safe is 1-of-2, so make it 2-of-2 first. The signer's page says to
+  // connect the Safe; the spec plays its signers: owner #2 approves, owner #1 executes.
   await scenario("safe-threshold", safe, 2);
+  // A signer's own wallet can't set up the Safe's pair, so it comes in a link.
   const owner = await recordedPage(
     browser,
     DEV_WALLETS.profile,
-    "/delegates/l1-registration"
+    `/delegates/l1-registration?arbitrum=${safe}&ethereum=${safeVoter.address}`
   );
-  await chooseSide(owner, "l1-reg-delegate", safe);
-  await chooseSide(owner, "l1-reg-l1-voter", safeVoter.address);
-  await expectSafeHandoff(owner, safeVoter.address);
+  await expectSafeHandoff(owner);
   await claimThroughSafe(
     safe,
     deployment.l2DelegateMapping,

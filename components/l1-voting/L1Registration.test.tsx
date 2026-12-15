@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { type Address, getAddress, type Hex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -309,26 +310,15 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-step-ethereum")).toBeNull();
   });
 
-  it("preselects the Safe a signed-in owner is acting as, on what the Safe names", async () => {
+  it("opens a signer on its own pairing, with no Safe to set up, even signed in acting as the Safe", async () => {
     mocks.actingAs = SAFE.toLowerCase();
+    mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     renderPage();
-    expect(await status()).toBe("half");
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
-    expect(
-      screen
-        .getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-        .getAttribute("aria-checked")
-    ).toBe("true");
-  });
-
-  it("acting as a Safe that names nobody, leaves its Ethereum side to choose", async () => {
-    mocks.actingAs = SAFE.toLowerCase();
-    renderPage();
-    expect(await screen.findByTestId("l1-reg-l1-voter-input")).toBeTruthy();
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(screen.queryByTestId("l1-reg-status")).toBeNull();
+    expect(await status()).toBe("same");
+    expect(shown("l1-reg-delegate")).toBe(ALICE);
+    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
+    expect(screen.queryByText(/You own this Safe/)).toBeNull();
   });
 
   it("says so when the wallet's own claims can't be read, instead of showing a fresh pair", async () => {
@@ -600,14 +590,13 @@ describe("pairing states", () => {
     await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
   });
 
-  it("holds a Safe's step 1 behind the same confirm when it replaces the Safe's claim", async () => {
+  it("says what a Safe's step 1 replaces, and to connect the Safe to do it", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: OTHER });
     renderPage();
     await screen.findByTestId("l1-reg-arbitrum-replaces");
-    expect(screen.queryByTestId("l1-reg-safe-handoff")).toBeNull();
-    fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
     expect(await screen.findByTestId("l1-reg-safe-handoff")).toBeTruthy();
+    expect(screen.queryByTestId("l1-reg-l2-submit")).toBeNull();
   });
 
   it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
@@ -702,49 +691,6 @@ describe("pairing states", () => {
     ).toEqual({ arbitrum: OTHER, ethereum: OTHER });
   });
 
-  it("a Safe owner picks whose votes to pair: its own or the Safe's", async () => {
-    mocks.sessionSafes = [SAFE.toLowerCase()];
-    chain.votes.set(
-      ALICE.toLowerCase(),
-      BigInt(601) * BigInt(10) ** BigInt(24)
-    );
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    renderPage();
-    expect(await status()).toBe("same");
-    const own = await screen.findByTestId(
-      `l1-reg-whose-${ALICE.toLowerCase()}`
-    );
-    const safe = screen.getByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`);
-    expect(own.getAttribute("aria-checked")).toBe("true");
-    expect(safe.getAttribute("aria-checked")).toBe("false");
-    await waitFor(() => expect(own.textContent).toMatch(/601M ARB/));
-    expect(own.textContent).toMatch(/Connected wallet/);
-    expect(safe.textContent).toMatch(/Safe · you own it.*5M ARB/);
-
-    fireEvent.click(safe);
-    await waitFor(() => expect(shown("l1-reg-delegate")).toBe(SAFE));
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
-    expect(await status()).toBe("half");
-    // The same button: the card switched without dropping to the loading skeleton.
-    expect(safe.isConnected).toBe(true);
-    expect(safe.getAttribute("aria-checked")).toBe("true");
-
-    fireEvent.click(screen.getByTestId(`l1-reg-whose-${ALICE.toLowerCase()}`));
-    await waitFor(async () => expect(await status()).toBe("same"));
-    expect(shown("l1-reg-delegate")).toBe(ALICE);
-  });
-
-  it("offers no Safe the wallet doesn't own, and no picker without one", async () => {
-    const notOwned = getAddress("0x5afe00000000000000000000000000000000cafe");
-    chain.code.set(notOwned.toLowerCase(), "0x6080");
-    chain.owners.set(notOwned.toLowerCase(), [BOB]);
-    mocks.sessionSafes = [notOwned.toLowerCase()];
-    renderPage();
-    expect(await status()).toBe("same");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.queryByTestId("l1-reg-whose")).toBeNull();
-  });
-
   it("warns a wallet with votes of its own that naming a Safe on Ethereum swaps them for the Safe's", async () => {
     mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.votes.set(
@@ -753,9 +699,8 @@ describe("pairing states", () => {
     );
     chain.l2.set(SAFE.toLowerCase(), ALICE);
     renderPage();
-    fireEvent.click(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    );
+    await status();
+    await type("l1-reg-delegate", SAFE);
     const note = await screen.findByTestId("l1-reg-own-votes");
     expect(screen.getByTestId("l1-reg-step-ethereum").contains(note)).toBe(
       true
@@ -770,9 +715,8 @@ describe("pairing states", () => {
     chain.votes.set(ALICE.toLowerCase(), BigInt(0));
     chain.l2.set(SAFE.toLowerCase(), ALICE);
     renderPage();
-    fireEvent.click(
-      await screen.findByTestId(`l1-reg-whose-${SAFE.toLowerCase()}`)
-    );
+    await status();
+    await type("l1-reg-delegate", SAFE);
     await screen.findByTestId("l1-reg-l1-submit");
     expect(screen.queryByTestId("l1-reg-own-votes")).toBeNull();
   });
@@ -927,17 +871,16 @@ describe("pairing states", () => {
     expect(screen.queryByTestId("l1-reg-l1-voter-change")).toBeNull();
   });
 
-  it("an owner acts for its Safe: the Safe's side is fixed, the Ethereum side can change", async () => {
+  it("keeps a signer's wallet as itself when its Safe is on the Arbitrum One side", async () => {
     connect(ALICE);
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
-    await screen.findByTestId("l1-reg-l1-voter-change");
-    expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull();
-    expect(screen.getByText(/You own this Safe/)).toBeTruthy();
-    await type("l1-reg-l1-voter", VOTER);
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
     expect(await screen.findByTestId("l1-reg-safe-handoff")).toBeTruthy();
+    expect(shown("l1-reg-l1-voter")).toBe(ALICE);
+    expect(screen.queryByTestId("l1-reg-l1-voter-change")).toBeNull();
+    expect(screen.getByTestId("l1-reg-delegate-change")).toBeTruthy();
+    expect(screen.queryByText(/You own this Safe/)).toBeNull();
   });
 
   it("restores the pair being set up after a wallet switch", async () => {
@@ -955,17 +898,17 @@ describe("pairing states", () => {
 });
 
 describe("Safe steps", () => {
-  it("hands a Safe's step 1 to Safe{Wallet} with the call in full, and sends nothing itself", async () => {
+  it("tells a signer to connect the Safe from Safe{Wallet} for its step 1, and sends nothing itself", async () => {
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
-    await type("l1-reg-l1-voter", VOTER);
-    const call = (await screen.findByTestId("l1-reg-safe-call")).textContent;
-    expect(call).toContain(L2_MAPPING);
-    expect(call).toContain(VOTER);
-    expect(screen.getByTestId("l1-reg-safe-handoff").textContent).toContain(
-      "This page doesn't collect Safe signatures."
+    const handoff = await screen.findByTestId("l1-reg-safe-handoff");
+    expect(handoff.textContent).toMatch(
+      /^Next: connect .* from Safe\{Wallet\}/
     );
+    expect(
+      within(handoff).getByTestId("l1-reg-safe-open").getAttribute("href")
+    ).toBe(`https://app.safe.global/home?safe=arb1:${SAFE}`);
     expect(screen.queryByTestId("l1-reg-l2-submit")).toBeNull();
     expect(mocks.writeContractAsync).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();

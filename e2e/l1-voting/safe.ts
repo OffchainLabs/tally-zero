@@ -1,8 +1,8 @@
 /* eslint-disable no-process-env */
 /**
- * The test Safe's signers, played by the specs. The page signs nothing for a Safe: it hands the
- * step to Safe{Wallet}, where the signers check the call and sign it. Here owner #2 approves on
- * chain (the scenario's safe-approve step) and owner #1 executes, from Node.
+ * The test Safe's signers, played by the specs. The page signs nothing for a Safe: the Safe sends
+ * its own step from Safe{Wallet}, where the signers check the call and sign it. Here owner #2
+ * approves on chain (the scenario's safe-approve step) and owner #1 executes, from Node.
  */
 import { expect, type Page } from "@playwright/test";
 import {
@@ -42,18 +42,13 @@ const SAFE_ABI = parseAbi([
 const CLAIM_ABI = parseAbi(["function claim(address)"]);
 
 /**
- * On a signer's page, the Safe's step 1 is handed to Safe{Wallet} with the call spelled out. When
- * the step replaces or removes what the Safe names today, the page asks first.
+ * On a signer's page, the Safe's step 1 says to connect the Safe from Safe{Wallet}: only the Safe
+ * itself sets up its voting.
  */
-export async function expectSafeHandoff(
-  page: Page,
-  ethereum: string
-): Promise<void> {
-  const confirm = page.getByTestId("l1-reg-arbitrum-replace-confirm");
-  const handoff = page.getByTestId("l1-reg-safe-handoff");
-  await expect(confirm.or(handoff)).toBeVisible({ timeout: 120_000 });
-  if (await confirm.isVisible()) await confirm.click();
-  await expect(page.getByTestId("l1-reg-safe-call")).toContainText(ethereum);
+export async function expectSafeHandoff(page: Page): Promise<void> {
+  await expect(page.getByTestId("l1-reg-safe-handoff")).toBeVisible({
+    timeout: 120_000,
+  });
 }
 
 /**
