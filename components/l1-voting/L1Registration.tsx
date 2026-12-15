@@ -466,6 +466,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const [replaceConfirmedFor, setReplaceConfirmedFor] = useState<string | null>(
     null
   );
+  // Step 1 for another Ethereum address waits for a tick that it's the user's, per pair.
+  const [handoverCheckedFor, setHandoverCheckedFor] = useState<string | null>(
+    null
+  );
 
   // A link's pair moves into the session, and the link's query goes, so a later wallet switch
   // restores the pair as edited rather than as linked. Saved once per mount: the URL change re-runs
@@ -1093,7 +1097,15 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     !!ethereum &&
     !isAddressEqual(arbitrumNamesNow, ethereum);
   const pairKey = `${arbitrum}-${ethereum}`;
-  const step1Ready = !replacesArbitrumSide || replaceConfirmedFor === pairKey;
+  // Step 1 lets the Ethereum side vote with the Arbitrum One side's voting power. When that's an
+  // address other than this wallet, the user ticks that it's theirs, or that they confirmed it with
+  // its owner, before step 1 can be sent.
+  const needsHandoverCheck =
+    !!ethereum && ethereum !== zeroAddress && !ethereumIsWallet;
+  const handoverChecked = handoverCheckedFor === pairKey;
+  const step1Ready =
+    (!replacesArbitrumSide || replaceConfirmedFor === pairKey) &&
+    (!needsHandoverCheck || handoverChecked);
   const revoked = !arbitrumNamesNow && !!indexed?.l2Claim?.revoked;
   // The indexer's record speaks for the claim on screen only when it names the same address:
   // right after a new claim it can still describe the one before.
@@ -2058,6 +2070,57 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               )}
             </div>
           )}
+          {needsHandoverCheck &&
+            (pairing.arbitrumSigns ? arbitrumIsWallet : isOwner) && (
+              <div
+                data-testid="l1-reg-handover-check"
+                className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+              >
+                <p className="flex gap-2 font-medium">
+                  <AlertTriangle
+                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
+                    aria-hidden
+                  />
+                  Check this Ethereum address before you continue
+                </p>
+                <p
+                  className="break-all pl-6 font-mono"
+                  data-testid="l1-reg-handover-address"
+                >
+                  {ethereum}
+                </p>
+                <p className="pl-6">
+                  This step lets it vote on Ethereum with{" "}
+                  {arbitrumIsWallet ? "your" : <>{A}&apos;s</>} voting power
+                  {votingPower !== undefined && (
+                    <> ({fmt(votingPower)} now)</>
+                  )}{" "}
+                  on every new proposal, until{" "}
+                  {arbitrumIsWallet ? "you name" : <>{A} names</>} another
+                  Ethereum address. Only continue if it&apos;s your own Ethereum
+                  wallet, or you confirmed it with its owner yourself. Being
+                  sent a link or a message about it, or seeing it name{" "}
+                  {arbitrumIsWallet ? "your address" : A} on Ethereum,
+                  doesn&apos;t show who controls it.
+                </p>
+                <label className="flex cursor-pointer items-start gap-2 pl-6">
+                  <input
+                    type="checkbox"
+                    data-testid="l1-reg-handover-confirm"
+                    checked={handoverChecked}
+                    disabled={!!busy}
+                    onChange={(e) =>
+                      setHandoverCheckedFor(e.target.checked ? pairKey : null)
+                    }
+                    className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                  <span>
+                    It&apos;s my Ethereum wallet, or I confirmed it with its
+                    owner
+                  </span>
+                </label>
+              </div>
+            )}
           {pairing.arbitrumSigns ? (
             arbitrumIsWallet ? (
               <TxButton

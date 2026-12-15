@@ -318,6 +318,24 @@ function renderPage() {
   );
 }
 
+/**
+ * A step 1 control (the send button or the Safe panel's first button), once step 1's check that
+ * the Ethereum address is the user's is ticked, where step 1 asks for it.
+ */
+async function step1Control(testId: string) {
+  await waitFor(() =>
+    expect(
+      screen.queryByTestId("l1-reg-handover-confirm") ??
+        screen.queryByTestId(testId)
+    ).toBeTruthy()
+  );
+  const check = screen.queryByTestId(
+    "l1-reg-handover-confirm"
+  ) as HTMLInputElement | null;
+  if (check && !check.checked) fireEvent.click(check);
+  return screen.findByTestId(testId);
+}
+
 async function status() {
   return (await screen.findByTestId("l1-reg-status")).getAttribute(
     "data-status"
@@ -668,7 +686,7 @@ describe("pairing states", () => {
     renderPage();
     await status();
     await type("l1-reg-l1-voter", VOTER);
-    const submit = await screen.findByTestId("l1-reg-l2-submit");
+    const submit = await step1Control("l1-reg-l2-submit");
     expect(screen.getByTestId("l1-reg-step2-waits")).toBeTruthy();
     expect(screen.queryByTestId("l1-reg-switch-ethereum")).toBeNull();
     await act(async () => {
@@ -705,7 +723,7 @@ describe("pairing states", () => {
     await status();
     await type("l1-reg-l1-voter", VOTER);
     await act(async () => {
-      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+      fireEvent.click(await step1Control("l1-reg-l2-submit"));
     });
     await waitFor(() =>
       expect(
@@ -745,7 +763,7 @@ describe("pairing states", () => {
       await status();
       await type("l1-reg-l1-voter", VOTER);
       await act(async () => {
-        fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+        fireEvent.click(await step1Control("l1-reg-l2-submit"));
       });
       const href = await linkIn("l1-reg-step-arbitrum");
       expect(href).toContain(REPRICED_HASH);
@@ -800,7 +818,7 @@ describe("pairing states", () => {
     await status();
     await type("l1-reg-l1-voter", VOTER);
     await act(async () => {
-      fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+      fireEvent.click(await step1Control("l1-reg-l2-submit"));
     });
     await waitFor(() =>
       expect(mocks.toastError).toHaveBeenCalledWith(
@@ -1031,7 +1049,7 @@ describe("pairing states", () => {
     fireEvent.click(
       await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
     );
-    fireEvent.click(await screen.findByTestId("l1-reg-l2-submit"));
+    fireEvent.click(await step1Control("l1-reg-l2-submit"));
     await waitFor(async () => expect(await status()).toBe("paired"));
     expect(shown("l1-reg-l1-voter")).toBe(OTHER);
     expect(screen.getByTestId("l1-reg-nothing")).toBeTruthy();
@@ -1083,9 +1101,89 @@ describe("pairing states", () => {
     expect(submit.textContent).toContain(OTHER);
 
     fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
+    // The replace is confirmed; OTHER still has to be ticked as the user's.
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("l1-reg-handover-confirm"));
     expect(submit.disabled).toBe(false);
     fireEvent.click(submit);
     await waitFor(() => expect(chain.l2.get(ALICE.toLowerCase())).toBe(OTHER));
+  });
+
+  describe("step 1 for another Ethereum address", () => {
+    const check = () => screen.queryByTestId("l1-reg-handover-check");
+
+    it("prints the address in full, says what step 1 does, and waits for a tick", async () => {
+      const M = BigInt(10) ** BigInt(24);
+      chain.votes.set(ALICE.toLowerCase(), BigInt(20) * M);
+      mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+      renderPage();
+      const box = await screen.findByTestId("l1-reg-handover-check");
+      expect(
+        within(box).getByTestId("l1-reg-handover-address").textContent
+      ).toBe(OTHER);
+      expect(box.textContent).toContain(
+        "This step lets it vote on Ethereum with your voting power (20M ARB now) on every new proposal, until you name another Ethereum address. Only continue if it's your own Ethereum wallet, or you confirmed it with its owner yourself."
+      );
+      const submit = screen.getByTestId(
+        "l1-reg-l2-submit"
+      ) as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      fireEvent.click(submit);
+      expect(chain.l2.get(ALICE.toLowerCase())).toBeUndefined();
+
+      const tick = within(box).getByTestId(
+        "l1-reg-handover-confirm"
+      ) as HTMLInputElement;
+      fireEvent.click(tick);
+      expect(submit.disabled).toBe(false);
+      // Unticking takes it back.
+      fireEvent.click(tick);
+      expect(submit.disabled).toBe(true);
+    });
+
+    it("asks again for a different Ethereum address", async () => {
+      mocks.params = new URLSearchParams({ arbitrum: ALICE, ethereum: OTHER });
+      renderPage();
+      fireEvent.click(await screen.findByTestId("l1-reg-handover-confirm"));
+      await type("l1-reg-l1-voter", VOTER);
+      await waitFor(() => expect(shown("l1-reg-l1-voter")).toBe(VOTER));
+      const tick = (await screen.findByTestId(
+        "l1-reg-handover-confirm"
+      )) as HTMLInputElement;
+      expect(tick.checked).toBe(false);
+      expect(
+        (screen.getByTestId("l1-reg-l2-submit") as HTMLButtonElement).disabled
+      ).toBe(true);
+    });
+
+    it("isn't asked when the wallet names itself or removes its Ethereum address", async () => {
+      chain.l2.set(ALICE.toLowerCase(), VOTER);
+      mocks.params = new URLSearchParams({
+        arbitrum: ALICE,
+        ethereum: zeroAddress,
+      });
+      renderPage();
+      await screen.findByTestId("l1-reg-l2-submit");
+      expect(check()).toBeNull();
+    });
+
+    it("isn't shown to the Ethereum wallet, which doesn't send step 1", async () => {
+      connect(VOTER);
+      chain.l1.set(VOTER.toLowerCase(), ALICE);
+      renderPage();
+      await screen.findByTestId("l1-reg-switch-arbitrum");
+      expect(check()).toBeNull();
+    });
+
+    it("holds a Safe's approvals until it's ticked", async () => {
+      mocks.params = new URLSearchParams({ arbitrum: SAFE, ethereum: VOTER });
+      renderPage();
+      const box = await screen.findByTestId("l1-reg-handover-check");
+      expect(box.textContent).toContain(`${SAFE}'s voting power`);
+      expect(screen.queryByTestId("l1-reg-safe-prepare")).toBeNull();
+      fireEvent.click(within(box).getByTestId("l1-reg-handover-confirm"));
+      expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    });
   });
 
   describe("a pair from a link", () => {
@@ -1154,9 +1252,9 @@ describe("pairing states", () => {
     );
     renderPage();
     expect(await status()).toBe("half");
-    expect(
-      (await screen.findByTestId("l1-reg-l2-submit")).textContent
-    ).toContain(`Name ${OTHER} as your Ethereum address`);
+    expect((await step1Control("l1-reg-l2-submit")).textContent).toContain(
+      `Name ${OTHER} as your Ethereum address`
+    );
   });
 
   it("holds a Safe's step 1 behind the same confirm when it replaces the Safe's claim", async () => {
@@ -1166,7 +1264,7 @@ describe("pairing states", () => {
     await screen.findByTestId("l1-reg-arbitrum-replaces");
     expect(screen.queryByTestId("l1-reg-safe-prepare")).toBeNull();
     fireEvent.click(screen.getByTestId("l1-reg-arbitrum-replace-confirm"));
-    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    expect(await step1Control("l1-reg-safe-prepare")).toBeTruthy();
   });
 
   it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
@@ -1252,9 +1350,9 @@ describe("pairing states", () => {
     renderPage();
     expect(await status()).toBe("half");
     expect(shown("l1-reg-l1-voter")).toBe(VOTER);
-    expect(
-      (await screen.findByTestId("l1-reg-l2-submit")).textContent
-    ).toContain(`Name ${VOTER} as your Ethereum address`);
+    expect((await step1Control("l1-reg-l2-submit")).textContent).toContain(
+      `Name ${VOTER} as your Ethereum address`
+    );
   });
 
   it("drops the draft for a linked pair that is already paired, after the link's query goes", async () => {
@@ -2502,8 +2600,9 @@ describe("pairing states", () => {
     expect(
       wait.querySelector('[data-testid="l1-reg-how-ethereum-reads"]')
     ).not.toBeNull();
+    const send = await step1Control("l1-reg-l2-submit");
     await act(async () => {
-      fireEvent.click(screen.getByTestId("l1-reg-l2-submit"));
+      fireEvent.click(send);
     });
     await waitFor(() =>
       expect(
@@ -2788,7 +2887,7 @@ describe("pairing states", () => {
       expect(screen.queryByTestId("l1-reg-delegate-change")).toBeNull()
     );
     expect(screen.getByText("You are 1 of 2 signers")).toBeTruthy();
-    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    expect(await step1Control("l1-reg-safe-prepare")).toBeTruthy();
   });
 
   it("restores the pair being set up after a wallet switch", async () => {
@@ -2811,7 +2910,7 @@ describe("Safe approvals", () => {
     await status();
     await type("l1-reg-delegate", SAFE);
     await type("l1-reg-l1-voter", VOTER);
-    const prepare = await screen.findByTestId("l1-reg-safe-prepare");
+    const prepare = await step1Control("l1-reg-safe-prepare");
     await act(async () => {
       fireEvent.click(prepare);
     });
@@ -2836,7 +2935,7 @@ describe("Safe approvals", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/can.t drive/)).toBeNull();
     await act(async () => release());
-    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    expect(await step1Control("l1-reg-safe-prepare")).toBeTruthy();
   });
 
   it("says so when a Safe's owners can't be read, instead of calling it a contract it can't drive", async () => {
@@ -2851,7 +2950,7 @@ describe("Safe approvals", () => {
 
     mocks.failOwners = false;
     fireEvent.click(within(error).getByText("Try again"));
-    expect(await screen.findByTestId("l1-reg-safe-prepare")).toBeTruthy();
+    expect(await step1Control("l1-reg-safe-prepare")).toBeTruthy();
     expect(screen.queryByTestId("l1-reg-safe-owners-error")).toBeNull();
   });
 
@@ -2999,7 +3098,7 @@ describe("Safe approvals", () => {
     await type("l1-reg-delegate", SAFE);
     await type("l1-reg-l1-voter", VOTER);
     await act(async () => {
-      fireEvent.click(await screen.findByTestId("l1-reg-safe-prepare"));
+      fireEvent.click(await step1Control("l1-reg-safe-prepare"));
     });
     const retry = await waitFor(() => {
       const button = screen.getByTestId(
@@ -3149,7 +3248,7 @@ describe("Safe approvals", () => {
       await screen.findByTestId("l1-reg-arbitrum-replace-confirm")
     );
     await act(async () => {
-      fireEvent.click(await screen.findByTestId("l1-reg-safe-prepare"));
+      fireEvent.click(await step1Control("l1-reg-safe-prepare"));
     });
     const execute = await waitFor(() => {
       const button = screen.getByTestId("safe-execute") as HTMLButtonElement;

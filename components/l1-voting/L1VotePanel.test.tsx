@@ -275,6 +275,11 @@ async function voteWhenReady() {
   const button = (await screen.findByTestId(
     "l1-vote-submit"
   )) as HTMLButtonElement;
+  // A signing link waits for the delegate to tick that the voter is theirs.
+  const check = screen.queryByTestId(
+    "l1-vote-authorize-confirm"
+  ) as HTMLInputElement | null;
+  if (check && !check.checked) fireEvent.click(check);
   await waitFor(() => expect(button.disabled).toBe(false));
   fireEvent.click(button);
 }
@@ -1350,7 +1355,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     const authorizeAs = await screen.findByTestId("l1-vote-authorize-as");
     await waitFor(() =>
       expect(authorizeAs.textContent).toMatch(
-        /Let 0x0000\.\.\.00b2 vote with your voting power \(1,000 ARB\) on this proposal/
+        /Let 0x00000000000000000000000000000000000000b2 vote with your voting power \(1,000 ARB\) on this proposal/
       )
     );
     const signingSteps = [
@@ -1367,7 +1372,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     );
     expect(authorizeAs.textContent).not.toMatch(/sent you/);
     expect(signingSteps[1]!.textContent).toMatch(
-      /Once you have, only 0x0000\.\.\.00b2 can vote with this voting power on this proposal, and on any other proposal that reads the same Arbitrum One snapshot\. That can't be undone\./
+      /Once you have, only 0x00000000000000000000000000000000000000b2 can vote with this voting power on this proposal, and on any other proposal that reads the same Arbitrum One snapshot\. That can't be undone\./
     );
     expect(signingSteps[2]!.textContent).toMatch(
       /^30x0000\.\.\.00b2 opens this proposal from this link, pairs/i
@@ -1401,12 +1406,24 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       /^Counted at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses$/
     );
 
+    // Signing waits for the delegate to tick that the voter, printed in full, is theirs.
+    expect(screen.getByTestId("l1-vote-authorize-check").textContent).toBe(
+      `Only sign if ${OTHER_ACCOUNT} is your own Ethereum wallet, or you confirmed it with its owner yourself. Being sent this link doesn't show who controls it.It's my Ethereum wallet, or I confirmed it with its owner`
+    );
+    const button = submit as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(mocks.signTypedDataAsync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("l1-vote-authorize-confirm"));
+    await waitFor(() => expect(button.disabled).toBe(false));
+
     await voteWhenReady();
     expect(
       (await screen.findByTestId("l1-vote-authorized")).textContent
     ).toMatch(
       /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
     );
+    expect(screen.queryByTestId("l1-vote-authorize-check")).toBeNull();
     // Opened without the link, the voter's panel doesn't know this delegate.
     expect(screen.getByTestId("l1-vote-authorized").textContent).toMatch(
       /Tell 0x0000\.\.\.00b2 to open this proposal from this same signing link: its panel then shows step 3, pairing \(once\) and voting, ready to go\./
@@ -1510,7 +1527,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       renderPanel();
       const warning = await screen.findByTestId("l1-vote-sign-overrides");
       expect(warning.textContent).toBe(
-        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x0000...00b2 vote instead of 0x0000...00e1 on this proposal, and on any other proposal that reads the same Arbitrum One snapshot."
+        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x00000000000000000000000000000000000000b2 vote instead of 0x0000...00e1 on this proposal, and on any other proposal that reads the same Arbitrum One snapshot."
       );
       expect(
         [...warning.querySelectorAll("a")].map((a) => a.getAttribute("title"))

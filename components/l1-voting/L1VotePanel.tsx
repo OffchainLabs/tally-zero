@@ -324,6 +324,13 @@ function VotePanel({
       ? activeSignLink.voter
       : null;
   const [authorized, setAuthorized] = useState(false);
+  // The delegate ticked that the link's voter is its own Ethereum wallet, or one it confirmed with
+  // the owner. Signing waits for it; a link for another voter starts unticked.
+  const [checkedVoter, setCheckedVoter] = useState<Address | null>(null);
+  const voterChecked =
+    !!authorizeFor &&
+    !!checkedVoter &&
+    isAddressEqual(checkedVoter, authorizeFor);
   // The step this panel sent to a contract wallet's queue, and the read it was built from. Keep
   // reading until it runs; meanwhile Continue doesn't send it again, only "Send again" does.
   const [queuedStep, setQueuedStep] = useState<{
@@ -1053,7 +1060,7 @@ function VotePanel({
       {forDelegate && !stopReason && authorizeFor && (
         <div data-testid="l1-vote-authorize-as" className="space-y-2 text-sm">
           <p className="font-medium">
-            Let <Addr value={authorizeFor} on="ethereum" /> vote with your
+            Let <Addr value={authorizeFor} on="ethereum" full /> vote with your
             voting power{powerNote} on this proposal
           </p>
           <SigningLinkSteps
@@ -1063,6 +1070,34 @@ function VotePanel({
             at={linkVoted ? 4 : authorizeDone ? 3 : 2}
             namesNow={linkVoted ? null : signingOverrides}
           />
+          {!authorizeDone && !linkVoted && (
+            <div
+              data-testid="l1-vote-authorize-check"
+              className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2"
+            >
+              <p>
+                Only sign if <Addr value={authorizeFor} on="ethereum" full /> is
+                your own Ethereum wallet, or you confirmed it with its owner
+                yourself. Being sent this link doesn&apos;t show who controls
+                it.
+              </p>
+              <label className="flex cursor-pointer items-start gap-2">
+                <input
+                  type="checkbox"
+                  data-testid="l1-vote-authorize-confirm"
+                  checked={voterChecked}
+                  disabled={running}
+                  onChange={(e) =>
+                    setCheckedVoter(e.target.checked ? authorizeFor : null)
+                  }
+                  className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
+                />
+                <span>
+                  It&apos;s my Ethereum wallet, or I confirmed it with its owner
+                </span>
+              </label>
+            </div>
+          )}
           {!running && (
             <button
               type="button"
@@ -1292,6 +1327,7 @@ function VotePanel({
           rows={rows}
           running={running}
           authorize={!!authorizeFor}
+          authorizeChecked={voterChecked}
           codePending={codeStatus !== "success"}
           inputInvalid={typedInvalid}
           queued={queued}
@@ -2177,9 +2213,10 @@ function SigningLinkSteps({
     me === "delegate" ? (
       <>
         You sign a free message and submit the proofs below: 1 signature and 1
-        Ethereum transaction. Once you have, only {short(voter)} can vote with
-        this voting power on this proposal, and on any other proposal that reads
-        the same Arbitrum One snapshot. That can&apos;t be undone.
+        Ethereum transaction. Once you have, only{" "}
+        <Addr value={voter} on="ethereum" full /> can vote with this voting
+        power on this proposal, and on any other proposal that reads the same
+        Arbitrum One snapshot. That can&apos;t be undone.
         {namesNow && (
           <span
             data-testid="l1-vote-sign-overrides"
@@ -2187,7 +2224,7 @@ function SigningLinkSteps({
           >
             On Arbitrum One you name <Addr value={namesNow} on="ethereum" /> as
             your Ethereum address now. Signing lets{" "}
-            <Addr value={voter} on="ethereum" /> vote instead of{" "}
+            <Addr value={voter} on="ethereum" full /> vote instead of{" "}
             <Addr value={namesNow} on="ethereum" /> on this proposal, and on any
             other proposal that reads the same Arbitrum One snapshot.
           </span>
@@ -2536,6 +2573,7 @@ function Ready({
   rows,
   running,
   authorize,
+  authorizeChecked,
   codePending,
   inputInvalid,
   queued,
@@ -2554,6 +2592,8 @@ function Ready({
   running: boolean;
   /** Proving for another Ethereum address instead of voting. */
   authorize: boolean;
+  /** The delegate ticked that it knows the address it proves for: proving waits for it. */
+  authorizeChecked: boolean;
   /** Whether this address is a contract on Ethereum isn't known yet; a Safe runs differently. */
   codePending: boolean;
   /** The Change box holds something that isn't an address. */
@@ -2707,6 +2747,7 @@ function Ready({
             running ||
             codePending ||
             inputInvalid ||
+            (authorize && !authorizeChecked) ||
             !vote ||
             prompts.length === 0
           }
