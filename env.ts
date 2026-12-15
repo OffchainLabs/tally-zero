@@ -31,10 +31,6 @@ export const env = createEnv({
     NEXT_PUBLIC_STAGES_SOURCE: z
       .enum(["indexer", "gov-tracker"])
       .default("gov-tracker"),
-    // Safe Transaction Service for a Safe delegate's registration on the local
-    // chains, which have no hosted one. Ignored elsewhere: Arbitrum One always
-    // uses Safe's hosted service.
-    NEXT_PUBLIC_SAFE_TX_SERVICE_URL: z.string().url().optional(),
     // "true" shows an info button on each L1 vote step that lists the contract calls it makes.
     // Off when unset.
     NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO: z
@@ -54,8 +50,6 @@ export const env = createEnv({
     NEXT_PUBLIC_LOCAL_L1_VOTING_GOVERNOR:
       process.env.NEXT_PUBLIC_LOCAL_L1_VOTING_GOVERNOR,
     NEXT_PUBLIC_STAGES_SOURCE: process.env.NEXT_PUBLIC_STAGES_SOURCE,
-    NEXT_PUBLIC_SAFE_TX_SERVICE_URL:
-      process.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL,
     NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO:
       process.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO,
   },

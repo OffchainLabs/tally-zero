@@ -21,19 +21,6 @@ export async function chooseSide(
 }
 
 /**
- * As a Safe owner, start the Safe's step 1 on Arbitrum One. When the step replaces or removes the
- * Ethereum address the Safe names today, the page asks first ("Replace it" or "Remove it", once per
- * page and pair); confirm that, then prepare the Safe transaction.
- */
-export async function prepareSafeStep1(page: Page): Promise<void> {
-  const confirm = page.getByTestId("l1-reg-arbitrum-replace-confirm");
-  const prepare = page.getByTestId("l1-reg-safe-prepare");
-  await expect(confirm.or(prepare)).toBeVisible({ timeout: 120_000 });
-  if (await confirm.isVisible()) await confirm.click();
-  await prepare.click();
-}
-
-/**
  * On an Ethereum wallet's registration page, vote with the Arbitrum One address that named it.
  * The page opens on the wallet's own voting power and lists each address that named it under
  * "Voting power from"; this picks that row.

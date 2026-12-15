@@ -17,6 +17,7 @@ import { type Chain, ChainLogo } from "@/components/l1-voting/ChainLogo";
 import { Button } from "@/components/ui/Button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
+import { SAFE_WALLET } from "@/lib/l1-voting/safe";
 
 type Scenario = "named" | "paired" | "broken" | "owner";
 const SCENARIOS: { key: Scenario; label: string }[] = [
@@ -29,7 +30,6 @@ const SCENARIOS: { key: Scenario; label: string }[] = [
 const WALLET = "0x90F7…b906";
 const SAFE = "0x8Df5…5c9B";
 const OTHER = "0x12ab…34cd";
-const COSIGNER = "0x3C44…93BC";
 /** The wallet's voting power, all of it ARB it holds and delegates to itself. */
 const OWN = 100;
 /** Where the wallet's 100M of voting power comes from: ARB it holds, or others' delegations. */
@@ -41,7 +41,7 @@ const HOLDINGS: { key: Holding; label: string; held: number }[] = [
 ];
 const SAFE_VOTES = 5;
 const OTHER_VOTES = 7;
-/** The Safe's signers when the wallet is one of them: the wallet and COSIGNER, both needed. */
+/** The Safe's signers when the wallet is one of them. */
 const SAFE_SIGNERS = 2;
 const SIGNERS_TAG = `You are 1 of ${SAFE_SIGNERS} signers`;
 
@@ -920,7 +920,7 @@ function ToDoRow({ row, n }: { row: Row; n: number }) {
           <span className="text-xs text-muted-foreground">Done</span>
         ) : row.safe ? (
           <Button size="sm" variant="outline" onClick={() => setOpen(!open)}>
-            Signatures 1 of 2
+            Sign in {SAFE_WALLET}
             <ChevronRight
               className={`ml-1 h-3.5 w-3.5 transition-transform ${open ? "rotate-90" : ""}`}
               aria-hidden
@@ -941,21 +941,17 @@ function ToDoRow({ row, n }: { row: Row; n: number }) {
         )}
       </div>
       {row.safe && open && (
-        <ul className="mt-3 space-y-1.5 pl-[4.25rem] text-xs">
-          <li className="flex items-center gap-2">
-            <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden />
-            <span className="font-mono">{WALLET}</span> (you) signed
+        <ol className="mt-3 list-decimal space-y-1 pl-[5.25rem] text-xs text-muted-foreground">
+          <li>Open the Safe in {SAFE_WALLET}.</li>
+          <li>
+            In {SAFE_WALLET}, open WalletConnect and connect the Safe to this
+            page.
           </li>
-          <li className="flex items-center gap-2 text-muted-foreground">
-            <span className="h-3.5 w-3.5 rounded-full border border-muted-foreground/50" />
-            <span className="font-mono">{COSIGNER}</span> hasn&apos;t signed
+          <li>
+            Send this step from here. Its signers check and sign it in{" "}
+            {SAFE_WALLET}.
           </li>
-          <li className="pt-1">
-            <Button size="sm" disabled>
-              Execute on Arbitrum One
-            </Button>
-          </li>
-        </ul>
+        </ol>
       )}
     </li>
   );

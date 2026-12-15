@@ -21,16 +21,13 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
 
 import { recordedPage, saveVideos, type Wallet } from "./recording";
-import {
-  chooseSide,
-  pairWithNamer,
-  prepareSafeStep1,
-} from "./registration-page";
+import { chooseSide, pairWithNamer } from "./registration-page";
+import { claimThroughSafe, expectSafeHandoff } from "./safe";
 import { INDEXER_REPO, scenario } from "./scenario";
 
 const INDEXER = process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
 const L1_CHAIN = 1337;
-const SAFE = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B";
+const SAFE = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B" as const;
 const SAFE_OWNER_1 = {
   key: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
   address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
@@ -328,27 +325,17 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   );
   await chooseSide(owner, "l1-reg-delegate", SAFE);
 
+  const mapping = (await api("/api/l1-voting/deployment")).l2DelegateMapping;
+  // The page hands the Safe's step to Safe{Wallet}; the spec plays its signers.
   async function safeClaim(l1Voter: string) {
     await chooseSide(owner, "l1-reg-l1-voter", l1Voter);
-    await prepareSafeStep1(owner);
-    const hash = (await owner
-      .getByTestId("safe-tx-hash")
-      .textContent())!.trim();
-    const approvals = (await owner
-      .getByTestId("safe-approvals")
-      .textContent())!;
-    if (/of 2/.test(approvals)) {
-      await sc("safe-approve", SAFE, hash);
-      // The page re-reads approvals on its own.
-      await expect(owner.getByTestId("safe-approvals")).toContainText(
-        "1 of 2",
-        { timeout: 60_000 }
-      );
-    }
-    await owner.getByTestId("safe-execute").click();
-    await expect(owner.getByTestId("safe-tx-hash")).toHaveCount(0, {
-      timeout: 120_000,
-    });
+    await expectSafeHandoff(owner, l1Voter);
+    await claimThroughSafe(
+      SAFE,
+      mapping,
+      l1Voter as `0x${string}`,
+      SAFE_OWNER_1
+    );
   }
 
   // Revoke: claiming the zero address leaves nothing provable for the Safe. Confirm it, so the
