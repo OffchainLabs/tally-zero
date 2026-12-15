@@ -654,6 +654,23 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   useEffect(() => {
     if (pairedNow) clearDraft();
   }, [pairedNow]);
+  // A pair the page worked out from this wallet's claims goes into the session too, while a step is
+  // left: the next step is often the other side's, and switching to that wallet (with "Switch
+  // wallet" or in the wallet itself) remounts the page, which then opens on this pair.
+  const derivedLeft =
+    !userPair &&
+    !restored &&
+    !!arbitrum &&
+    !!ethereum &&
+    !!pairing &&
+    isAddressEqual(pairing.arbitrum, arbitrum) &&
+    isAddressEqual(pairing.ethereum, ethereum) &&
+    (pairing.status === "half" ||
+      pairing.status === "signing" ||
+      pairing.status === "broken");
+  useEffect(() => {
+    if (derivedLeft && arbitrum && ethereum) saveDraft({ arbitrum, ethereum });
+  }, [derivedLeft, arbitrum, ethereum]);
 
   // Display only: when the Arbitrum One side becomes visible on Ethereum, whether it was removed,
   // and the transactions behind done steps. Everything the page acts on comes from the chains.

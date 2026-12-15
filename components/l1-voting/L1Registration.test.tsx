@@ -1238,6 +1238,25 @@ describe("pairing states", () => {
     });
   });
 
+  it("keeps the pair across the switch to the wallet that does step 1", async () => {
+    // VOTER names ALICE on Ethereum; ALICE, an EOA, names no one on Arbitrum One.
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    renderPage();
+    expect(await status()).toBe("signing");
+    expect(await screen.findByTestId("l1-reg-switch-arbitrum")).toBeTruthy();
+
+    // The user switches to ALICE in the wallet; the page remounts for her.
+    cleanup();
+    connect(ALICE);
+    renderPage();
+    expect(await status()).toBe("half");
+    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expect(
+      (await screen.findByTestId("l1-reg-l2-submit")).textContent
+    ).toContain(`Name ${VOTER} as your Ethereum address`);
+  });
+
   it("drops the draft for a linked pair that is already paired, after the link's query goes", async () => {
     connect(VOTER);
     chain.l2.set(ALICE.toLowerCase(), VOTER);
