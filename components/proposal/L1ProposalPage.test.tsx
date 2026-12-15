@@ -166,8 +166,8 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(html).toContain("Snapshot locked at L1 block");
     expect(html).toContain("150");
     expect(html).toContain("confirmed assertion at the lock");
-    // No explorer for the local chain
-    expect(html).not.toContain("etherscan.io/block");
+    // The local L1 links to the mainnet explorer
+    expect(html).toContain("etherscan.io/block/150");
   });
 
   it("says when the snapshot is not locked yet", () => {

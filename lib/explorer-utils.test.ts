@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { LOCAL_L1_CHAIN_ID, LOCAL_L2_CHAIN_ID } from "@/config/chains";
+
 import {
+  explorerChainForChainId,
   getAddressExplorerUrl,
   getExplorerName,
   getTxExplorerUrl,
@@ -56,6 +59,23 @@ describe("explorer-utils", () => {
       expect(url).toBe(
         `https://arbitrum-nova.blockscout.com/tx/${sampleTxHash}`
       );
+    });
+  });
+
+  describe("explorerChainForChainId", () => {
+    it("maps the mainnet chains to their explorers", () => {
+      expect(explorerChainForChainId(1)).toBe("ethereum");
+      expect(explorerChainForChainId(42161)).toBe("arb1");
+      expect(explorerChainForChainId(42170)).toBe("nova");
+    });
+
+    it("links the local testnode chains to the mainnet explorers", () => {
+      expect(explorerChainForChainId(LOCAL_L1_CHAIN_ID)).toBe("ethereum");
+      expect(explorerChainForChainId(LOCAL_L2_CHAIN_ID)).toBe("arb1");
+    });
+
+    it("gives any other chain no explorer", () => {
+      expect(explorerChainForChainId(11155111)).toBeNull();
     });
   });
 
