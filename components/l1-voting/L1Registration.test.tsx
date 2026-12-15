@@ -1694,7 +1694,7 @@ describe("pairing states", () => {
     ]);
   });
 
-  describe("offers to delegate the ARB the wallet holds to a Safe only when it's clearly the wallet's", () => {
+  describe("offers to delegate the ARB the wallet holds only to an address the user chose", () => {
     const HINT =
       'This Safe has other signers. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".';
     const holdsArb = () => {
@@ -1760,6 +1760,33 @@ describe("pairing states", () => {
         'This wallet is not a signer of this Safe. To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
       );
       expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
+    });
+
+    it("not for an address that only named the wallet: it says how", async () => {
+      holdsArb();
+      chain.l2.set(OTHER.toLowerCase(), ALICE);
+      mocks.registrations.mockResolvedValue([
+        { l2Delegate: OTHER.toLowerCase(), l1Address: ALICE.toLowerCase() },
+      ]);
+      renderPage();
+      await status();
+      fireEvent.click(await source(OTHER));
+      expect(
+        (await screen.findByTestId("l1-reg-combine-other-signers")).textContent
+      ).toBe(
+        'To also delegate the ARB you hold to it, enter its address under "Another Arbitrum One address…".'
+      );
+      expect(screen.queryByTestId("l1-reg-combine")).toBeNull();
+    });
+
+    it("for an address the user typed that isn't a Safe", async () => {
+      holdsArb();
+      renderPage();
+      await status();
+      await type("l1-reg-delegate", OTHER);
+      await waitFor(() => expect(shown("l1-reg-delegate")).toBe(OTHER));
+      expect(await screen.findByTestId("l1-reg-combine")).toBeTruthy();
+      expect(screen.queryByTestId("l1-reg-combine-other-signers")).toBeNull();
     });
 
     it("for a Safe from the session", async () => {

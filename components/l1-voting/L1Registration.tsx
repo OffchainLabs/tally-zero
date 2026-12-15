@@ -1049,9 +1049,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       : undefined;
   const alreadyDelegated =
     delegatedToArbitrum !== undefined && delegatedToArbitrum > BigInt(0);
-  // Delegating the ARB it holds to a Safe is offered only when the Safe is clearly this wallet's
-  // to vote with: its signature alone meets the threshold, the user entered the Safe's address,
-  // or the session came through the Safe. Any other source is offered once known not to be a Safe.
+  // Delegating the ARB it holds is offered only for an address the user chose: one they entered
+  // under "Another Arbitrum One address…", a Safe the session came through, or a Safe whose
+  // threshold this wallet's signature meets alone. An address that only named this wallet, or
+  // came in a link, isn't one: anyone can name any address.
   const arbitrumFromSession =
     !!arbitrum &&
     ((!!actingSafe && isAddressEqual(actingSafe, arbitrum)) ||
@@ -1062,13 +1063,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     !!arbitrum &&
     ((!!typedArbitrum && isAddressEqual(typedArbitrum, arbitrum)) ||
       arbitrumFromSession ||
-      (owners !== undefined &&
-        (owners.length === 0 ||
-          (isOwner && (owners.length === 1 || arbitrumThreshold.data === 1)))));
-  // A Safe not offered: say how to get the offer, once its threshold is known (or unreadable).
+      (isOwner && (owners!.length === 1 || arbitrumThreshold.data === 1)));
+  // Not offered: say how to get the offer, once a Safe's threshold is known (or unreadable).
   const combineHint =
     !offerCombine &&
-    !!owners?.length &&
+    owners !== undefined &&
     !(isOwner && arbitrumThreshold.isPending);
   // A tick counts only while it's offered and there's ARB to move: `delegate` moves the whole
   // balance, so with nothing movable the step would understate what it sends.
@@ -1486,9 +1485,11 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       >
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
         <span>
-          {isOwner
-            ? "This Safe has other signers."
-            : "This wallet is not a signer of this Safe."}{" "}
+          {owners?.length
+            ? isOwner
+              ? "This Safe has other signers. "
+              : "This wallet is not a signer of this Safe. "
+            : ""}
           To also delegate the ARB you hold to it, enter its address under
           &quot;Another Arbitrum One address…&quot;.
         </span>
