@@ -35,6 +35,16 @@ describe("pairingFrom", () => {
     expect(p.arbitrumSideOk).toBe(false);
   });
 
+  it("pairs a contract with its own address once each side names it", () => {
+    expect(pairing(ARB, ARB, ARB, ARB, false).status).toBe("paired");
+    expect(pairing(ARB, ARB, ARB, null, false)).toMatchObject({
+      status: "half",
+      arbitrumSideOk: true,
+      ethereumSideOk: false,
+    });
+    expect(pairing(ARB, ARB, null, ARB, false).status).toBe("broken");
+  });
+
   it("doesn't call it the same address when either side names someone else", () => {
     expect(pairing(ARB, ARB, OTHER, null).status).toBe("half");
     expect(pairing(ARB, ARB, null, OTHER).status).toBe("half");
@@ -108,6 +118,41 @@ describe("registrationPlan", () => {
       registrationPlan(pair, ARB).steps.map((s) => s.chain + ":" + s.state)
     ).toEqual(expected);
   });
+
+  it.each([
+    [
+      "names nobody",
+      pairing(ARB, ARB, null, null, false),
+      ["arbitrum:now", "ethereum:later"],
+    ],
+    [
+      "names another",
+      pairing(ARB, ARB, OTHER, null, false),
+      ["arbitrum:now", "ethereum:later"],
+    ],
+    [
+      "names itself on Arbitrum One",
+      pairing(ARB, ARB, ARB, null, false),
+      ["arbitrum:done", "ethereum:now"],
+    ],
+    [
+      "names itself on Ethereum",
+      pairing(ARB, ARB, null, ARB, false),
+      ["arbitrum:now", "ethereum:done"],
+    ],
+    [
+      "paired",
+      pairing(ARB, ARB, ARB, ARB, false),
+      ["arbitrum:done", "ethereum:done"],
+    ],
+  ] as const)(
+    "gives a contract paired with its own address both steps (%s)",
+    (_, pair, expected) => {
+      const plan = registrationPlan(pair, ARB);
+      expect(plan.steps.map((s) => s.chain + ":" + s.state)).toEqual(expected);
+      expect(plan).toMatchObject({ sameWallet: false, handover: true });
+    }
+  );
 
   it("requires handover consent only from the source wallet", () => {
     const pair = pairing(ARB, ETH, OTHER, null);

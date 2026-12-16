@@ -70,7 +70,10 @@ export function pairingFrom(input: {
   return { ...input, arbitrumSideOk, ethereumSideOk, status };
 }
 
-/** Only a wallet undoing its own pair can skip already satisfied sides. */
+/**
+ * Only a wallet undoing its own pair can skip already satisfied sides. That's a wallet that signs
+ * with its own key: a contract paired with its own address takes both steps, like any pair.
+ */
 export function registrationPlan(pair: Pairing | undefined, wallet: Address) {
   const steps: {
     chain: "arbitrum" | "ethereum";
@@ -80,6 +83,7 @@ export function registrationPlan(pair: Pairing | undefined, wallet: Address) {
   const removed = removing && !pair.arbitrumNames;
   const sameWallet =
     !!pair &&
+    pair.arbitrumSigns &&
     isAddressEqual(pair.arbitrum, wallet) &&
     isAddressEqual(pair.ethereum, wallet);
   if (pair && pair.status !== "same" && !removed) {
