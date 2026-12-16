@@ -53,7 +53,8 @@ export function PairingChoices({
     const value = draft.typed.trim();
     const invalid = value !== "" && !isAddress(value);
     const submit = () => {
-      if (!isAddress(value)) return;
+      // While a wallet prompt is open the pair stays the one it was opened for.
+      if (!isAddress(value) || actions.busy) return;
       draft.edit({ ...pair, [side]: getAddress(value) });
       draft.setChoosing(null);
       draft.setTyped("");
@@ -87,7 +88,7 @@ export function PairingChoices({
             type="submit"
             size="sm"
             data-testid={`${testId}-continue`}
-            disabled={!isAddress(value)}
+            disabled={!isAddress(value) || !!actions.busy}
           >
             Continue
           </Button>
@@ -235,7 +236,9 @@ export function PairingChoices({
     voters.push(option);
   };
   const holderSigns =
-    arbitrumIsWallet && signsWithOwnKey(draft.ownArbitrumCode.data);
+    arbitrumIsWallet &&
+    draft.ownArbitrumCode.isSuccess &&
+    signsWithOwnKey(draft.ownArbitrumCode.data);
   if (mode === "holder" && arbitrum) {
     if (holderSigns)
       addVoter({
@@ -250,13 +253,21 @@ export function PairingChoices({
             : [],
         sub: "It votes on Ethereum from itself.",
       });
-    else if (!claim.arbitrumNamesNow)
+    else if (!claim.arbitrumNamesNow && draft.ownArbitrumCode.isSuccess)
       addVoter({
         address: null,
         label: "None yet",
         tags: claim.arbitrumClaimFailed ? [] : [current],
         sub: "Its voting power isn't used on Ethereum.",
       });
+    // A contract with code on Ethereum too can name its own address there.
+    if (
+      !holderSigns &&
+      draft.ownArbitrumCode.isSuccess &&
+      draft.ownEthereumCode.isSuccess &&
+      !signsWithOwnKey(draft.ownEthereumCode.data)
+    )
+      addVoter({ address, label: "This address on Ethereum", tags: [] });
     if (claim.arbitrumNamesNow)
       addVoter({
         address: claim.arbitrumNamesNow,
@@ -285,13 +296,18 @@ export function PairingChoices({
     draft.setChoosing(null);
     draft.setTyped("");
     if (!arbitrum) return;
-    if (a && arbitrumIsWallet && isAddressEqual(a, address))
+    // The row already selected changes nothing, so a link's pair keeps its notice.
+    if (a ? !!ethereum && isAddressEqual(a, ethereum) : !ethereum) return;
+    // A wallet with its own key votes as itself. A contract naming its own address still has a step
+    // on each chain, so its pair is kept like any other.
+    if (a && holderSigns && isAddressEqual(a, address))
       return draft.selectOwn();
     draft.edit({ arbitrum, ethereum: a ?? "" });
   };
   const selectSource = (a: Address) => {
     draft.setChoosing(null);
     draft.setTyped("");
+    if (arbitrum && isAddressEqual(a, arbitrum)) return;
     if (isAddressEqual(a, address)) return draft.selectOwn();
     draft.edit({ arbitrum: a, ethereum: address });
   };
