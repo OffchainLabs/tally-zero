@@ -1299,38 +1299,69 @@ describe("pairing states", () => {
     });
   }
 
-  it("shows a broken pairing and what each side names", async () => {
+  it("says what each side names when an EOA this wallet names on Ethereum names another wallet", async () => {
     connect(VOTER);
     chain.l1.set(VOTER.toLowerCase(), ALICE);
     chain.l2.set(ALICE.toLowerCase(), OTHER);
     renderPage();
     expect(await status()).toBe("broken");
+    expect(regText("status")).toBe("Not named back");
+    // The EOA can still sign for this wallet on a proposal, as step 1's wait line says.
     await waitFor(() =>
       expect(todayText()).toMatch(
-        /This wallet names 0x\S+ on Ethereum, but 0x\S+ doesn't name it back on Arbitrum One, so its votes on Ethereum don't count on new proposals\./
+        /^TodayThis wallet names 0x\S+ on Ethereum, but 0x\S+ names another wallet on Arbitrum One, so votes from this wallet count only on proposals 0x\S+ signs for\.$/
       )
     );
     const current = await source(ALICE);
     expect(current.textContent).toMatch(
-      /CurrentDoesn't count today: it doesn't name this wallet back on Arbitrum One\./
+      /CurrentThis wallet names it on Ethereum, but it names another wallet on Arbitrum One, so votes count only on proposals it signs for\./
     );
+    expect(regText("step1-wait")).toMatch(/only on proposals 0x\S+ signs for/);
     expect(regElement("l2-claim").getAttribute("data-names")).toBe(OTHER);
-    expect(regElement("switch-arbitrum")).toBeTruthy();
+    // This wallet named the Arbitrum One side on Ethereum, which doesn't make that side its own:
+    // the page says what that side names and who can change it, and offers no replacement.
+    expect(regText("switch-arbitrum")).toMatch(/^Only 0x\S+ can send this/);
+    expect(queryRegElement("arbitrum-replaces")).toBeNull();
+    expect(regText("arbitrum-names-other")).toMatch(
+      /names 0x\S+ as its Ethereum address, not Connected wallet\. Only 0x\S+ can change that\.$/
+    );
   });
 
-  it("calls an EOA that signs for this address per proposal that, not broken, and points at step 1", async () => {
+  it("says votes from a wallet naming a Safe that names another wallet don't count", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), OTHER);
+    renderPage();
+    expect(await status()).toBe("broken");
+    await waitFor(() =>
+      expect(todayText()).toMatch(
+        /^TodayThis wallet names 0x\S+ on Ethereum, but 0x\S+ doesn't name it back on Arbitrum One, so its votes on Ethereum don't count on new proposals\.$/
+      )
+    );
+    expect((await source(SAFE)).textContent).toMatch(
+      /CurrentDoesn't count today: this wallet names it on Ethereum, but it doesn't name this wallet on Arbitrum One\./
+    );
+    expect(queryRegElement("arbitrum-replaces")).toBeNull();
+    expect(await findRegElement("arbitrum-names-other")).toBeTruthy();
+  });
+
+  it("says votes from a wallet naming an EOA that names nobody count only on proposals it signs for", async () => {
     connect(VOTER);
     chain.l1.set(VOTER.toLowerCase(), ALICE);
     renderPage();
     expect(await status()).toBe("signing");
-    expect(regText("status")).toBe("Signs per proposal");
-    // Its votes count only on proposals the EOA signs for, and Today says so.
+    expect(regText("status")).toBe("Needs a signature per proposal");
+    // Only this wallet's claim on Ethereum links them. Today says which chain each claim is on,
+    // and that the EOA's signature is still needed on each proposal.
     await waitFor(() =>
       expect(todayText()).toMatch(
-        /^TodayThis wallet votes on Ethereum with 0x\S+'s voting power: 5M ARB, but only on proposals 0x\S+ signs for\. Send 0x\S+ each proposal's signing link from the vote panel\. Once 0x\S+ names this wallet on Arbitrum One, no signature is needed\.$/
+        /^TodayThis wallet names 0x\S+ on Ethereum\. 0x\S+ names nobody on Arbitrum One, so votes from this wallet count only on proposals 0x\S+ signs for, with its voting power \(5M ARB\)\. Send 0x\S+ each proposal's signing link from the vote panel, or ask 0x\S+ to name this wallet on Arbitrum One\.$/
       )
     );
     expect(todayText()).not.toMatch(/don't count/);
+    expect((await source(ALICE)).textContent).toMatch(
+      /CurrentThis wallet names it on Ethereum\. It names nobody on Arbitrum One, so votes count only on proposals it signs for\./
+    );
     expect(stepState("arbitrum")).toBe("now");
     // Step 1's wait note agrees: until then the EOA signs per proposal.
     expect(regText("step1-wait")).toMatch(
@@ -1430,7 +1461,7 @@ describe("pairing states", () => {
     expect(queryRegElement("source")).toBeNull();
     expect(queryRegElement("voter")).toBeNull();
     expect(await findRegText("safe-handoff")).toMatch(
-      /^Next: connect .* from Safe\{Wallet\}/
+      /^Only .* can send this, from Safe\{Wallet\}/
     );
   });
 
@@ -1617,10 +1648,10 @@ describe("pairing states", () => {
     });
   });
 
-  it("says what a Safe's step 1 replaces, and to connect the Safe to do it", async () => {
+  it("says what a Safe names on Arbitrum One, and that only the Safe sends its step 1", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     renderPage({ arbitrum: SAFE, ethereum: OTHER });
-    await findRegElement("arbitrum-replaces");
+    await findRegElement("arbitrum-names-other");
     expect(await findRegElement("safe-handoff")).toBeTruthy();
     expect(queryRegElement("l2-submit")).toBeNull();
   });
@@ -1729,7 +1760,9 @@ describe("pairing states", () => {
     );
     const safe = await source(SAFE);
     await waitFor(() =>
-      expect(safe.textContent).toMatch(/Named this wallet5M ARB$/)
+      expect(safe.textContent).toMatch(
+        /Names this wallet on Arbitrum One5M ARB$/
+      )
     );
 
     fireEvent.click(safe);
