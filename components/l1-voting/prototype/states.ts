@@ -1,5 +1,6 @@
 // The states the /dev registration prototype can show, each as chain facts. The page under the
-// picker works out everything else itself.
+// picker works out everything else itself. Each label says which chain every claim is on: a claim on
+// Ethereum is the sender's own statement, and the address it names hasn't agreed to it.
 
 import type { Address } from "viem";
 
@@ -40,68 +41,91 @@ const named = (on: Side, by: Address, names: Address, daysAgo?: number) => ({
 });
 
 export const STATES: PrototypeState[] = [
-  { id: "nobody", label: "Names nobody", wallet: WALLET, claims: [] },
+  {
+    id: "nobody",
+    label: "Names nobody on either chain",
+    wallet: WALLET,
+    claims: [],
+  },
   {
     id: "named-by-safe",
-    label: "A Safe named this wallet",
+    label: "A Safe names this wallet on Arbitrum One",
     wallet: WALLET,
     claims: [named("arbitrum", SAFE, WALLET)],
   },
   {
     id: "paired",
-    label: "Paired with a Safe",
+    label:
+      "Paired: a Safe names this wallet on Arbitrum One, and this wallet names it on Ethereum",
     wallet: WALLET,
     claims: [named("arbitrum", SAFE, WALLET), named("ethereum", WALLET, SAFE)],
   },
   {
     id: "not-named-back",
-    label: "Names an address that doesn't name it back",
+    label:
+      "Names an address on Ethereum that names another wallet on Arbitrum One",
     wallet: WALLET,
     claims: [named("ethereum", WALLET, OTHER), named("arbitrum", OTHER, VOTER)],
   },
   {
     id: "signing",
-    label: "Names an address that signs for each proposal",
+    label: "Names an address on Ethereum that names nobody on Arbitrum One",
     wallet: WALLET,
     claims: [named("ethereum", WALLET, OTHER)],
   },
   {
     id: "names-voter",
-    label: "Named another Ethereum wallet",
+    label: "Names another Ethereum wallet on Arbitrum One",
     wallet: WALLET,
     claims: [named("arbitrum", WALLET, VOTER)],
   },
   {
     id: "safe-nobody",
-    label: "Connected as a Safe that names nobody",
+    label: "Connected as a Safe that names nobody on Arbitrum One",
     wallet: SAFE,
     claims: [],
   },
   {
     id: "safe-waiting",
-    label: "Connected as a Safe, step 1 done yesterday",
+    label:
+      "Connected as a Safe that named this wallet on Arbitrum One yesterday",
     wallet: SAFE,
     claims: [named("arbitrum", SAFE, WALLET, 1)],
   },
   {
     id: "contract-self",
-    label: "A Safe on both chains pairing with its own address",
+    label: "A Safe on both chains that names its own address on Arbitrum One",
     wallet: SAFE_BOTH,
     on: "ethereum",
     claims: [named("arbitrum", SAFE_BOTH, SAFE_BOTH, 10)],
   },
   {
     id: "link",
-    label: "A pair from a link",
+    label: "A link to a pair: the Safe names this wallet on Arbitrum One",
     wallet: WALLET,
     claims: [named("arbitrum", SAFE, WALLET)],
     link: { arbitrum: SAFE, ethereum: WALLET },
   },
   {
     id: "link-other",
-    label: "A link with neither side this wallet",
+    label:
+      "A link to a pair with neither side this wallet, nothing named on either chain",
     wallet: WALLET,
     claims: [],
+    link: { arbitrum: SAFE, ethereum: VOTER },
+  },
+  {
+    id: "named-on-ethereum",
+    label: "Connected as a Safe that another wallet names on Ethereum",
+    wallet: SAFE,
+    claims: [named("ethereum", VOTER, SAFE)],
+  },
+  {
+    id: "link-named-on-ethereum",
+    label:
+      "Connected as a Safe, from a link to a wallet that names it on Ethereum",
+    wallet: SAFE,
+    claims: [named("ethereum", VOTER, SAFE)],
     link: { arbitrum: SAFE, ethereum: VOTER },
   },
   {
