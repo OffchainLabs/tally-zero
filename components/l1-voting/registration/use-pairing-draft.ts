@@ -23,8 +23,8 @@ type Draft = Pair & { fromLink?: true };
  * name any address, so the list stays short.
  */
 export const NAMED_BY_SHOWN = 3;
-/** The tag on a source that named this wallet as its Ethereum address. */
-export const NAMED_THIS_WALLET = "Named this wallet";
+/** The tag on a source that names this wallet as its Ethereum address, a claim on Arbitrum One. */
+export const NAMED_THIS_WALLET = "Names this wallet on Arbitrum One";
 
 const asAddress = (value: string | null | undefined): Address | null =>
   value && isAddress(value) ? getAddress(value) : null;
