@@ -680,7 +680,9 @@ describe("pairing states", () => {
     const safe = await source(SAFE);
     expect(safe.getAttribute("aria-checked")).toBe("false");
     await waitFor(() =>
-      expect(safe.textContent).toMatch(/Named this wallet.*5M ARB$/)
+      expect(safe.textContent).toMatch(
+        /Names this wallet on Arbitrum One.*5M ARB$/
+      )
     );
     expect(queryRegElement("l1-submit")).toBeNull();
 
@@ -753,7 +755,10 @@ describe("pairing states", () => {
     expect(regElement("l2-claim").getAttribute("data-names")).toBe(VOTER);
     // Step 1 done: step 2 now says which wallet does it.
     expect(regText("switch-ethereum")).toMatch(
-      new RegExp(`Next: connect ${VOTER} on Ethereum\\.`, "i")
+      new RegExp(
+        `Only ${VOTER} can send this, on Ethereum\\. If it's your wallet, switch to it\\.`,
+        "i"
+      )
     );
     // The pair is kept for the switch to the Ethereum wallet.
     expect(
@@ -933,12 +938,16 @@ describe("pairing states", () => {
     }
   );
 
-  it("asks only the wallet that sends step 1 to confirm what it replaces", async () => {
+  it("tells another wallet what the Arbitrum One side names, not what its step 1 would replace", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     renderPage({ arbitrum: SAFE, ethereum: OTHER });
     await findRegElement("safe-handoff");
-    expect(regText("arbitrum-replaces")).toContain(VOTER);
+    expect(queryRegElement("arbitrum-replaces")).toBeNull();
     expect(queryRegElement("arbitrum-replace-confirm")).toBeNull();
+    expect(regText("arbitrum-names-other")).toMatch(
+      /^On Arbitrum One, 0x\S+ names 0x\S+ as its Ethereum address, not 0x\S+\. Only 0x\S+ can change that\.$/
+    );
+    expect(regText("arbitrum-names-other")).toContain(VOTER.slice(-4));
   });
 
   it("prints in full the Arbitrum One address step 2's button names", async () => {
