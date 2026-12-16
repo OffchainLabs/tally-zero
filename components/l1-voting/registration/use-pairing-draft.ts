@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
+import {
+  type Address,
+  getAddress,
+  isAddress,
+  isAddressEqual,
+  zeroAddress,
+} from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
@@ -11,7 +17,7 @@ import {
   useClaim,
   useL1Pairing,
 } from "@/hooks/use-l1-pairing";
-import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
+import { registrationHref, signsWithOwnKey } from "@/lib/l1-voting/pairing";
 import { type PinnedDeployment } from "@/lib/l1-voting/trust";
 
 type Pair = { arbitrum: string; ethereum: string };
@@ -242,6 +248,15 @@ export function usePairingDraft(deployment: PinnedDeployment) {
 
   const arbitrum = asAddress(pair?.arbitrum);
   const ethereum = asAddress(pair?.ethereum);
+  // While editing, the old address is still in the draft. Zero means removal, not a wallet.
+  const shareHref =
+    !choosing &&
+    arbitrum &&
+    ethereum &&
+    arbitrum !== zeroAddress &&
+    ethereum !== zeroAddress
+      ? registrationHref({ arbitrum, ethereum }, pathname)
+      : null;
   const restorable =
     beforeChange && userPair === beforeChange.changed ? beforeChange : null;
   const {
@@ -368,6 +383,7 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     choose,
     arbitrum,
     ethereum,
+    shareHref,
     pairKey,
     confirmation,
     setConfirmation,
