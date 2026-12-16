@@ -14,6 +14,7 @@ import { L1ProposalVoters } from "@/components/proposal/L1ProposalVoters";
 import { ProposalPageError } from "@/components/proposal/ProposalPageError";
 import { ProposalPageSkeleton } from "@/components/proposal/ProposalPageSkeleton";
 import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { GovernorBadge } from "@/components/ui/GovernorBadge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
 import {
@@ -73,8 +74,9 @@ function isLogRangeCap(error: Error): boolean {
  * The detail page of a proposal on the L1 voting governor. Tallies, voters and
  * stages come from the indexer; the proposal's text and actions are read from
  * its ProposalCreated event through the user's own Ethereum RPC and checked
- * against the proposal id, so a wrong description from the indexer cannot
- * misstate what a proposal does. Voting stays disabled until that check passes.
+ * against the proposal id. Until that check passes the page shows the
+ * indexer's text and voting stays disabled; once it passes, the text shown is
+ * Ethereum's, whatever the indexer says.
  */
 export function L1ProposalPage({
   proposalId,
@@ -91,20 +93,29 @@ export function L1ProposalPage({
     data: deployment,
     isLoading,
     error: deploymentError,
+    refetch: refetchDeployment,
   } = useL1VotingDeployment();
   if (isLoading) return <ProposalPageSkeleton />;
   // A deployment that couldn't be loaded or checked isn't "no pin": the page stops rather than
   // trusting the link's governor.
-  if (deploymentError)
+  if (deploymentError instanceof DeploymentCheckError)
     return (
       <ProposalPageError
         title="L1 voting is paused"
-        message={
-          deploymentError instanceof DeploymentCheckError
-            ? DEPLOYMENT_CHECK_FAILED
-            : `Couldn't check the L1 voting contracts on Ethereum: ${deploymentError.message}`
-        }
+        message={DEPLOYMENT_CHECK_FAILED}
       />
+    );
+  if (deploymentError)
+    return (
+      <div className="space-y-3">
+        <ProposalPageError
+          title="Failed to load proposal"
+          message={`Couldn't check the L1 voting contracts on Ethereum: ${deploymentError.message}`}
+        />
+        <Button variant="outline" onClick={() => void refetchDeployment()}>
+          Try again
+        </Button>
+      </div>
     );
   if (deployment && !addressesEqual(governorAddress, deployment.governor)) {
     return (
@@ -164,12 +175,15 @@ function L1ProposalPageBody({
     deployment,
     waitForHint ? undefined : (entry?.createdAtBlock ?? null)
   );
+  // No check runs without a pinned deployment.
+  const checking = !!deployment && verification.isPending;
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
   // vote panel uses the indexer only to suggest delegates, so a delegate can vote while it is down.
   const view = l1ProposalView({
     proposalId,
     entry,
+    indexerError: error,
     onChain,
     verified: verification.data?.proposal,
     verifyError: verification.isError ? verification.error.message : null,
@@ -232,6 +246,14 @@ function L1ProposalPageBody({
               proposal&apos;s own, read from its creation transaction.
             </p>
           ) : null}
+          {checking ? (
+            <p
+              data-testid="l1-proposal-checking"
+              className="text-xs text-muted-foreground"
+            >
+              Not yet confirmed on Ethereum: the text below is from the indexer.
+            </p>
+          ) : null}
           {view.fromChainOnly ? (
             <p
               data-testid="l1-proposal-indexer-down"
@@ -241,6 +263,14 @@ function L1ProposalPageBody({
               Ethereum alone; tallies, voters and stages are unavailable. Voting
               still works: the vote panel reads Ethereum and Arbitrum One
               directly.
+            </p>
+          ) : !entry && !isLoading ? (
+            <p
+              data-testid="l1-proposal-not-indexed"
+              className="text-sm text-muted-foreground"
+            >
+              The indexer has not recorded this proposal yet, so tallies, voters
+              and stages may be incomplete.
             </p>
           ) : null}
           {view.mismatch ? (
@@ -286,6 +316,7 @@ function L1ProposalPageBody({
             governorAddress={governorAddress}
             deployment={deployment}
             blockedReason={view.voteBlocked}
+            blockedPending={checking}
           />
         </div>
 

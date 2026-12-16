@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -53,14 +53,17 @@ vi.mock("@/components/l1-voting/L1VotePanel", () => ({
   L1VotePanel: ({
     proposalId,
     blockedReason,
+    blockedPending,
   }: {
     proposalId: string;
     blockedReason?: string | null;
+    blockedPending?: boolean;
   }) => (
     <div
       data-testid="l1-vote-panel"
       data-proposal-id={proposalId}
       data-blocked-reason={blockedReason ?? ""}
+      data-blocked-pending={String(!!blockedPending)}
     />
   ),
 }));
@@ -222,6 +225,7 @@ describe("ProposalPage for an L1 voting proposal", () => {
     );
     expect(html).toContain("Recover the bridge");
     expect(html).toContain("Move funds back.");
+    expect(html).not.toContain('data-testid="l1-proposal-checking"');
   });
 
   it("states the locked snapshot block and what it means", () => {
@@ -283,6 +287,90 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(html).toContain('data-blocked-reason=""');
   });
 
+  it("labels the indexer's text as not yet confirmed while the Ethereum check runs", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        entry: {
+          ...l1Proposal().entry!,
+          description: "# Harmless housekeeping\n\nNothing to see.",
+        },
+      })
+    );
+    mocks.verification = {
+      data: undefined,
+      isError: false,
+      isPending: true,
+      error: null,
+    };
+    const checking = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(checking).toContain('data-testid="l1-proposal-checking"');
+    expect(checking).toContain(
+      "Not yet confirmed on Ethereum: the text below is from the indexer."
+    );
+    expect(checking).toContain("Nothing to see.");
+    // The vote panel shows the check as loading, not as a stop.
+    expect(checking).toContain('data-blocked-pending="true"');
+
+    // A failed check says so in its own line instead.
+    mocks.verification = {
+      data: undefined,
+      isError: true,
+      isPending: false,
+      error: new Error("HTTP request failed. Status: 429"),
+    };
+    const failed = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+    expect(failed).toContain('data-testid="l1-proposal-unverified"');
+    expect(failed).not.toContain('data-testid="l1-proposal-checking"');
+    expect(failed).toContain('data-blocked-pending="false"');
+  });
+
+  it("disables voting in the panel until Ethereum confirms the proposal", () => {
+    mocks.verification = {
+      data: undefined,
+      isError: false,
+      isPending: true,
+      error: null,
+    };
+    expect(renderPage(`eip155:1337:${L1_GOVERNOR}`)).toContain(
+      'data-blocked-reason="Checking the proposal&#x27;s content on Ethereum…"'
+    );
+
+    mocks.verification = {
+      data: undefined,
+      isError: true,
+      isPending: false,
+      error: new Error("HTTP request failed. Status: 429"),
+    };
+    expect(renderPage(`eip155:1337:${L1_GOVERNOR}`)).toContain(
+      'data-blocked-reason="Could not confirm this proposal&#x27;s content on Ethereum (HTTP request failed. Status: 429), so voting is disabled."'
+    );
+  });
+
+  it.each([
+    [
+      "says the indexer is down only when its request failed",
+      { error: "Governance indexer request failed: 502" },
+      "l1-proposal-indexer-down",
+    ],
+    [
+      "says the indexer has not recorded a proposal it answered no entry for",
+      {},
+      "l1-proposal-not-indexed",
+    ],
+    [
+      "says nothing about the indexer while its first request is pending",
+      { isLoading: true },
+      null,
+    ],
+  ])("with no indexer entry, %s", (_, over, shown) => {
+    mocks.useL1Proposal.mockReturnValue(l1Proposal({ entry: null, ...over }));
+    const html = renderPage(`eip155:1337:${L1_GOVERNOR}`);
+
+    expect(html).toContain('data-testid="l1-proposal-verified"');
+    for (const id of ["l1-proposal-indexer-down", "l1-proposal-not-indexed"])
+      expect(html.includes(`data-testid="${id}"`)).toBe(id === shown);
+  });
+
   it("refuses a governor in the link that is not the pinned one, before reading or registering it", () => {
     const html = renderPage(`eip155:1337:${FOREIGN_GOVERNOR}`);
 
@@ -324,20 +412,35 @@ describe("ProposalPage for an L1 voting proposal", () => {
 
     expect(html).toContain("L1 voting is paused");
     expect(html).toContain("don&#x27;t match what your Ethereum RPC reports");
+    expect(html).not.toContain("Try again");
     expect(html).not.toContain('data-testid="l1-vote-panel"');
     expect(mocks.useL1Proposal).not.toHaveBeenCalled();
   });
 
   it("stops when the deployment can't be loaded, rather than reading the link's governor", () => {
+    const refetch = vi.fn();
     mocks.deployment = {
       data: undefined,
       isLoading: false,
       error: new Error("RPC down"),
+      refetch,
     };
     const html = renderPage(`eip155:1337:${FOREIGN_GOVERNOR}`);
 
-    expect(html).toContain("RPC down");
+    // A failed read is not a pause: it says what failed and can be tried again.
+    expect(html).toContain(
+      "Couldn&#x27;t check the L1 voting contracts on Ethereum: RPC down"
+    );
+    expect(html).not.toContain("L1 voting is paused");
     expect(mocks.useL1Proposal).not.toHaveBeenCalled();
+
+    try {
+      const { getByRole } = render(<ProposalPage proposalId="42" />);
+      fireEvent.click(getByRole("button", { name: "Try again" }));
+      expect(refetch).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+    }
   });
 
   it("with no pinned deployment, reads the link's governor as before", () => {
