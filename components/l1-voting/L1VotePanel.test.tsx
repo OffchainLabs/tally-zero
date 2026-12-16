@@ -834,7 +834,7 @@ describe("which delegate", () => {
     ]);
     expect(voteText("suggested")).toMatch(
       new RegExp(
-        `^The indexer says ${DELEGATE} named this address as its Ethereum address\\.`
+        `^The indexer says ${DELEGATE} named this address as its Ethereum address on Arbitrum One\\.`
       )
     );
     expect(voteText("suggested-note")).toMatch(
