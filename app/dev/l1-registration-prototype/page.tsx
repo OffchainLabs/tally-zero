@@ -1,7 +1,9 @@
 import { notFound } from "next/navigation";
+import { Suspense } from "react";
 
 import { env } from "@/env";
 
+import { L1RegistrationSkeleton } from "@/components/l1-voting/L1Registration";
 import { RegistrationPrototype } from "@/components/l1-voting/prototype/RegistrationPrototype";
 import type { Metadata } from "next";
 
@@ -16,5 +18,10 @@ export const metadata: Metadata = {
  */
 export default function L1RegistrationPrototypePage() {
   if (env.VERCEL_ENV === "production") notFound();
-  return <RegistrationPrototype />;
+  return (
+    // Link states put a pair in ?arbitrum= and ?ethereum=, which the page reads.
+    <Suspense fallback={<L1RegistrationSkeleton />}>
+      <RegistrationPrototype />
+    </Suspense>
+  );
 }

@@ -8,6 +8,9 @@ vi.mock("@/env", () => ({ env: mocks.env }));
 vi.mock("@/components/l1-voting/prototype/RegistrationPrototype", () => ({
   RegistrationPrototype: () => null,
 }));
+vi.mock("@/components/l1-voting/L1Registration", () => ({
+  L1RegistrationSkeleton: () => null,
+}));
 
 import { RegistrationPrototype } from "@/components/l1-voting/prototype/RegistrationPrototype";
 
@@ -32,7 +35,7 @@ describe("prototype page production gate", () => {
     (value) => {
       if (value) mocks.env.VERCEL_ENV = value;
       const element = L1RegistrationPrototypePage();
-      expect(element.type).toBe(RegistrationPrototype);
+      expect(element.props.children.type).toBe(RegistrationPrototype);
     }
   );
 });
