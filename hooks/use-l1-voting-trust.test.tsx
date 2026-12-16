@@ -10,14 +10,21 @@ import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hashProposal, ProposalNotFoundError } from "@/lib/l1-voting/proposal";
-import type { PinnedDeployment } from "@/lib/l1-voting/trust";
+import {
+  DeploymentCheckError,
+  type PinnedDeployment,
+} from "@/lib/l1-voting/trust";
 
-import { useVerifiedProposal } from "./use-l1-voting-trust";
+import {
+  useL1VotingDeployment,
+  useVerifiedProposal,
+} from "./use-l1-voting-trust";
 
 const mocks = vi.hoisted(() => ({
   verifyProposal: vi.fn(),
+  loadDeployment: vi.fn(),
   settings: { l1ChunkSize: 1_000, isHydrated: true },
-  l1: {},
+  l1: {} as object | undefined,
 }));
 vi.mock("wagmi", () => ({ usePublicClient: () => mocks.l1 }));
 vi.mock("@/hooks/use-rpc-settings", () => ({
@@ -26,6 +33,10 @@ vi.mock("@/hooks/use-rpc-settings", () => ({
 vi.mock("@/lib/l1-voting/proposal", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/l1-voting/proposal")>()),
   verifyProposal: mocks.verifyProposal,
+}));
+vi.mock("@/lib/l1-voting/trust", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/l1-voting/trust")>()),
+  loadDeployment: mocks.loadDeployment,
 }));
 
 const deployment = {
@@ -65,6 +76,45 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+describe("useL1VotingDeployment", () => {
+  const mountDeployment = () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retryDelay: 0 } },
+    });
+    return renderHook(() => useL1VotingDeployment(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+  };
+
+  it("says at once that the chain disagrees with the pin, without retrying", async () => {
+    mocks.loadDeployment.mockRejectedValue(
+      new DeploymentCheckError(["rollup: pinned A, chain says B"])
+    );
+    const { result } = mountDeployment();
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error).toBeInstanceOf(DeploymentCheckError);
+    expect(mocks.loadDeployment).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a read that failed three times", async () => {
+    mocks.loadDeployment.mockRejectedValue(new Error("fetch failed"));
+    const { result } = mountDeployment();
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(mocks.loadDeployment).toHaveBeenCalledTimes(4);
+  });
+
+  it("waits for an L1 client", async () => {
+    mocks.l1 = undefined;
+    mocks.loadDeployment.mockResolvedValue(null);
+    const { result } = mountDeployment();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.loadDeployment).not.toHaveBeenCalled();
+    expect(result.current.isPending).toBe(true);
+  });
+});
 
 it("passes the indexer's creation block and the L1 block range to the check", async () => {
   mocks.settings.l1ChunkSize = 2_000;
@@ -259,7 +309,7 @@ describe("with the real check against an RPC that lags the indexer", () => {
       ranges,
       getBlockNumber: async () =>
         BigInt(heads[Math.min(reads++, heads.length - 1)]!),
-      // The governor's state(id): it knows every id here
+      // The governor's proposalSnapshot(id): it knows every id here
       readContract: async () => 1,
       getContractEvents: async ({
         fromBlock,

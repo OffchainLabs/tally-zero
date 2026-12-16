@@ -84,6 +84,7 @@ describe("l1ProposalView", () => {
     l1ProposalView({
       proposalId: "7",
       entry,
+      indexerError: null,
       onChain: { state: 1 },
       verified,
       verifyError: null,
@@ -113,13 +114,26 @@ describe("l1ProposalView", () => {
   });
 
   it("stands on Ethereum alone when the indexer is unreachable", () => {
-    expect(view({ entry: null })).toMatchObject({
+    expect(
+      view({
+        entry: null,
+        indexerError: "Governance indexer request failed: 502",
+      })
+    ).toMatchObject({
       fromChainOnly: true,
       verified: true,
       description: "# Recover the bridge",
       snapshotBlock: 110,
       quorum: null,
       voteBlocked: null,
+    });
+  });
+
+  it("does not take a proposal the indexer hasn't recorded yet for the indexer being down", () => {
+    expect(view({ entry: null })).toMatchObject({
+      fromChainOnly: false,
+      verified: true,
+      description: "# Recover the bridge",
     });
   });
 

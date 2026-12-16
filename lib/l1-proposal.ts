@@ -89,7 +89,7 @@ export interface L1ProposalView {
   snapshotBlock: number;
   snapshotLocked: boolean;
   quorum: string | null;
-  /** The indexer was unreachable: shown from Ethereum alone, without tallies or stages. */
+  /** The indexer's request failed: shown from Ethereum alone, without tallies or stages. */
   fromChainOnly: boolean;
   /** The text and actions were read from Ethereum and hash to the proposal id. */
   verified: boolean;
@@ -107,6 +107,7 @@ export interface L1ProposalView {
 export function l1ProposalView({
   proposalId,
   entry,
+  indexerError,
   onChain,
   verified,
   verifyError,
@@ -122,6 +123,7 @@ export function l1ProposalView({
     | "snapshotLocked"
     | "quorum"
   > | null;
+  indexerError: string | null;
   onChain: { state?: number; snapshotBlock?: number; snapshotLocked?: boolean };
   verified: { description: string; startBlock: bigint } | undefined;
   verifyError: string | null;
@@ -145,7 +147,7 @@ export function l1ProposalView({
       Number(verified?.startBlock ?? 0),
     snapshotLocked: onChain.snapshotLocked ?? Boolean(entry?.snapshotLocked),
     quorum: entry?.quorum ?? null,
-    fromChainOnly: !entry,
+    fromChainOnly: !entry && indexerError !== null,
     verified: !!verified && !mismatch,
     mismatch,
     // A differing indexer description only warns: the page already shows Ethereum's text, which is
