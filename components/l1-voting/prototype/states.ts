@@ -45,14 +45,14 @@ export const STATES: PrototypeState[] = [
   {
     id: "nobody",
     name: "No claims",
-    label: "This wallet names nobody on either chain.",
+    label: "Wallet A has made no claims on either chain.",
     wallet: WALLET,
     claims: [],
   },
   {
     id: "named-by-safe",
-    name: "Named by a Safe",
-    label: "A Safe names this wallet on Arbitrum One.",
+    name: "Chosen by a Safe",
+    label: "On Arbitrum One, a Safe chose Wallet A to cast its votes.",
     wallet: WALLET,
     claims: [named("arbitrum", SAFE, WALLET)],
   },
@@ -60,7 +60,7 @@ export const STATES: PrototypeState[] = [
     id: "paired",
     name: "Paired with a Safe",
     label:
-      "A Safe names this wallet on Arbitrum One. The wallet names the Safe back on Ethereum.",
+      "On Arbitrum One, the Safe chose Wallet A to vote. On Ethereum, Wallet A chose the Safe as its source of voting power.",
     wallet: WALLET,
     claims: [named("arbitrum", SAFE, WALLET), named("ethereum", WALLET, SAFE)],
   },
@@ -68,7 +68,7 @@ export const STATES: PrototypeState[] = [
     id: "not-named-back",
     name: "Not named back",
     label:
-      "This wallet names a holder on Ethereum. The holder names a different wallet on Arbitrum One.",
+      "On Ethereum, Wallet A wants to use Wallet B’s voting power. On Arbitrum One, Wallet B chose Wallet C to vote instead.",
     wallet: WALLET,
     claims: [named("ethereum", WALLET, OTHER), named("arbitrum", OTHER, VOTER)],
   },
@@ -76,44 +76,47 @@ export const STATES: PrototypeState[] = [
     id: "signing",
     name: "Signature per vote",
     label:
-      "This wallet names a holder on Ethereum. The holder names nobody on Arbitrum One.",
+      "On Ethereum, Wallet A wants to use Wallet B’s voting power. Wallet B hasn’t chosen a voting wallet on Arbitrum One, so it must sign for each proposal.",
     wallet: WALLET,
     claims: [named("ethereum", WALLET, OTHER)],
   },
   {
     id: "names-voter",
-    name: "Another voter",
-    label: "This wallet names another Ethereum wallet on Arbitrum One.",
+    name: "Chose Wallet C",
+    label:
+      "On Arbitrum One, Wallet A chose Wallet C to cast its votes on Ethereum.",
     wallet: WALLET,
     claims: [named("arbitrum", WALLET, VOTER)],
   },
   {
     id: "safe-nobody",
     name: "Safe with no claims",
-    label: "The connected Safe names nobody on Arbitrum One.",
+    label: "The connected Safe hasn’t chosen a voting wallet on Arbitrum One.",
     wallet: SAFE,
     claims: [],
   },
   {
     id: "safe-waiting",
-    name: "Named yesterday",
-    label: "The connected Safe named a wallet on Arbitrum One yesterday.",
+    name: "Chose A yesterday",
+    label:
+      "Yesterday on Arbitrum One, the connected Safe chose Wallet A to cast its votes.",
     wallet: SAFE,
     claims: [named("arbitrum", SAFE, WALLET, 1)],
   },
   {
     id: "contract-self",
-    name: "Safe names itself",
+    name: "Safe chose itself",
     label:
-      "The Safe exists on both chains and names its own address on Arbitrum One.",
+      "The Safe exists on both chains. On Arbitrum One, it chose its own address to vote on Ethereum.",
     wallet: SAFE_BOTH,
     on: "ethereum",
     claims: [named("arbitrum", SAFE_BOTH, SAFE_BOTH, 10)],
   },
   {
     id: "link",
-    name: "Link to this wallet",
-    label: "The Safe in the link names this wallet on Arbitrum One.",
+    name: "Link to Wallet A",
+    label:
+      "You’re connected as Wallet A. On Arbitrum One, the Safe in the link chose Wallet A to cast its votes.",
     wallet: WALLET,
     claims: [named("arbitrum", SAFE, WALLET)],
     link: { arbitrum: SAFE, ethereum: WALLET },
@@ -122,7 +125,7 @@ export const STATES: PrototypeState[] = [
     id: "link-other",
     name: "Unrelated pair",
     label:
-      "Neither address in the link is this wallet. Neither has made a claim on either chain.",
+      "You’re connected as Wallet A. The link is for a Safe and Wallet C. Neither has made a claim on either chain.",
     wallet: WALLET,
     claims: [],
     link: { arbitrum: SAFE, ethereum: VOTER },
@@ -130,14 +133,16 @@ export const STATES: PrototypeState[] = [
   {
     id: "named-on-ethereum",
     name: "Named on Ethereum",
-    label: "Another wallet names the connected Safe on Ethereum.",
+    label:
+      "On Ethereum, Wallet C wants to use the connected Safe’s voting power. The Safe hasn’t chosen Wallet C on Arbitrum One.",
     wallet: SAFE,
     claims: [named("ethereum", VOTER, SAFE)],
   },
   {
     id: "link-named-on-ethereum",
     name: "Link to this Safe",
-    label: "The wallet in the link names the connected Safe on Ethereum.",
+    label:
+      "The link is for the connected Safe and Wallet C. Only Wallet C has made a claim, naming the Safe on Ethereum.",
     wallet: SAFE,
     claims: [named("ethereum", VOTER, SAFE)],
     link: { arbitrum: SAFE, ethereum: VOTER },

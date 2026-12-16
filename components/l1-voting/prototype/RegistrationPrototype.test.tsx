@@ -174,11 +174,14 @@ describe("registration prototype", () => {
     fireEvent.change(picker, { target: { value: "paired" } });
     await waitFor(() => expect(status()).toBe("paired"));
     expect(paired.getAttribute("aria-checked")).toBe("true");
-    expect(paired.textContent).toMatch(/Safe → Wallet.*Wallet → Safe/);
+    expect(paired.textContent).toMatch(/Safe → Wallet A.*Wallet A → Safe/);
 
     fireEvent.keyDown(paired, { key: "ArrowDown" });
     await waitFor(() => expect(status()).toBe("broken"));
     expect(picker.value).toBe("not-named-back");
+    expect(
+      screen.getByTestId("proto-state-not-named-back").textContent
+    ).toMatch(/Wallet B → Wallet C.*Wallet A → Wallet B/);
     expect(mixed.getAttribute("aria-pressed")).toBe("true");
   });
 
