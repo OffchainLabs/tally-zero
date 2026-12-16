@@ -1751,6 +1751,29 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(queryVoteElement("power")).toBeNull();
   });
 
+  it("shows every step of the link done once its voter has voted", async () => {
+    voterState(OTHER_ACCOUNT).voted = true;
+    // It names another Ethereum address now, which would warn before signing.
+    mocks.l2Claimed.mockResolvedValue(addr(0xe1));
+    window.history.replaceState(
+      null,
+      "",
+      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
+    );
+    renderPanel();
+    expect(await findVoteText("blocked")).toMatch(/^Already voted/);
+    await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(VOTER));
+    await act(async () => {});
+    expect(
+      [...voteElement("signing-steps").querySelectorAll("li")].map((li) =>
+        li.getAttribute("data-state")
+      )
+    ).toEqual(["done", "done", "done"]);
+    expect(queryVoteElement("sign-overrides")).toBeNull();
+    expect(queryVoteElement("authorize-check")).toBeNull();
+    expect(queryVoteElement("submit")).toBeNull();
+  });
+
   describe("when the delegate names another Ethereum address on Arbitrum One now", () => {
     const NAMED = addr(0xe1);
     const openLink = () =>
@@ -1779,6 +1802,33 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       ).toEqual([NAMED, OTHER_ACCOUNT, NAMED]);
       // With step 2, where the cost of signing is stated.
       expect(warning.closest("li")?.getAttribute("data-state")).toBe("now");
+    });
+
+    it("drops the warning once the delegate has signed and submitted", async () => {
+      mocks.l2Claimed.mockResolvedValue(NAMED);
+      mocks.waitForTransactionReceipt.mockImplementation(async ({ hash }) =>
+        mine(hash, OTHER_ACCOUNT)
+      );
+      openLink();
+      renderPanel();
+      await findVoteElement("sign-overrides");
+      await voteWhenReady();
+      await findVoteElement("authorized");
+      await settled();
+      expect(queryVoteElement("sign-overrides")).toBeNull();
+    });
+
+    it("shows no warning once the delegate's part is on chain", async () => {
+      mocks.l2Claimed.mockResolvedValue(NAMED);
+      Object.assign(voterState(OTHER_ACCOUNT), {
+        votesProven: true,
+        registered: true,
+      });
+      openLink();
+      renderPanel();
+      await findVoteElement("authorized");
+      await settled();
+      expect(queryVoteElement("sign-overrides")).toBeNull();
     });
   });
 
@@ -1895,7 +1945,7 @@ describe("before the snapshot locks", () => {
       CONTRACT_CODE,
       null,
       "warn",
-      /is a contract, so it can't sign.*A pairing takes about 7 days to count on Ethereum \(up to 14 if confirmation is delayed\)\. Pair within 3 days of this proposal's creation/,
+      /is a contract, so it can't sign\. On Arbitrum One it has to name this address as its Ethereum address\. A pairing made now applies to later proposals, not this one\.$/,
     ],
     [
       "a contract that names another address",
@@ -1922,9 +1972,8 @@ describe("before the snapshot locks", () => {
       const readiness = await findVoteElement("readiness");
       expect(readiness.getAttribute("data-tone")).toBe(tone);
       expect(readiness.textContent).toMatch(text);
-      expect(!!screen.queryByText("Pair on Arbitrum One")).toBe(
-        tone === "warn"
-      );
+      // Past the snapshot block, a pairing made now can't count for this proposal.
+      expect(screen.queryByText("Pair on Arbitrum One")).toBeNull();
     }
   );
 
