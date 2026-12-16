@@ -373,6 +373,18 @@ describe("readLaterVote: an EOA delegate voting from its own address", () => {
     expect(voteSteps(vote)).toEqual(["sign", "proofs", "claim", "vote"]);
   });
 
+  it("makes every Ethereum read at the head it returns", async () => {
+    const reads = vi.spyOn(l1, "readContract");
+    try {
+      expect(ready(await read()).head).toBe(BigInt(100));
+      expect(reads).toHaveBeenCalled();
+      for (const [args] of reads.mock.calls)
+        expect(args.blockNumber, String(args.functionName)).toBe(BigInt(100));
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
   it("skips what is already proven and claimed", async () => {
     chain.provenVotes = BigInt(5);
     chain.registered = DELEGATE;
@@ -553,6 +565,30 @@ describe("transactions", () => {
       "claimL1AddressBySig",
     ]);
     expect(inner[1]!.args).toEqual([ASSERTION, DELEGATE, DELEGATE, signature]);
+  });
+
+  it("lets only the shared DelegateMapping root fail in a bundle, since anyone may prove it first", async () => {
+    chain.l2Claim = VOTER;
+    const tx = proofTransaction(
+      deployment,
+      ready(await read(DELEGATE, VOTER)),
+      DELEGATE,
+      VOTER
+    )!;
+    const {
+      args: [calls],
+    } = decodeFunctionData({ abi: multicall3Abi, data: tx.data });
+    expect(
+      calls.map((c) => [
+        decodeFunctionData({ abi: L2StateMirrorAbi, data: c.callData })
+          .functionName,
+        c.allowFailure,
+      ])
+    ).toEqual([
+      ["proveVotes", false],
+      ["proveDelegateMappingStorageRoot", true],
+      ["proveL1Address", false],
+    ]);
   });
 
   it("claims the delegate on the pinned L1 DelegateMapping", () => {
