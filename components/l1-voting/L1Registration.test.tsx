@@ -1365,7 +1365,7 @@ describe("pairing states", () => {
     await waitFor(() => expect(shown("l1-reg-delegate")).toBe(VOTER));
     expect(queryRegElement("step-arbitrum")).toBeNull();
     expect(await findRegText("replaces")).toMatch(
-      /This replaces your current pairing with 0x5afe.*\(5M ARB now\)\. On new proposals voted on Ethereum, its votes use its own voting power \(5M ARB now\) instead\. Proposals already open keep the old one\./i
+      /This replaces your current pairing with 0x5afe.*\(its voting power: 5M ARB now\)\. On new proposals voted on Ethereum, its votes use its own voting power \(5M ARB now\) instead\. A vote not yet cast on a proposal already open uses the new pairing too\./i
     );
     const undo = regElement("l1-submit");
     expect(undo.textContent).toMatch(
@@ -1770,7 +1770,14 @@ describe("pairing states", () => {
     );
     await type("l1-reg-delegate", SAFE);
     const submit = await findRegElement("l1-submit");
-    expect(queryRegElement("step-delegate")).toBeNull();
+    // The only steps are the two claims: none moves the wallet's ARB.
+    expect(
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-testid^="l1-reg-step-"]'
+        ),
+      ].map((row) => row.dataset.testid)
+    ).toEqual(["l1-reg-step-arbitrum", "l1-reg-step-ethereum"]);
     expect(regText("tx-details")).not.toMatch(/delegate\(/);
     await waitFor(() =>
       expect(afterTiles()).toEqual([
