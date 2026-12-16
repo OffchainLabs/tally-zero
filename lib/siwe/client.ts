@@ -254,14 +254,6 @@ export const siweApi = {
     );
   },
 
-  // Public. Returns the bare version, not a wrapper object. For a completed
-  // election this is frozen to the last version before closedAt.
-  //
-  // 404 is the third intentional exception to "non-2xx throws": the indexer
-  // 404s a candidate who has never filed a profile, and on a public candidate
-  // page that is the ordinary case rather than an error. Without this the
-  // `| null` in the return type is unreachable and every caller writing
-  // `if (!profile)` gets a rejection on the common path. Everything else throws.
   /**
    * Public. Any address's resolved profile, with where each field came from: the profile its owner
    * saved here ("owned"), the Tally delegate profile imported as seed data ("seed"), or for the
@@ -271,6 +263,14 @@ export const siweApi = {
     return send<ResolvedProfile>(`/api/profiles/${seg(address)}`, "GET");
   },
 
+  // Public. Returns the bare version, not a wrapper object. For a completed
+  // election this is frozen to the last version before closedAt.
+  //
+  // 404 is the third intentional exception to "non-2xx throws": the indexer
+  // 404s a candidate who has never filed a profile, and on a public candidate
+  // page that is the ordinary case rather than an error. Without this the
+  // `| null` in the return type is unreachable and every caller writing
+  // `if (!profile)` gets a rejection on the common path. Everything else throws.
   async getPublicCandidateProfile(
     electionId: string,
     address: string
