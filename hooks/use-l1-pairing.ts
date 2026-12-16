@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 import {
   type Address,
   type PublicClient,
@@ -111,15 +111,22 @@ export function useL1Pairing({
   };
 }
 
+/** The indexer's registration reads. The /dev registration prototype provides made-up ones. */
+export const L1VotingApiContext =
+  createContext<Pick<typeof l1VotingApi, "registration" | "registrations">>(
+    l1VotingApi
+  );
+
 /** Anyone can name a wallet. These suggestions are for display only. The selected pair is read on chain. */
 export function useSuggestedDelegates(
   voter: Address | undefined,
   l2: PublicClient | undefined,
   deployment: Deployment
 ) {
+  const api = useContext(L1VotingApiContext);
   const { data: registrations } = useQuery({
     queryKey: ["l1-voting", "registrations"],
-    queryFn: () => l1VotingApi.registrations(),
+    queryFn: () => api.registrations(),
     enabled: !!voter,
     staleTime: 60_000,
     retry: false,

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { type Address, isAddressEqual } from "viem";
 
 import { Button } from "@/components/ui/Button";
-import { useAddressFormat } from "@/lib/address-format";
+import { type AddressFormat, useAddressFormat } from "@/lib/address-format";
 import { shortenAddress } from "@/lib/format-utils";
 import { estimateL1BlockDate } from "@/lib/l1-proposal";
 import {
@@ -89,13 +89,25 @@ export type CopyCtx = {
   voter: Address;
   /** The connected wallet. */
   connected: Address;
+  /** How addresses print in the text: the page's address format. Short when not given. */
+  format?: AddressFormat;
+  /**
+   * The visitor can change the Arbitrum One RPC in the settings sheet (dev mode only). Else the
+   * reads went through the node this site uses.
+   */
+  rpcSettings?: boolean;
 };
 
 export const short = (a: Address) => shortenAddress(a);
+/** An address in text, short or in full as the page's address format says. */
+export const addressText = (a: Address, format: AddressFormat | undefined) =>
+  format === "full" ? a : short(a);
 /** How long a pairing made on Arbitrum One takes to count on Ethereum. */
 export const PAIRING_WAIT = `about ${ARBITRUM_CONFIRMATION_DAYS} days`;
 export const named = (a: Address, ctx: CopyCtx) =>
-  isAddressEqual(a, ctx.connected) ? "this address" : short(a);
+  isAddressEqual(a, ctx.connected)
+    ? "this address"
+    : addressText(a, ctx.format);
 
 /** One sentence for each proposal state that ends voting. */
 const CLOSED_BODY: Partial<Record<string, string>> = {
@@ -121,7 +133,7 @@ export function blockerCopy(
       );
       return {
         title: "Voting hasn't started",
-        body: `Voting opens at Ethereum block ${blocker.snapshotBlock.toLocaleString()} (about ${at.toLocaleString()}).`,
+        body: `Voting on this site opens after the first vote, which can be cast after Ethereum block ${blocker.snapshotBlock.toLocaleString()} (about ${at.toLocaleString()}).`,
       };
     }
     case "NOT_LOCKED":
@@ -144,18 +156,21 @@ export function blockerCopy(
         title: self ? "You've voted" : "Already voted",
         body: self
           ? "This address has already voted on this proposal."
-          : `${short(ctx.voter)} has already voted on this proposal.`,
+          : `${addressText(ctx.voter, ctx.format)} has already voted on this proposal.`,
       };
     }
     case "OTHER_L1_ADDRESS":
       return {
         title: "Paired with another Ethereum address",
-        body: `For this proposal, ${short(ctx.delegate)} votes from ${short(blocker.registered)}. Connect that wallet to vote.`,
+        // The connected delegate signing for another address: that address can't get these votes.
+        body: isAddressEqual(ctx.voter, ctx.connected)
+          ? `For this proposal, ${addressText(ctx.delegate, ctx.format)} votes from ${addressText(blocker.registered, ctx.format)}. Connect that wallet to vote.`
+          : `For this proposal, your voting power already goes to ${named(blocker.registered, ctx)}, so ${addressText(ctx.voter, ctx.format)} can't vote with it.`,
       };
     case "NO_VOTING_POWER":
       return {
         title: "No voting power for this proposal",
-        body: `${short(ctx.delegate)} had no delegated ARB at the snapshot (Arbitrum One block ${blocker.l2Block.toLocaleString()}).`,
+        body: `${addressText(ctx.delegate, ctx.format)} had no delegated ARB at the snapshot (Arbitrum One block ${blocker.l2Block.toLocaleString()}).`,
       };
     case "NEEDS_L2_CLAIM": {
       const voter = named(ctx.voter, ctx);
@@ -166,21 +181,26 @@ export function blockerCopy(
       if (namedSince)
         return {
           title: "Paired after this proposal's snapshot",
-          body: `On Arbitrum One, ${short(ctx.delegate)} named ${voter} as its Ethereum address after this proposal's snapshot. The pairing counts from the next proposal, not this one.`,
+          body: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} named ${voter} as its Ethereum address after this proposal's snapshot. The pairing counts from the next proposal, not this one.`,
         };
-      const why = `${short(ctx.delegate)} is a contract, so it can't sign for ${voter}. On Arbitrum One it has to name ${voter} as its Ethereum address.`;
+      const why = `${addressText(ctx.delegate, ctx.format)} is a contract, so it can't sign for ${voter}. On Arbitrum One it has to name ${voter} as its Ethereum address.`;
       return {
         title: "Finish pairing your addresses first",
         body: `${why} Only a pairing Ethereum could see by this proposal's snapshot counts for it. A pairing takes ${PAIRING_WAIT} to count on Ethereum, so one made now applies to later proposals.`,
         registration: true,
       };
     }
-    case "L2_UNREADABLE":
+    case "L2_UNREADABLE": {
+      const why = `Your vote is proven against Arbitrum One state at block ${blocker.l2Block.toLocaleString()}, which needs an archive node.`;
       return {
         title: "Couldn't read Arbitrum One",
-        body: `Your vote is proven against Arbitrum One state at block ${blocker.l2Block.toLocaleString()}, which needs an archive node. Your Arbitrum RPC couldn't serve it (${blocker.detail}).`,
-        rpc: true,
+        // Not final (see blockerIsFinal), so the panel reads it again by itself.
+        body: ctx.rpcSettings
+          ? `${why} Your Arbitrum RPC couldn't serve it (${blocker.detail}).`
+          : `${why} The Arbitrum One node this site uses couldn't serve it (${blocker.detail}). This panel keeps trying.`,
+        rpc: ctx.rpcSettings,
       };
+    }
   }
 }
 
@@ -212,18 +232,22 @@ export type PairingNow = {
 /**
  * Before the snapshot locks, what this delegate and voter will need when voting opens. A contract
  * delegate can't sign, so its Arbitrum One claim has to name the voter in time for the snapshot;
- * the spec gives delegates 3 days from a proposal's creation.
+ * the spec gives delegates 3 days from a proposal's creation. Past the snapshot block
+ * (NOT_LOCKED), the snapshot's assertion is already fixed, so a pairing made now can't count.
  */
 export function readinessCopy(
   pairing: PairingNow,
-  ctx: CopyCtx
+  ctx: CopyCtx,
+  code: "NOT_STARTED" | "NOT_LOCKED"
 ): { tone: "ok" | "warn"; text: string } {
   const voter = named(ctx.voter, ctx);
+  const tooLate =
+    "A pairing made now applies to later proposals, not this one.";
   // Read now, not at the snapshot: a claim made in the last few days may not count yet.
   if (pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, ctx.voter))
     return {
       tone: "ok",
-      text: `On Arbitrum One, ${short(ctx.delegate)} names ${voter} as its Ethereum address now. This proposal's snapshot decides: a pairing takes ${PAIRING_WAIT} to count on Ethereum, so a newer one applies to later proposals.`,
+      text: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} names ${voter} as its Ethereum address now. This proposal's snapshot decides: a pairing takes ${PAIRING_WAIT} to count on Ethereum, so a newer one applies to later proposals.`,
     };
   if (pairing.arbitrumSigns && isAddressEqual(ctx.delegate, ctx.voter))
     return {
@@ -233,15 +257,23 @@ export function readinessCopy(
   if (pairing.arbitrumSigns)
     return {
       tone: "ok",
-      text: `When voting opens, ${short(ctx.delegate)} signs a free message naming ${voter} for this proposal. Pairing the two addresses on Arbitrum One makes that unnecessary.`,
+      text: `When voting opens, ${addressText(ctx.delegate, ctx.format)} signs a free message naming ${voter} for this proposal. ${
+        code === "NOT_LOCKED"
+          ? tooLate
+          : `Pairing the two addresses on Arbitrum One within ${PAIRING_WINDOW_DAYS} days of this proposal's creation makes that unnecessary.`
+      }`,
     };
   return {
     tone: "warn",
-    text: `${short(ctx.delegate)} is a contract, so it can't sign. On Arbitrum One it has to name ${voter} as its Ethereum address${
+    text: `${addressText(ctx.delegate, ctx.format)} is a contract, so it can't sign. On Arbitrum One it has to name ${voter} as its Ethereum address${
       pairing.arbitrumNames
-        ? ` (it names ${short(pairing.arbitrumNames)} now)`
+        ? ` (it names ${addressText(pairing.arbitrumNames, ctx.format)} now)`
         : ""
-    }. A pairing takes ${PAIRING_WAIT} to count on Ethereum (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed). Pair within ${PAIRING_WINDOW_DAYS} days of this proposal's creation, or this proposal won't count these votes.`,
+    }. ${
+      code === "NOT_LOCKED"
+        ? tooLate
+        : `A pairing takes ${PAIRING_WAIT} to count on Ethereum (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed). Pair within ${PAIRING_WINDOW_DAYS} days of this proposal's creation, or this proposal won't count these votes.`
+    }`,
   };
 }
 
@@ -257,11 +289,21 @@ export function Blocked({
   pairing: PairingNow | null;
   /** The connected address reads as a contract on Ethereum (not pending, not failed). */
   contractOnEthereum: boolean;
-  onOpenRpcSettings: () => void;
+  /**
+   * Opens the RPC settings sheet. Given only where the sheet renders (dev mode); without it the
+   * copy names the site's node and offers no button.
+   */
+  onOpenRpcSettings?: () => void;
 }) {
-  const copy = blockerCopy(blocker, ctx);
+  const text = {
+    ...ctx,
+    format: useAddressFormat(),
+    rpcSettings: !!onOpenRpcSettings,
+  };
+  const copy = blockerCopy(blocker, text);
   const early = blocker.code === "NOT_STARTED" || blocker.code === "NOT_LOCKED";
-  const readiness = early && pairing ? readinessCopy(pairing, ctx) : null;
+  const readiness =
+    early && pairing ? readinessCopy(pairing, text, blocker.code) : null;
   // A contract on Arbitrum One voting as itself is sent to a pair with itself only when it's a
   // contract on Ethereum too (a Safe on both chains). Else, opened with no pair, the page starts
   // from the connected contract and asks for the Ethereum side.
@@ -275,7 +317,7 @@ export function Blocked({
     <div
       data-testid="l1-vote-blocked"
       data-code={blocker.code}
-      className="space-y-2"
+      className="space-y-2 [overflow-wrap:anywhere]"
     >
       <p className="text-sm font-medium">{copy.title}</p>
       <p className="text-sm text-muted-foreground">{copy.body}</p>
@@ -290,7 +332,7 @@ export function Blocked({
           }
         >
           <p>{readiness.text}</p>
-          {readiness.tone === "warn" && (
+          {readiness.tone === "warn" && blocker.code === "NOT_STARTED" && (
             <Button asChild size="sm" variant="outline">
               <Link href={pairHref}>Pair on Arbitrum One</Link>
             </Button>
@@ -302,7 +344,7 @@ export function Blocked({
           <Link href={pairHref}>Finish pairing</Link>
         </Button>
       )}
-      {copy.rpc && (
+      {copy.rpc && onOpenRpcSettings && (
         <Button variant="outline" onClick={onOpenRpcSettings}>
           Open RPC settings
         </Button>

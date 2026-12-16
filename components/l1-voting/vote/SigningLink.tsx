@@ -5,9 +5,16 @@ import { toast } from "sonner";
 import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
 
 import { Button } from "@/components/ui/Button";
+import { useAddressFormat } from "@/lib/address-format";
 import { registrationHref } from "@/lib/l1-voting/pairing";
 
-import { Addr, type CopyCtx, PAIRING_WAIT, short } from "./VoteStatus";
+import {
+  Addr,
+  addressText,
+  type CopyCtx,
+  PAIRING_WAIT,
+  short,
+} from "./VoteStatus";
 
 /** Query parameters of the link a voter sends its EOA delegate to sign for it on a proposal. */
 const SIGN_FOR_PARAM = "l1SignFor";
@@ -50,33 +57,36 @@ export function NeedsDelegateSignature({
   /** The delegate names this address on Arbitrum One now: it did so after the snapshot. */
   namedSince: boolean;
 }) {
+  const delegate = addressText(ctx.delegate, useAddressFormat());
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(
         signLinkHref(window.location, ctx.delegate, ctx.voter)
       );
-      toast.success(`Link copied. Send it to ${short(ctx.delegate)}.`);
+      toast.success(`Link copied. Send it to ${delegate}.`);
     } catch {
       toast.error("Couldn't copy the link");
     }
   };
   return (
-    <div data-testid="l1-vote-needs-delegate" className="space-y-2 text-sm">
+    <div
+      data-testid="l1-vote-needs-delegate"
+      className="space-y-2 text-sm [overflow-wrap:anywhere]"
+    >
       <p className="font-medium">
-        {short(ctx.delegate)} has to sign for this address first
+        {delegate} has to sign for this address first
       </p>
       <p className="text-muted-foreground">
         {namedSince ? (
           <>
-            {short(ctx.delegate)} named this address on Arbitrum One too late
-            for this proposal&apos;s snapshot, so for this one it signs a free
-            message instead. Here is how:
+            {delegate} named this address on Arbitrum One too late for this
+            proposal&apos;s snapshot, so for this one it signs a free message
+            instead. Here is how:
           </>
         ) : (
           <>
-            {short(ctx.delegate)} hasn&apos;t named this address on Arbitrum
-            One, so for this proposal it signs a free message instead. Here is
-            how:
+            {delegate} hasn&apos;t named this address on Arbitrum One, so for
+            this proposal it signs a free message instead. Here is how:
           </>
         )}
       </p>
@@ -124,8 +134,9 @@ export function SigningLinkSteps({
   /** The delegate names the voter on Arbitrum One already: nothing to pair for later proposals. */
   paired?: boolean;
 }) {
-  const d = me === "delegate" ? "you" : short(delegate);
-  const v = me === "voter" ? "you" : short(voter);
+  const format = useAddressFormat();
+  const d = me === "delegate" ? "you" : addressText(delegate, format);
+  const v = me === "voter" ? "you" : addressText(voter, format);
   const steps: ReactNode[] = [
     me === "voter" ? (
       <>
@@ -177,7 +188,7 @@ export function SigningLinkSteps({
     ),
   ];
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 [overflow-wrap:anywhere]">
       <ol className="space-y-2" data-testid="l1-vote-signing-steps">
         {steps.map((text, i) => {
           const n = i + 1;
@@ -216,9 +227,11 @@ export function SigningLinkSteps({
       </ol>
       {!paired && (
         <p className="text-xs text-muted-foreground">
-          To skip this on future proposals, {short(delegate)} names{" "}
-          {short(voter)} on Arbitrum One. That takes {PAIRING_WAIT} to count on
-          Ethereum.{" "}
+          To skip this on future proposals,{" "}
+          {me === "delegate"
+            ? `name ${v} as your Ethereum address`
+            : `${addressText(delegate, format)} names ${addressText(voter, format)}`}{" "}
+          on Arbitrum One. That takes {PAIRING_WAIT} to count on Ethereum.{" "}
           <Link
             href={registrationHref({ arbitrum: delegate, ethereum: voter })}
             className="underline"
