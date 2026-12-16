@@ -1544,10 +1544,11 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(voteElement("signing-steps").parentElement!.textContent).toMatch(
       /That takes about 7 days to count on Ethereum\./
     );
-    // Linked on Ethereum to an EOA that names nobody on Arbitrum One: supported, not broken.
+    // Linked on Ethereum to an EOA that names nobody on Arbitrum One: supported, not broken. Only
+    // this address's claim links them, so the notice says the EOA's signature is still needed.
     const signingNotice = await findVoteText("link-signing");
     expect(signingNotice).toMatch(
-      /0x0000\.\.\.00d1 signs for this address on each proposal/i
+      /^Votes count only on proposals 0x0000\.\.\.00d1 signs forThis address names 0x0000\.\.\.00d1 on Ethereum, but 0x0000\.\.\.00d1 hasn't named it on Arbitrum One\./i
     );
     expect(signingNotice).toMatch(
       /That takes about 7 days to count on Ethereum\./
@@ -1611,13 +1612,18 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(voteElement("copy-sign-link")).toBeTruthy();
   });
 
-  it("says a broken link still works while the EOA delegate signs for this address", async () => {
+  it("says votes from an address the EOA delegate doesn't name count only on proposals it signs for", async () => {
     mocks.readContract.mockResolvedValue(DELEGATE);
     mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
     renderPanel();
-    expect(await findVoteText("link-broken")).toMatch(
-      /0x0000\.\.\.00d1 has to sign for this address on each proposal/i
+    const notice = await findVoteText("link-broken");
+    expect(notice).toMatch(
+      /^0x0000\.\.\.00d1 doesn't name this address on Arbitrum OneOn Ethereum this address names 0x0000\.\.\.00d1, but on Arbitrum One 0x0000\.\.\.00d1 names 0x\S+ as its Ethereum address\./i
     );
+    expect(notice).toMatch(
+      /Until 0x0000\.\.\.00d1 names this address on Arbitrum One, votes from it count only on proposals 0x0000\.\.\.00d1 signs for\./i
+    );
+    expect(notice).not.toMatch(/paired with|broken/i);
   });
 
   it("lets the delegate sign and prove for another address, then stops before pairing and voting", async () => {
