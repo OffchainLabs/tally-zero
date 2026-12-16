@@ -164,6 +164,8 @@ export function PairingChoices({
                   : `${fmt(delegation.selfDelegated)} you hold + ${fmt(delegation.fromOthers)} delegated to you by others`,
       }
     );
+    // "Current" here comes from this wallet's own claim on Ethereum, which the source never agreed
+    // to. Its line says so, unless the source names this wallet on Arbitrum One.
     if (todayInfo.ethereumToday && !todayInfo.ethereumToday.own)
       addSource(
         todayInfo.ethereumToday.source,
@@ -171,10 +173,16 @@ export function PairingChoices({
         todayInfo.ethereumToday.counts === undefined ? undefined : current,
         todayInfo.ethereumToday.counts === false
           ? {
-              sub: "Doesn't count today: it doesn't name this wallet back on Arbitrum One.",
+              sub: todayInfo.todaySigns
+                ? "This wallet names it on Ethereum, but it names another wallet on Arbitrum One, so votes count only on proposals it signs for."
+                : "Doesn't count today: this wallet names it on Ethereum, but it doesn't name this wallet on Arbitrum One.",
               warn: true,
             }
-          : undefined
+          : todayInfo.todayStatus === "signing"
+            ? {
+                sub: "This wallet names it on Ethereum. It names nobody on Arbitrum One, so votes count only on proposals it signs for.",
+              }
+            : undefined
       );
     for (const a of suggestions.shownNamedBy)
       addSource(a, nameOf(a), { text: NAMED_THIS_WALLET });
