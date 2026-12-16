@@ -2239,6 +2239,22 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
         )
       );
     });
+
+    it("says so when the read fails, and reads again from Try again", async () => {
+      mocks.l2Claimed.mockRejectedValueOnce(new Error("rate limited"));
+      renderPanel();
+      const error = await findVoteElement("pairing-error");
+      expect(error.textContent).toBe(
+        "Couldn't read this address's pairing on Arbitrum One: rate limitedTry again"
+      );
+      expect(queryVoteElement("pairing-loading")).toBeNull();
+      expect(queryVoteElement("blocked")).toBeNull();
+      expect(pairLinks()).toEqual([]);
+
+      fireEvent.click(within(error).getByText("Try again"));
+      await findVoteElement("arbitrum-contract");
+      expect(queryVoteElement("pairing-error")).toBeNull();
+    });
   });
 });
 
@@ -2378,6 +2394,9 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     expect(notice.textContent).toMatch(
       /A pairing takes about 7 days to count on Ethereum, so it applies to later proposals, not this one\./
     );
+    expect(
+      within(notice).getByText("Pair on Arbitrum One").getAttribute("href")
+    ).toBe(`/delegates/l1-registration?arbitrum=${VOTER}&ethereum=${VOTER}`);
     expect(queryVoteElement("submit")).toBeNull();
   });
 
@@ -2504,6 +2523,42 @@ describe("run lifetime and repeated sends", () => {
     expect(waited.filter((h) => h === claimHash)).toHaveLength(2);
   });
 
+  it("waits on a vote whose wait timed out, not a second vote, after the choice changes", async () => {
+    Object.assign(voterState(VOTER), { claimedOnL1: VOTER });
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+    renderPanel();
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith(
+        "Your For vote is still pending on Ethereum. Voting again waits for it instead of sending another.",
+        expect.anything()
+      )
+    );
+    fireEvent.click(voteElement("support-against"));
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.toast.success).toHaveBeenCalledWith(
+        "Your For vote is recorded on Ethereum",
+        expect.anything()
+      )
+    );
+    expect(mocks.toast.info).toHaveBeenCalledWith(
+      "Your For vote is still pending on Ethereum. Waiting for it instead of sending another.",
+      expect.anything()
+    );
+    expect(mocks.writeContractAsync.mock.calls.map(([a]) => a.args)).toEqual([
+      [BigInt(PROPOSAL_ID), 1],
+    ]);
+    const voteHash = [...chain.sent.keys()][0];
+    expect(
+      mocks.waitForTransactionReceipt.mock.calls.map(([args]) => args.hash)
+    ).toEqual([voteHash, voteHash]);
+    expect(await findVoteText("blocked")).toMatch(/You've voted/);
+    expect(queryVoteElement("done")).toBeNull();
+  });
+
   it("sends nothing more once the panel has unmounted", async () => {
     const receipt = deferred<void>();
     mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
@@ -2547,29 +2602,39 @@ describe("run lifetime and repeated sends", () => {
   });
 
   it("reads again when a read predates the block its last step was mined in", async () => {
-    // The RPC lags one block behind the claim's receipt, once.
-    let lagged = false;
-    mocks.readLaterVote.mockImplementation(
-      async (
-        _deps: unknown,
-        input: { delegate: Address; l1Voter: Address }
-      ) => {
-        const vote = readVote(input.delegate, input.l1Voter);
-        if (sends().length > 0 && !lagged) {
-          lagged = true;
-          return {
-            ...vote,
-            head: chain.head - BigInt(1),
-            l1Claim: { replaces: null },
-          };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The RPC lags one block behind the claim's receipt, once.
+      let lagged = false;
+      mocks.readLaterVote.mockImplementation(
+        async (
+          _deps: unknown,
+          input: { delegate: Address; l1Voter: Address }
+        ) => {
+          const vote = readVote(input.delegate, input.l1Voter);
+          if (sends().length > 0 && !lagged) {
+            lagged = true;
+            return {
+              ...vote,
+              head: chain.head - BigInt(1),
+              l1Claim: { replaces: null },
+            };
+          }
+          return vote;
         }
-        return vote;
-      }
-    );
-    renderPanel();
-    await voteWhenReady();
-    await screen.findByTestId("l1-vote-done", {}, { timeout: 5_000 });
-    expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
+      );
+      renderPanel();
+      await voteWhenReady();
+      await waitFor(() => expect(lagged).toBe(true));
+      // The run waits 2 s before it reads again, instead of going on from the lagging read.
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      await findVoteElement("done");
+      expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never sends a mined step again, even when the RPC stays behind past its retries", async () => {
@@ -2724,6 +2789,16 @@ describe("run lifetime and repeated sends", () => {
       await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
       expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
       expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+
+      // Once the same bundle is listed again, the next click waits on the pending one instead
+      // of sending it again, and it mines: no later test finds its hash still pending.
+      voterState(VOTER).votesProven = false;
+      await voteWhenReady();
+      await findVoteElement("done");
+      expect(sends().map((s) => s.to)).toEqual([
+        deployment.multicall3,
+        deployment.l1DelegateMapping,
+      ]);
     });
   });
 
@@ -2734,9 +2809,67 @@ describe("run lifetime and repeated sends", () => {
     expect(mocks.readLaterVote).not.toHaveBeenCalled();
   });
 
+  it("says so when the vote can't be read, and reads again from Try again", async () => {
+    // The panel's read tries once more by itself before it shows the error.
+    mocks.readLaterVote
+      .mockRejectedValueOnce(new Error("rate limited"))
+      .mockRejectedValueOnce(new Error("rate limited"));
+    renderPanel();
+    const error = await screen.findByTestId(
+      "l1-vote-error",
+      {},
+      { timeout: 5_000 }
+    );
+    expect(error.textContent).toBe(
+      "Couldn't read this vote from Ethereum: rate limitedTry again"
+    );
+    expect(queryVoteElement("loading")).toBeNull();
+
+    fireEvent.click(within(error).getByText("Try again"));
+    await findVoteElement("submit");
+    expect(queryVoteElement("error")).toBeNull();
+  });
+
   it("keeps the page up when the panel fails to render", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    renderPanel({ governorAddress: "not an address" });
-    await findVoteElement("panel-error");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      renderPanel({ governorAddress: "not an address" });
+      await findVoteElement("panel-error");
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+});
+
+describe("the page's content check", () => {
+  const CHECKING = "Checking the proposal's content on Ethereum…";
+
+  it("shows a check still running as loading, and offers no vote", async () => {
+    renderPanel({ blockedReason: CHECKING, blockedPending: true });
+    const checking = await findVoteElement("checking");
+    expect(checking.textContent?.trim()).toBe(CHECKING);
+    expect(checking.className).toContain("text-muted-foreground");
+    expect(queryVoteElement("stopped")).toBeNull();
+    expect(queryVoteElement("submit")).toBeNull();
+    expect(mocks.readLaterVote).not.toHaveBeenCalled();
+  });
+
+  it("keeps its own stop while the check runs", async () => {
+    renderPanel({
+      governorAddress: addr(0xbad),
+      blockedReason: CHECKING,
+      blockedPending: true,
+    });
+    expect(await findVoteText("stopped")).toMatch(/not the L1 voting governor/);
+    expect(queryVoteElement("checking")).toBeNull();
+  });
+
+  it("stops the vote when the page could not confirm the proposal", async () => {
+    const reason =
+      "Could not confirm this proposal's content on Ethereum (HTTP request failed. Status: 429), so voting is disabled.";
+    renderPanel({ blockedReason: reason });
+    expect(await findVoteText("stopped")).toBe(reason);
+    expect(queryVoteElement("submit")).toBeNull();
+    expect(mocks.readLaterVote).not.toHaveBeenCalled();
   });
 });
