@@ -7,7 +7,7 @@ import {
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Your Voting Power on Ethereum | Arbitrum Governance",
+  title: "Your Voting Power on Ethereum",
   description:
     "Choose which Arbitrum One voting power your Ethereum wallet votes with on proposals voted on Ethereum.",
   // Shows the connected wallet's setup; nothing to index.

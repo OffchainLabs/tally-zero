@@ -1842,7 +1842,7 @@ describe("pairing states", () => {
     expect(today.getAttribute("aria-checked")).toBe("false");
     expect((await source(SAFE)).getAttribute("aria-checked")).toBe("true");
     expect(await findRegText("replaces")).toMatch(
-      /replaces your current pairing with 0x.* \(7M ARB now\)\. On new proposals voted on Ethereum, its votes use 0x5afe.*'s voting power \(5M ARB now\) instead\./i
+      /replaces your current pairing with 0x.* \(its voting power: 7M ARB now\)\. On new proposals voted on Ethereum, its votes use 0x5afe.*'s voting power \(5M ARB now\) instead\./i
     );
   });
 
@@ -1901,7 +1901,14 @@ describe("pairing states", () => {
       ])
     );
     expect(barParts().map(([part]) => part)).toEqual(["yours", "theirs"]);
-    expect(queryRegElement("step-delegate")).toBeNull();
+    expect(
+      [
+        ...document.querySelectorAll<HTMLElement>(
+          '[data-testid^="l1-reg-step-"]'
+        ),
+      ].map((row) => row.dataset.testid)
+    ).toEqual(["l1-reg-step-arbitrum", "l1-reg-step-ethereum"]);
+    expect(regText("tx-details")).not.toMatch(/delegate\(/);
   });
 
   it("says so when a connected Safe's claim can't be read, instead of saying it names nobody", async () => {
@@ -1932,10 +1939,11 @@ describe("pairing states", () => {
     { arbitrum: SAFE },
     { arbitrum: SAFE, ethereum: SAFE },
   ] as Record<string, string>[])
-    it(`connected as a Safe, opens ?${new URLSearchParams(link)} with the Ethereum side to choose`, async () => {
+    it(`connected as a Safe with no code on Ethereum, opens ?${new URLSearchParams(link)} with the Ethereum side to choose`, async () => {
       connect(SAFE);
+      chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
       renderPage(link);
-      // A Safe has no key on Ethereum, so it can't vote there with its own voting power.
+      // A Safe has no key on Ethereum, and with no code there it can't pair with its own address.
       await waitFor(() =>
         expect(voters().map((v) => v.ethereum)).toEqual([""])
       );
@@ -1952,6 +1960,19 @@ describe("pairing states", () => {
         "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
       );
     });
+
+  it("connected as a Safe on both chains, keeps a link's pair with its own address and gives it both steps", async () => {
+    connect(SAFE);
+    renderPage({ arbitrum: SAFE, ethereum: SAFE });
+    expect(await status()).toBe("half");
+    expect(shown("l1-reg-delegate")).toBe(SAFE);
+    expect(voters()).toContainEqual(
+      expect.objectContaining({ ethereum: SAFE, checked: true })
+    );
+    expect(stepState("arbitrum")).toBe("now");
+    expect(stepState("ethereum")).toBe("later");
+    expect(queryRegElement("nothing")).toBeNull();
+  });
 
   it("connected as a Safe that names an Ethereum address, shows that pair", async () => {
     chain.l2.set(SAFE.toLowerCase(), VOTER);

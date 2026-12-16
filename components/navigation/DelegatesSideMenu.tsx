@@ -4,7 +4,9 @@ import { Landmark, UserPlus, Users, Vote } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
+import { isLocalChainsEnabled, l1VotingChainId } from "@/config/chains";
+import { knownDeployment } from "@/lib/l1-voting/deployment";
+import { REGISTRATION_PATH } from "@/lib/l1-voting/pairing";
 import { cn } from "@lib/utils";
 
 interface SideMenuItem {
@@ -12,8 +14,6 @@ interface SideMenuItem {
   title: string;
   icon: typeof Users;
 }
-
-const L1_REGISTRATION_HREF = "/delegates/l1-registration";
 
 const allItems: SideMenuItem[] = [
   { href: "/delegates", title: "Delegates", icon: Users },
@@ -24,7 +24,7 @@ const allItems: SideMenuItem[] = [
     icon: UserPlus,
   },
   {
-    href: L1_REGISTRATION_HREF,
+    href: REGISTRATION_PATH,
     title: "Ethereum Voting",
     icon: Landmark,
   },
@@ -32,22 +32,23 @@ const allItems: SideMenuItem[] = [
 
 export function DelegatesSideMenu() {
   const pathname = usePathname();
-  // Pairing for L1 voting shows once the pinned L1 voting deployment loads from Ethereum. It
-  // doesn't depend on the indexer, so it stays reachable while the indexer is down.
-  const { data: deployment } = useL1VotingDeployment();
-  const items = deployment
-    ? allItems
-    : allItems.filter((item) => item.href !== L1_REGISTRATION_HREF);
+  // Ethereum voting shows where its deployment is pinned, and on local chains. Deciding that makes
+  // no request: the registration page checks the deployment against the chain itself.
+  const items =
+    knownDeployment(l1VotingChainId()) || isLocalChainsEnabled()
+      ? allItems
+      : allItems.filter((item) => item.href !== REGISTRATION_PATH);
 
   // Longest matching href wins, so "/delegates" stays active on the explorer
   // and on individual delegate pages while its siblings claim their own routes.
-  // Adding a route is a one-line edit to `items` above.
-  const activeHref = items.reduce(
+  // A hidden entry still claims its route, so "/delegates" doesn't light up there.
+  // Adding a route is a one-line edit to `allItems` above.
+  const activeHref = allItems.reduce(
     (best, item) =>
       pathname.startsWith(item.href) && item.href.length > best.length
         ? item.href
         : best,
-    items[0].href
+    allItems[0].href
   );
 
   const linkClassName = (active: boolean) =>
