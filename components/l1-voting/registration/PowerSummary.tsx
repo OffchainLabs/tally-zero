@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import { type Address, zeroAddress } from "viem";
+import { type Address, isAddressEqual, zeroAddress } from "viem";
 
 import { ChainLogo } from "@/components/l1-voting/ChainLogo";
 import { AddressName } from "@/components/l1-voting/registration/AddressName";
@@ -41,6 +41,7 @@ export function registrationPowerSummary(
           <EthereumTodayText
             today={todayInfo.ethereumToday}
             signing={todayInfo.todayStatus === "signing"}
+            sourceSigns={todayInfo.todaySigns === true}
             failed={todayInfo.todayFailed}
             alsoVotes={draft.ownNamesOtherOnArbitrum}
           />
@@ -59,25 +60,30 @@ export function registrationPowerSummary(
     return {
       warn: false,
       text: claim.arbitrumNamesNow ? (
-        <>
-          This wallet names{" "}
-          <AddressName address={claim.arbitrumNamesNow} on="ethereum" /> as its
-          Ethereum wallet.
-        </>
+        isAddressEqual(claim.arbitrumNamesNow, draft.address) ? (
+          "On Arbitrum One, this wallet names its own address as its Ethereum wallet."
+        ) : (
+          <>
+            On Arbitrum One, this wallet names{" "}
+            <AddressName address={claim.arbitrumNamesNow} on="ethereum" /> as
+            its Ethereum wallet.
+          </>
+        )
       ) : signsWithOwnKey(draft.ownArbitrumCode.data) ? (
         draft.ownNamesOtherOnEthereum ? (
           <>
-            This wallet names no other Ethereum wallet, but on Ethereum it names{" "}
+            On Arbitrum One, this wallet names no other Ethereum wallet, but on
+            Ethereum it names{" "}
             <AddressName address={draft.ownEthereumNames!} on="arbitrum" />, so
             its votes there don&apos;t use its own voting power.
           </>
         ) : (
-          "This wallet names no other Ethereum wallet: it votes on Ethereum from itself."
+          "On Arbitrum One, this wallet names no other Ethereum wallet: it votes on Ethereum from itself."
         )
       ) : (
         <>
-          This wallet names no Ethereum wallet, so its voting power isn&apos;t
-          used on Ethereum.
+          On Arbitrum One, this wallet names no Ethereum wallet, so its voting
+          power isn&apos;t used on Ethereum.
         </>
       ),
     };
@@ -247,12 +253,18 @@ export function registrationPowerSummary(
 function EthereumTodayText({
   today,
   signing,
+  sourceSigns,
   failed,
   alsoVotes,
 }: {
   today: EthereumToday;
-  /** The source is an EOA that names nobody: it signs for this wallet on each proposal. */
+  /**
+   * The source is an EOA that names nobody on Arbitrum One. It can sign for this wallet on each
+   * proposal, if it chooses to.
+   */
   signing: boolean;
+  /** The source signs with its own key, so it can sign for this wallet on a proposal. */
+  sourceSigns: boolean;
   /** Whether the source names this wallet back couldn't be read. */
   failed: boolean;
   /** The Ethereum address the wallet names on Arbitrum One, if another: it can vote too. */
@@ -287,7 +299,13 @@ function EthereumTodayText({
       </>
     );
   if (today.counts === false)
-    return (
+    return sourceSigns ? (
+      <>
+        This wallet names {X} on Ethereum, but {X} names another wallet on
+        Arbitrum One, so votes from this wallet count only on proposals {X}{" "}
+        signs for.
+      </>
+    ) : (
       <>
         This wallet names {X} on Ethereum, but {X} doesn&apos;t name it back on
         Arbitrum One, so its votes on Ethereum don&apos;t count on new
@@ -297,15 +315,16 @@ function EthereumTodayText({
   if (signing)
     return (
       <>
-        This wallet votes on Ethereum with {X}&apos;s voting power: {amount},
-        but only on proposals {X} signs for. Send {X} each proposal&apos;s
-        signing link from the vote panel. Once {X} names this wallet on Arbitrum
-        One, no signature is needed.
+        This wallet names {X} on Ethereum. {X} names nobody on Arbitrum One, so
+        votes from this wallet count only on proposals {X} signs for, with its
+        voting power ({amount}). Send {X} each proposal&apos;s signing link from
+        the vote panel, or ask {X} to name this wallet on Arbitrum One.
       </>
     );
   return (
     <>
-      This wallet votes on Ethereum with {X}&apos;s voting power: {amount}.
+      On Arbitrum One, {X} names this wallet, so it votes on Ethereum with {X}
+      &apos;s voting power: {amount}.
     </>
   );
 }

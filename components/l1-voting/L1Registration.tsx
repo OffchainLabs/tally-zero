@@ -352,6 +352,12 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             it back.
           </li>
           <li>
+            Naming an address on Ethereum proves nothing about who runs it: any
+            Ethereum wallet can name any Arbitrum One address there. A wallet
+            votes with an address&apos;s voting power only once that address
+            names it on Arbitrum One, or signs for it on a proposal.
+          </li>
+          <li>
             A proposal on Ethereum counts voting power at an Arbitrum One block
             from about {ARBITRUM_CONFIRMATION_DAYS} days before its snapshot, so
             a change counts after about {ARBITRUM_CONFIRMATION_DAYS} days.
@@ -383,7 +389,7 @@ const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
         "border-green-600/40 bg-green-600/15 text-green-700 dark:text-green-300",
     },
     signing: {
-      label: "Signs per proposal",
+      label: "Needs a signature per proposal",
       className: "border-border bg-muted/40 text-foreground",
     },
     half: {
@@ -392,7 +398,7 @@ const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
         "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300",
     },
     broken: {
-      label: "Broken",
+      label: "Not named back",
       className:
         "border-destructive/40 bg-destructive/15 text-destructive dark:text-red-300",
     },
