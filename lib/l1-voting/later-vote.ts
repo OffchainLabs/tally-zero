@@ -114,7 +114,7 @@ export type LaterVote =
   | { status: "blocked"; blocker: LaterVoteBlocker; head: bigint }
   | {
       status: "ready";
-      /** The L1 head the reads were made at, or after. */
+      /** The L1 block every Ethereum read was made at. */
       head: bigint;
       snapshotBlock: bigint;
       assertionHash: Hex;
@@ -168,18 +168,22 @@ export async function readLaterVote(
 ): Promise<LaterVote> {
   const { l1, l2, deployment } = deps;
   const { proposalId, delegate, l1Voter } = input;
+  // Every Ethereum read is made at this one block, so `head` bounds what they saw: a node that
+  // doesn't have it yet fails the read instead of answering from an older block.
+  const head = await l1.getBlockNumber();
   const governor = {
     address: deployment.governor,
     abi: L1ArbitrumGovernorAbi,
+    blockNumber: head,
   } as const;
   const mirror = {
     address: deployment.stateMirror,
     abi: L2StateMirrorAbi,
+    blockNumber: head,
   } as const;
 
-  const [head, stateIndex, snapshotBlock, deadline, locked, voted] =
+  const [stateIndex, snapshotBlock, deadline, locked, voted] =
     await Promise.all([
-      l1.getBlockNumber(),
       // The governor's state() calls quorum(), which reverts (the mirror's NoAssertionCheckpoint)
       // for a proposal whose voting ended with no first vote. Fall back to the blocks below.
       l1
@@ -286,6 +290,7 @@ export async function readLaterVote(
       abi: DelegateMappingAbi,
       functionName: "claimed",
       args: [l1Voter],
+      blockNumber: head,
     }),
   ]);
   const [, , l2Block, tokenRoot, mappingRoot] = snapshot;
@@ -490,8 +495,8 @@ export function proofPlan(vote: Extract<LaterVote, { status: "ready" }>) {
 
 /**
  * The transaction that submits the vote's proofs, and the delegate's signed claim when there is
- * one: a mirror call alone, or several in one Multicall3 aggregate3 that reverts if any call
- * fails. Null when nothing is left to prove.
+ * one: a mirror call alone, or several in one Multicall3 aggregate3 that reverts if any of the
+ * delegate's own calls fails. Null when nothing is left to prove.
  */
 export function proofTransaction(
   deployment: LaterVoteDeployment,
@@ -501,7 +506,8 @@ export function proofTransaction(
   signature?: Hex
 ): EncodedTx | null {
   if (vote.signer && !signature) return null;
-  const calls = proofPlan(vote).map((call) =>
+  const plan = proofPlan(vote);
+  const calls = plan.map((call) =>
     call.functionName === "claimL1AddressBySig"
       ? encodeFunctionData({
           abi: L2StateMirrorAbi,
@@ -519,9 +525,13 @@ export function proofTransaction(
       abi: multicall3Abi,
       functionName: "aggregate3",
       args: [
-        calls.map((callData) => ({
+        calls.map((callData, i) => ({
           target: deployment.stateMirror,
-          allowFailure: false,
+          // One DelegateMapping root per snapshot, shared by every delegate voting through a
+          // claim: once someone else proves it, this call reverts (AlreadyProven) and the rest
+          // still runs. proveL1Address follows it and reverts the bundle if it is still unproven.
+          allowFailure:
+            plan[i]!.functionName === "proveDelegateMappingStorageRoot",
           callData,
         })),
       ],
