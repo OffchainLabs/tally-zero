@@ -7,8 +7,6 @@
 
 import {
   type Address,
-  BaseError,
-  ContractFunctionRevertedError,
   decodeFunctionData,
   encodeAbiParameters,
   type Hex,
@@ -99,30 +97,22 @@ export function hashProposal(
 }
 
 /**
- * Whether the governor has a proposal with this id: its state(id) reverts for an unknown one.
- * Any other failure of the read (transport, RPC) is thrown, not taken as an answer.
+ * Whether the governor has a proposal with this id: its snapshot block is 0 for an unknown one.
+ * Not state(id), which also reverts for a known proposal whose quorum inputs were never proven.
+ * A failed read (transport, RPC) is thrown, not taken as an answer.
  */
 async function governorHasProposal(
   l1: PublicClient,
   governor: Address,
   proposalId: bigint
 ): Promise<boolean> {
-  try {
-    await l1.readContract({
-      address: governor,
-      abi: L1ArbitrumGovernorAbi,
-      functionName: "state",
-      args: [proposalId],
-    });
-    return true;
-  } catch (error) {
-    if (
-      error instanceof BaseError &&
-      error.walk((e) => e instanceof ContractFunctionRevertedError)
-    )
-      return false;
-    throw error;
-  }
+  const snapshot = await l1.readContract({
+    address: governor,
+    abi: L1ArbitrumGovernorAbi,
+    functionName: "proposalSnapshot",
+    args: [proposalId],
+  });
+  return snapshot !== BigInt(0);
 }
 
 /**
@@ -131,7 +121,7 @@ async function governorHasProposal(
  * windows of `chunk` blocks. The hint needs no trust: a wrong one only misses. A hint above the
  * head makes it read the head once more, uncached; if the hint is still above it, the attempt
  * ends there when `willRetry` (the caller tries again), and otherwise the scan runs without it.
- * Before scanning it reads the governor's state(id), and a revert (no such proposal) ends the
+ * Before scanning it reads the governor's proposalSnapshot(id), and 0 (no such proposal) ends the
  * check without the scan. Throws ProposalNotFoundError if no event matches (with `hintAboveHead`
  * set when the hint was above the range read), and a plain Error if the event's content does not
  * hash to the proposal id (an RPC returning logs that are not the chain's). Only the targets,
