@@ -10,12 +10,16 @@ import {
   Tile,
 } from "@/components/l1-voting/registration/VotingChoice";
 import { Button } from "@/components/ui/Button";
+import { type AddressFormat } from "@/lib/address-format";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
 
 import type { Registration } from "./use-registration";
 
-export function registrationPowerSummary(registration: Registration) {
+export function registrationPowerSummary(
+  registration: Registration,
+  format: AddressFormat
+) {
   const {
     draft,
     power,
@@ -47,7 +51,9 @@ export function registrationPowerSummary(registration: Registration) {
       mode !== "holder" ||
       !arbitrum ||
       draft.arbitrumClaim.isPending ||
-      claim.arbitrumClaimFailed
+      claim.arbitrumClaimFailed ||
+      // Naming nobody, an EOA votes from itself and a contract doesn't: unknown until the code read.
+      (!claim.arbitrumNamesNow && !draft.ownArbitrumCode.isSuccess)
     )
       return null;
     return {
@@ -78,14 +84,18 @@ export function registrationPowerSummary(registration: Registration) {
   })();
 
   // After this: what each side votes with once the To do list is done.
+  const shown = (a: Address) => (format === "full" ? a : shortenAddress(a));
   const theirsLabel = arbitrum
-    ? `${shortenAddress(arbitrum)}'s voting power`
+    ? `${shown(arbitrum)}'s voting power`
     : "Their voting power";
   const afterThis = (() => {
     if (mode === "voter" && arbitrum) {
       const onEthereum = arbitrumIsWallet ? power.ownVotes : power.votingPower;
       const vp = power.votingPower ?? BigInt(0);
       const own = power.ownVotes ?? BigInt(0);
+      // An address the wallet names on Arbitrum One can vote with the wallet's own voting power, so
+      // that part isn't drawn as unused.
+      const alsoVotes = arbitrumIsWallet ? null : draft.ownNamesOtherOnArbitrum;
       const parts: { part: Part; value: bigint; label: string }[] =
         arbitrumIsWallet
           ? []
@@ -118,6 +128,7 @@ export function registrationPowerSummary(registration: Registration) {
                 },
                 { part: "theirs", value: vp, label: theirsLabel },
               ];
+      const drawn = parts.filter((p) => !(alsoVotes && p.part === "unused"));
       return (
         <div className="space-y-2.5">
           <div className="grid gap-2 sm:grid-cols-2">
@@ -134,18 +145,27 @@ export function registrationPowerSummary(registration: Registration) {
               testId="l1-reg-after-ethereum"
             />
           </div>
-          {parts.length > 0 && (
+          {drawn.length > 0 && (
             <PowerBar
-              parts={parts.map((p) => ({ ...p, amount: fmt(p.value) }))}
+              parts={drawn.map((p) => ({ ...p, amount: fmt(p.value) }))}
             />
+          )}
+          {alsoVotes && (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="l1-reg-after-also-votes"
+            >
+              On Arbitrum One this wallet still names{" "}
+              <AddressName address={alsoVotes} on="ethereum" />, which can vote
+              on Ethereum with your voting power ({fmt(power.ownVotes)}).
+            </p>
           )}
         </div>
       );
     }
     if (!arbitrum) return null;
-    const holder = arbitrumIsWallet ? "This wallet" : shortenAddress(arbitrum);
-    const voter =
-      ethereum && ethereum !== zeroAddress ? shortenAddress(ethereum) : null;
+    const holder = arbitrumIsWallet ? "This wallet" : shown(arbitrum);
+    const voter = ethereum && ethereum !== zeroAddress ? shown(ethereum) : null;
     return (
       <div className="space-y-2">
         <div className="grid gap-2 sm:grid-cols-2">

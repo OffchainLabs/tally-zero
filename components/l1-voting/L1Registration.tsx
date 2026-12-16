@@ -22,6 +22,7 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
+import { useAddressFormat } from "@/lib/address-format";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
 import { SAFE_WALLET } from "@/lib/l1-voting/safe";
 import { ARBITRUM_CONFIRMATION_DAYS } from "@/lib/l1-voting/timing";
@@ -46,23 +47,38 @@ import { useRegistration } from "./registration/use-registration";
 export function L1Registration() {
   const { address, isConnected } = useAccount();
   const { open } = useAppKit();
-  const { data: deployment, isPending, error } = useL1VotingDeployment();
+  const {
+    data: deployment,
+    isPending,
+    error,
+    refetch,
+  } = useL1VotingDeployment();
 
-  if (!isPending && !deployment)
+  if (!isPending && !deployment) {
+    // A failed read isn't "no deployment": say what failed, and try again on request.
+    const readFailed = !!error && !(error instanceof DeploymentCheckError);
     return (
       <Card variant="glass">
-        <CardContent className="pt-6">
+        <CardContent className="space-y-3 pt-6">
           <p
             className="text-sm text-muted-foreground"
             data-testid="l1-registration-unavailable"
           >
             {error instanceof DeploymentCheckError
               ? DEPLOYMENT_CHECK_FAILED
-              : "L1 voting is not available yet."}
+              : readFailed
+                ? `Couldn't check the L1 voting contracts on Ethereum: ${error.message}`
+                : "L1 voting is not available yet."}
           </p>
+          {readFailed && (
+            <Button variant="outline" size="sm" onClick={() => void refetch()}>
+              Try again
+            </Button>
+          )}
         </CardContent>
       </Card>
     );
+  }
 
   if (!isConnected)
     return (
@@ -101,8 +117,10 @@ export function L1RegistrationSkeleton() {
   );
 }
 
-function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
+/** The page for a connected wallet. The /dev registration prototype renders it over made-up chains. */
+export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const registration = useRegistration(deployment);
+  const format = useAddressFormat();
   const { pair } = registration;
   if (!pair) {
     const { ownEthereumSide, ownArbitrumSide } = registration.draft;
@@ -136,8 +154,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const { draft, actions, badgeStatus, mode, claim, A } = registration;
   const { arbitrum, ethereum, pairing, linked } = draft;
 
-  const { afterThis, current } = registrationPowerSummary(registration);
+  const { afterThis, current } = registrationPowerSummary(registration, format);
   const { removed, rows, left, nothingToDo } = registrationSteps(registration);
+  // In holder mode a failed Arbitrum One claim read is also the pairing's error: say it once.
+  const arbitrumClaimError = mode === "holder" && claim.arbitrumClaimFailed;
   // The pair on screen is still the link's, and something is left to send.
   const showLinked =
     !!linked &&
@@ -206,7 +226,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             )}
           </dl>
 
-          {mode === "holder" && claim.arbitrumClaimFailed && (
+          {arbitrumClaimError && (
             <div
               className="space-y-2"
               data-testid="l1-reg-arbitrum-claim-error"
@@ -224,7 +244,7 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               </Button>
             </div>
           )}
-          {!pairing && draft.pairingError && (
+          {!pairing && draft.pairingError && !arbitrumClaimError && (
             <div className="space-y-2" data-testid="l1-reg-pairing-error">
               <p className="text-sm text-destructive">
                 Couldn&apos;t read this pairing from the chains:{" "}
@@ -272,10 +292,10 @@ function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 className="divide-y divide-border/60"
                 data-testid="l1-reg-steps"
               >
-                {rows.map((r) => (
+                {rows.map((r, i) => (
                   <ToDoRow
                     key={r.chain}
-                    n={r.state === "later" ? 2 : 1}
+                    n={i + 1}
                     chain={r.chain}
                     state={r.state}
                     title={r.title}
