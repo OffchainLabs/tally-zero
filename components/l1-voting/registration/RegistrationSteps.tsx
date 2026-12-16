@@ -149,7 +149,12 @@ export function registrationSteps(registration: Registration) {
       ) : (
         <SwitchWallet
           testId="l1-reg-switch-ethereum"
-          text={<>Next: connect {E} on Ethereum.</>}
+          text={
+            <>
+              Only {E} can send this, on Ethereum. If it&apos;s your wallet,
+              switch to it.
+            </>
+          }
           onSwitch={() => actions.open()}
         />
       )}
@@ -241,7 +246,23 @@ export function registrationSteps(registration: Registration) {
               )}
             </span>
           </p>
-          {replaces && (
+          {/* The replace warning is for the Arbitrum One side's own wallet. Naming it on Ethereum
+              doesn't let another wallet change what it names. */}
+          {replaces && !arbitrumIsWallet && (
+            <Notice testId="l1-reg-arbitrum-names-other">
+              On Arbitrum One, {A} names{" "}
+              <AddressName address={claim.arbitrumNamesNow!} on="ethereum" /> as
+              its Ethereum address
+              {ethereum === zeroAddress ? (
+                <>. Only {A} can remove it.</>
+              ) : (
+                <>
+                  , not {E}. Only {A} can change that.
+                </>
+              )}
+            </Notice>
+          )}
+          {replaces && arbitrumIsWallet && (
             <div className="space-y-2">
               <Notice testId="l1-reg-arbitrum-replaces">
                 On Arbitrum One, {A} names{" "}
@@ -375,7 +396,12 @@ export function registrationSteps(registration: Registration) {
           ) : pairing.arbitrumSigns ? (
             <SwitchWallet
               testId="l1-reg-switch-arbitrum"
-              text={<>Next: connect {A} on Arbitrum One.</>}
+              text={
+                <>
+                  Only {A} can send this, on Arbitrum One. If it&apos;s your
+                  wallet, switch to it.
+                </>
+              }
               onSwitch={() => actions.open()}
             />
           ) : safe.ownersLoading ? (
