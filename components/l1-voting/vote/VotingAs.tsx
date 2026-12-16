@@ -218,7 +218,8 @@ export function ArbitrumContractSelf({
 }
 
 /**
- * Arbitrum One addresses that, the indexer says, named this address as their Ethereum address.
+ * Arbitrum One addresses that, the indexer says, named this address as their Ethereum address on
+ * Arbitrum One.
  * Anyone can name any address, so the ones with voting power come first, each shows in full, and
  * only a few show until asked.
  */
@@ -255,7 +256,7 @@ function SuggestedDelegates({
             >
               <span className="min-w-0 flex-1">
                 The indexer says <Addr value={d} on="arbitrum" full /> named
-                this address as its Ethereum address.
+                this address as its Ethereum address on Arbitrum One.
                 {power !== undefined && (
                   <span
                     className="block text-muted-foreground"
@@ -322,8 +323,9 @@ export function VotingAs({
    */
   brokenLink: { names: Address | null; signs: boolean } | null;
   /**
-   * Linked on Ethereum to an EOA delegate that names nobody on Arbitrum One: it signs for this
-   * address on each proposal (the signing link). Supported, not broken.
+   * Linked on Ethereum to an EOA delegate that names nobody on Arbitrum One: votes count on the
+   * proposals it signs for (the signing link). Only this address's claim says so; the delegate
+   * hasn't agreed to anything.
    */
   signsPerProposal: boolean;
   /** The "Change" box is open. */
@@ -387,9 +389,12 @@ export function VotingAs({
           data-testid="l1-vote-link-broken"
           className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2"
         >
-          <p className="font-medium">Your address pairing is broken</p>
+          <p className="font-medium">
+            <Addr value={delegate} on="arbitrum" /> doesn&apos;t name this
+            address on Arbitrum One
+          </p>
           <p className="text-xs text-muted-foreground">
-            On Ethereum this address is paired with{" "}
+            On Ethereum this address names{" "}
             <Addr value={delegate} on="arbitrum" />, but on Arbitrum One{" "}
             <Addr value={delegate} on="arbitrum" />{" "}
             {brokenLink.names ? (
@@ -403,14 +408,15 @@ export function VotingAs({
             .{" "}
             {brokenLink.signs ? (
               <>
-                Until both sides name each other again,{" "}
-                <Addr value={delegate} on="arbitrum" /> has to sign for this
-                address on each proposal.
+                Until <Addr value={delegate} on="arbitrum" /> names this address
+                on Arbitrum One, votes from it count only on proposals{" "}
+                <Addr value={delegate} on="arbitrum" /> signs for.
               </>
             ) : (
               <>
-                Votes from this address won&apos;t count on new proposals until
-                both sides name each other again.
+                Votes from this address won&apos;t count on new proposals until{" "}
+                <Addr value={delegate} on="arbitrum" /> names it on Arbitrum
+                One.
               </>
             )}{" "}
             A new pairing takes {PAIRING_WAIT} to count on Ethereum.
@@ -432,14 +438,15 @@ export function VotingAs({
           className="space-y-1 rounded-md border bg-muted/30 px-3 py-2 text-xs"
         >
           <p className="text-sm font-medium">
-            <Addr value={delegate} on="arbitrum" /> signs for this address on
-            each proposal
+            Votes count only on proposals{" "}
+            <Addr value={delegate} on="arbitrum" /> signs for
           </p>
           <p className="text-muted-foreground">
-            <Addr value={delegate} on="arbitrum" /> hasn&apos;t named this
-            address on Arbitrum One, so on each proposal you send it a signing
-            link from this panel, it signs, and then you vote. To stop needing
-            that, <Addr value={delegate} on="arbitrum" /> names this address on
+            This address names <Addr value={delegate} on="arbitrum" /> on
+            Ethereum, but <Addr value={delegate} on="arbitrum" /> hasn&apos;t
+            named it on Arbitrum One. On each proposal, send it a signing link
+            from this panel. Once it signs, you can vote. To stop needing that,{" "}
+            <Addr value={delegate} on="arbitrum" /> names this address on
             Arbitrum One. That takes {PAIRING_WAIT} to count on Ethereum.{" "}
             <Link
               href={registrationHref({ arbitrum: delegate, ethereum: voter })}
