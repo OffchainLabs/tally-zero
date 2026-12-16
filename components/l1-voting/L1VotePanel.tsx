@@ -4,6 +4,7 @@ import { useAppKit } from "@reown/appkit/react";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import {
   type Address,
@@ -73,8 +74,10 @@ type L1VotePanelProps = {
   proposalId: string;
   governorAddress: string;
   deployment: PinnedDeployment | null | undefined;
-  /** Set when the page could not confirm the proposal's content on Ethereum. */
+  /** Set when the page has not confirmed the proposal's content on Ethereum. */
   blockedReason?: string | null;
+  /** blockedReason is a check still running, not a failure: shown as loading, voting still waits. */
+  blockedPending?: boolean;
 };
 
 export function L1VotePanel(props: L1VotePanelProps) {
@@ -103,10 +106,11 @@ export function L1VotePanel(props: L1VotePanelProps) {
   );
 }
 
-/** Arbitrum One from the RPC settings (an archive node), or the local testnode's. */
+/** Arbitrum One from the RPC settings (an archive node), or the local testnode's, and its chain. */
 function useArbitrumClient(): {
   client: PublicClient | undefined;
   url: string;
+  chainId: number | undefined;
 } {
   const { l2Rpc, isHydrated } = useRpcSettings();
   const url = isLocalChainsEnabled() ? LOCAL_L2_RPC_URL : l2Rpc;
@@ -119,7 +123,14 @@ function useArbitrumClient(): {
         : undefined,
     [url, isHydrated]
   );
-  return { client, url };
+  // An RPC on another chain reads empty storage, which looks like no voting power: ask it once.
+  const { data: chainId } = useQuery({
+    queryKey: ["l1-voting", "l2-chain-id", url],
+    queryFn: () => client!.getChainId(),
+    enabled: !!client,
+    staleTime: Infinity,
+  });
+  return { client, url, chainId };
 }
 
 function VotePanel({
@@ -127,14 +138,20 @@ function VotePanel({
   governorAddress,
   deployment,
   blockedReason,
+  blockedPending,
 }: L1VotePanelProps) {
   const { address, isConnected } = useAccount();
   const { open } = useAppKit();
   const { openSettings } = useSettingsSheet();
+  // The settings sheet renders only in dev mode, read the same way SettingsSheet reads it.
+  const searchParams = useSearchParams();
+  const isDevMode = Array.from(searchParams.entries()).some(
+    ([key, value]) => key.toLowerCase() === "devmode" && value === "true"
+  );
   const chainId = l1VotingChainId();
   const l1 = usePublicClient({ chainId });
   // The URL keys the reads, so a new Arbitrum RPC from the settings reads again at once.
-  const { client: l2, url: l2Url } = useArbitrumClient();
+  const { client: l2, url: l2Url, chainId: l2ChainId } = useArbitrumClient();
 
   const [support, setSupport] = useState<number>(1);
   const [delegateInput, setDelegateInput] = useState("");
@@ -252,7 +269,11 @@ function VotePanel({
       ? "L1 voting is not deployed on this network."
       : governorMismatch
         ? "This page's governor is not the L1 voting governor this site knows, so voting is disabled."
-        : (blockedReason ?? null);
+        : deployment &&
+            l2ChainId !== undefined &&
+            l2ChainId !== deployment.l2ChainId
+          ? `The Arbitrum RPC this site reads from serves chain ${l2ChainId}, not Arbitrum One (chain ${deployment.l2ChainId}), so voting is disabled.`
+          : (blockedReason ?? null);
 
   const { delegates: suggested, powers: suggestedPowers } =
     useSuggestedDelegates(
@@ -354,10 +375,19 @@ function VotePanel({
         className="rounded-lg border p-4 space-y-3"
       >
         <h3 className="font-semibold">Vote on Ethereum</h3>
-        <p className="text-sm text-muted-foreground">
-          Connect the Ethereum address that votes for your delegate.
-        </p>
-        <Button onClick={() => open()}>Connect wallet</Button>
+        {/* A content check still running holds back the vote, not the Connect prompt. */}
+        {stopReason && !(blockedPending && stopReason === blockedReason) ? (
+          <p data-testid="l1-vote-stopped" className="text-sm text-destructive">
+            {stopReason}
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Connect the Ethereum address that votes for your delegate.
+            </p>
+            <Button onClick={() => open()}>Connect wallet</Button>
+          </>
+        )}
       </div>
     );
 
@@ -391,6 +421,12 @@ function VotePanel({
     !!authorizeFor &&
     vote?.status === "blocked" &&
     vote.blocker.code === "ALREADY_VOTED";
+  // The delegate's Ethereum address for this proposal is on chain and isn't the link's: nothing on
+  // the link can be done, so no steps or tick box, only the blocker that says so.
+  const linkTaken =
+    !!authorizeFor &&
+    vote?.status === "blocked" &&
+    vote.blocker.code === "OTHER_L1_ADDRESS";
   // Before the delegate signs: the Ethereum address it names on Arbitrum One now, when that isn't
   // the link's. Unknown (read pending or failed) shows nothing.
   const signingOverrides =
@@ -403,6 +439,15 @@ function VotePanel({
   // The delegate's signature is needed, and this wallet can't give it.
   const needsOtherSigner =
     !!ready_?.signer && !isAddressEqual(ready_.signer, address);
+  // The voter opened its own signing link: telling it to send the link holds only while the read
+  // still waits on that link's delegate to sign (not while loading, nor once signed or voted).
+  const hideOwnLinkNote =
+    !!activeSignLink &&
+    isAddressEqual(activeSignLink.voter, address) &&
+    !(
+      needsOtherSigner &&
+      isAddressEqual(ready_!.signer!, activeSignLink.delegate)
+    );
   const contractCantSign =
     !!ready_?.signer &&
     isAddressEqual(ready_.signer, address) &&
@@ -460,14 +505,20 @@ function VotePanel({
             Let <Addr value={authorizeFor} on="ethereum" full /> vote with your
             voting power{powerNote} on this proposal
           </p>
-          <SigningLinkSteps
-            me="delegate"
-            delegate={address}
-            voter={authorizeFor}
-            at={linkVoted ? 4 : authorizeDone ? 3 : 2}
-            namesNow={linkVoted ? null : signingOverrides}
-          />
-          {!authorizeDone && !linkVoted && (
+          {!linkTaken && (
+            <SigningLinkSteps
+              me="delegate"
+              delegate={address}
+              voter={authorizeFor}
+              at={linkVoted ? 4 : authorizeDone ? 3 : 2}
+              namesNow={linkVoted ? null : signingOverrides}
+              paired={
+                !!pairing?.arbitrumNames &&
+                isAddressEqual(pairing.arbitrumNames, authorizeFor)
+              }
+            />
+          )}
+          {!authorizeDone && !linkVoted && !linkTaken && (
             <div
               data-testid="l1-vote-authorize-check"
               className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2"
@@ -516,12 +567,18 @@ function VotePanel({
           address={forDelegate}
           names={pairing?.arbitrumNames ?? null}
           atSnapshot={
-            vote?.status === "blocked" && vote.blocker.code === "NEEDS_L2_CLAIM"
-              ? { claimed: vote.blocker.claimed }
-              : vote?.status === "blocked" &&
-                  vote.blocker.code === "OTHER_L1_ADDRESS"
-                ? { claimed: vote.blocker.registered }
-                : null
+            // Not read yet, or locked but Arbitrum One couldn't be read: the wallet it named at
+            // the snapshot may not be the one it names now.
+            !vote ||
+            (vote.status === "blocked" && vote.blocker.code === "L2_UNREADABLE")
+              ? "unknown"
+              : vote.status === "blocked" &&
+                  vote.blocker.code === "NEEDS_L2_CLAIM"
+                ? { claimed: vote.blocker.claimed }
+                : vote.status === "blocked" &&
+                    vote.blocker.code === "OTHER_L1_ADDRESS"
+                  ? { claimed: vote.blocker.registered }
+                  : null
           }
           noVote={
             vote?.status === "blocked" &&
@@ -532,7 +589,7 @@ function VotePanel({
         />
       )}
 
-      {activeSignLink && !authorizeFor && !stopReason && (
+      {activeSignLink && !authorizeFor && !stopReason && !hideOwnLinkNote && (
         <p
           data-testid="l1-vote-sign-link-other"
           className="rounded-md border bg-muted/30 px-3 py-2 text-sm"
@@ -593,7 +650,14 @@ function VotePanel({
         </div>
       )}
 
-      {stopReason ? (
+      {stopReason && blockedPending && stopReason === blockedReason ? (
+        <p
+          data-testid="l1-vote-checking"
+          className="flex items-center gap-2 text-sm text-muted-foreground"
+        >
+          <Loader2 className="h-4 w-4 animate-spin" /> {stopReason}
+        </p>
+      ) : stopReason ? (
         <p data-testid="l1-vote-stopped" className="text-sm text-destructive">
           {stopReason}
         </p>
@@ -679,7 +743,7 @@ function VotePanel({
           // not (the Ethereum code read hasn't settled).
           pairing={maybeArbitrumOnly ? null : pairingNow}
           contractOnEthereum={codeStatus === "success" && !!voterIsContract}
-          onOpenRpcSettings={() => openSettings("rpc")}
+          onOpenRpcSettings={isDevMode ? () => openSettings("rpc") : undefined}
         />
       ) : needsOtherSigner && !running ? (
         <NeedsDelegateSignature
