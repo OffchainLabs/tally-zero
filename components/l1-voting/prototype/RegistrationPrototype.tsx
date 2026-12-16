@@ -56,16 +56,18 @@ const groups = Object.entries(
   Object.groupBy(STATES, (state) => {
     if (state.link) return "Pairing link";
     if (state.down) return "Network error";
-    return state.wallet === WALLET ? "Connected wallet" : "Connected Safe";
+    return state.wallet === WALLET
+      ? "Connected as Wallet A"
+      : "Connected as a Safe";
   })
 );
 
 const names = {
-  [WALLET]: "Wallet",
+  [WALLET]: "Wallet A",
   [SAFE]: "Safe",
   [SAFE_BOTH]: "Safe",
-  [OTHER]: "Holder",
-  [VOTER]: "Voter",
+  [OTHER]: "Wallet B",
+  [VOTER]: "Wallet C",
 };
 
 function claimOn(state: PrototypeState, chain: Side) {
@@ -111,9 +113,18 @@ function ScenarioPicker({
         <p className="mt-1.5 text-sm text-muted-foreground">{current.label}</p>
       </div>
       <div className="hidden lg:block">
-        <p className="mb-2 text-xs text-muted-foreground">
-          A → B means A names B on that chain. A dash means no claim.
-        </p>
+        <div className="mb-2 space-y-1 text-xs text-muted-foreground">
+          <p>
+            <strong className="font-medium text-foreground">
+              Arbitrum One
+            </strong>{" "}
+            · A → B means A chose B to vote on A’s behalf.
+          </p>
+          <p>
+            <strong className="font-medium text-foreground">Ethereum</strong> ·
+            A → B means A wants to use B’s voting power.
+          </p>
+        </div>
         <ChoiceList
           label="Registration scenario"
           testId="proto-scenarios"
@@ -160,8 +171,12 @@ function ScenarioPicker({
                       </span>
                       {state.name}
                     </span>
-                    <span>{claimOn(state, "arbitrum")}</span>
-                    <span>{claimOn(state, "ethereum")}</span>
+                    <span className="text-xs">
+                      {claimOn(state, "arbitrum")}
+                    </span>
+                    <span className="text-xs">
+                      {claimOn(state, "ethereum")}
+                    </span>
                   </button>
                 );
               })}
