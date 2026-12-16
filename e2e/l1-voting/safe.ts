@@ -23,6 +23,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { Wallet } from "./recording";
 import { scenario } from "./scenario";
 
+/** The Safe baked into the testnode image (owners dev1, dev2). */
+export const TEST_SAFE = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B" as const;
+
 const L2_RPC = process.env.NEXT_PUBLIC_LOCAL_L2_RPC ?? "http://127.0.0.1:8547";
 const l2Chain = defineChain({
   id: 412346,

@@ -19,7 +19,7 @@ import { type Page, expect, test } from "@playwright/test";
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
 import { pairWithNamer } from "./registration-page";
-import { claimThroughSafe, expectSafeHandoff } from "./safe";
+import { claimThroughSafe, expectSafeHandoff, TEST_SAFE } from "./safe";
 import {
   api,
   eventually,
@@ -36,7 +36,6 @@ test.describe.configure({ mode: "serial" });
 test.afterEach(async ({}, testInfo) => saveVideos(testInfo));
 
 let deployment: { governor: string; l2DelegateMapping: `0x${string}` };
-const safe = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B" as const; // baked test Safe (owners dev1, dev2)
 const safeVoter = DEV_WALLETS.candidates; // the L1 address the Safe registers in this run
 
 const proposalPath = (id: string, tab?: string) =>
@@ -73,16 +72,16 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
   deployment ??= await api("/api/l1-voting/deployment");
   // A real multisig: the baked Safe is 1-of-2, so make it 2-of-2 first. The signer's page says to
   // connect the Safe; the spec plays its signers: owner #2 approves, owner #1 executes.
-  await scenario("safe-threshold", safe, 2);
+  await scenario("safe-threshold", TEST_SAFE, 2);
   // A signer's own wallet can't set up the Safe's pair, so it comes in a link.
   const owner = await recordedPage(
     browser,
     DEV_WALLETS.profile,
-    `/delegates/l1-registration?arbitrum=${safe}&ethereum=${safeVoter.address}`
+    `/delegates/l1-registration?arbitrum=${TEST_SAFE}&ethereum=${safeVoter.address}`
   );
   await expectSafeHandoff(owner);
   await claimThroughSafe(
-    safe,
+    TEST_SAFE,
     deployment.l2DelegateMapping,
     safeVoter.address as `0x${string}`,
     DEV_WALLETS.profile
@@ -100,7 +99,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
     safeVoter,
     "/delegates/l1-registration"
   );
-  await pairWithNamer(voter, safe);
+  await pairWithNamer(voter, TEST_SAFE);
   await voter.getByTestId("l1-reg-l1-submit").click();
   await expect(voter.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",
@@ -112,7 +111,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
   await scenario("settle");
   // Open the Safe's pair from the link again: now paired.
   await owner.goto(
-    `/delegates/l1-registration?arbitrum=${safe}&ethereum=${safeVoter.address}`
+    `/delegates/l1-registration?arbitrum=${TEST_SAFE}&ethereum=${safeVoter.address}`
   );
   await expect(owner.getByTestId("l1-reg-status")).toHaveAttribute(
     "data-status",
@@ -122,7 +121,7 @@ test("1. a Safe delegate registers its L1 voter through the UI", async ({
   await expect(owner.getByTestId("l1-reg-provable")).toContainText("Yes", {
     timeout: 120_000,
   });
-  const reg = await api(`/api/l1-voting/registrations/${safe}`);
+  const reg = await api(`/api/l1-voting/registrations/${TEST_SAFE}`);
   expect(reg.l2Claim.l1Address.toLowerCase()).toBe(
     safeVoter.address.toLowerCase()
   );
@@ -203,7 +202,7 @@ test("6. the first vote is cast by script with Arbitrum down, and locks the snap
   expect(p.votes[0].delegate).toBe(DEV_WALLETS.second.address.toLowerCase());
   // Locked to the stalled assertion: voting carried on with the last confirmed state.
   const plan = await api(
-    `/api/l1-voting/vote-plan/${id}?delegate=${safe}&l1Voter=${safeVoter.address}`
+    `/api/l1-voting/vote-plan/${id}?delegate=${TEST_SAFE}&l1Voter=${safeVoter.address}`
   );
   expect(plan.assertionHash).toBe(state.stalledAssertion);
   const page = await recordedPage(browser, null, proposalPath(id));
@@ -234,7 +233,7 @@ test("8. the Safe votes through its L1 voter in the UI, the rollup still stalled
     { timeout: 120_000 }
   );
   await expect(panel.getByTestId("l1-vote-as")).toContainText(
-    safe.slice(0, 6),
+    TEST_SAFE.slice(0, 6),
     { ignoreCase: true }
   );
   await expect(panel.getByTestId("l1-vote-power")).toContainText("5,000,000", {
@@ -252,7 +251,7 @@ test("8. the Safe votes through its L1 voter in the UI, the rollup still stalled
     return votes.some(
       (v) =>
         v.voter === safeVoter.address.toLowerCase() &&
-        v.delegate === safe.toLowerCase()
+        v.delegate === TEST_SAFE.toLowerCase()
     );
   });
 });
@@ -260,27 +259,28 @@ test("8. the Safe votes through its L1 voter in the UI, the rollup still stalled
 test("9. the indexer loses Ethereum; a vote lands anyway and is indexed on recovery", async () => {
   test.setTimeout(30 * 60_000);
   const id = await recoveryId();
+  const outageVoteIndexed = async () =>
+    (
+      await api<any[]>(
+        `/api/tally/proposals/${deployment.governor.toLowerCase()}/${id}/votes`
+      )
+    ).some((v) => v.voter === "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266");
   await setIndexerL1Rpc(false);
   try {
     await scenario("direct-vote", 0, 1);
-    await new Promise((r) => setTimeout(r, 30_000));
+    // With no Ethereum RPC, the indexer can't have the vote yet.
+    for (let check = 0; check < 6; check++) {
+      await new Promise((r) => setTimeout(r, 5_000));
+      expect(await outageVoteIndexed(), "vote indexed during the outage").toBe(
+        false
+      );
+    }
     const health = await fetch(`${INDEXER}/health`).catch(() => null);
     expect(health?.ok, "indexer still serving during the outage").toBe(true);
   } finally {
     await setIndexerL1Rpc(true);
   }
-  await eventually(
-    "the outage vote is indexed",
-    async () => {
-      const votes = await api<any[]>(
-        `/api/tally/proposals/${deployment.governor.toLowerCase()}/${id}/votes`
-      );
-      return votes.some(
-        (v) => v.voter === "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266"
-      );
-    },
-    600_000
-  );
+  await eventually("the outage vote is indexed", outageVoteIndexed, 600_000);
 });
 
 test("10. the rollup recovers", async () => {
