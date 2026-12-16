@@ -10,7 +10,8 @@ import { AddressName } from "./AddressName";
 
 /**
  * Step 1 for a Safe that isn't the connected wallet. Only the Safe itself sets up its voting, from
- * Safe{Wallet} through WalletConnect, so this says to connect it, as for any other address.
+ * Safe{Wallet} through WalletConnect. The connected wallet naming it on Ethereum doesn't make it
+ * the Safe's, so this says who sends the step, then how to connect the Safe if it's yours.
  */
 export function SafeHandoff({
   safe,
@@ -28,7 +29,7 @@ export function SafeHandoff({
       data-testid="l1-reg-safe-handoff"
     >
       <p className="flex-1 text-sm text-muted-foreground">
-        Next: connect <AddressName address={safe} on="arbitrum" /> from{" "}
+        Only <AddressName address={safe} on="arbitrum" /> can send this, from{" "}
         {home ? (
           <a
             href={home}
@@ -42,8 +43,8 @@ export function SafeHandoff({
         ) : (
           SAFE_WALLET
         )}
-        . It&apos;s a Safe: in {SAFE_WALLET}, open WalletConnect and connect it
-        to this page.
+        . If it&apos;s your Safe, open WalletConnect in {SAFE_WALLET} and
+        connect it to this page.
       </p>
       <Button
         variant="outline"
