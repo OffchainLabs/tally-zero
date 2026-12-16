@@ -9,6 +9,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/Popover";
 import { env } from "@/env";
+import { useAddressFormat } from "@/lib/address-format";
 import {
   type LaterVote,
   proofPlan,
@@ -16,7 +17,13 @@ import {
   voteSteps,
 } from "@/lib/l1-voting/later-vote";
 
-import { type CopyCtx, named, short, StepMarker } from "./VoteStatus";
+import {
+  addressText,
+  type CopyCtx,
+  named,
+  short,
+  StepMarker,
+} from "./VoteStatus";
 
 export const SUPPORT = [
   { value: 1, label: "For" },
@@ -68,7 +75,7 @@ function actionCopy(
 ): { text: string; cost: string; before: string } {
   const delegate = isAddressEqual(ctx.delegate, ctx.connected)
     ? "this address"
-    : short(ctx.delegate);
+    : addressText(ctx.delegate, ctx.format);
   const voter = named(ctx.voter, ctx);
   const together = plan && !plan.votesProven && proofPlan(plan).length > 1;
   switch (kind) {
@@ -98,10 +105,10 @@ function actionCopy(
       const replaces = plan?.l1Claim?.replaces;
       return {
         text: replaces
-          ? `Re-pair this address on Ethereum from ${short(replaces)} to ${short(ctx.delegate)}`
+          ? `Re-pair this address on Ethereum from ${addressText(replaces, ctx.format)} to ${addressText(ctx.delegate, ctx.format)}`
           : isAddressEqual(ctx.delegate, ctx.voter)
             ? "Pair this address with the same address on Arbitrum One"
-            : `Pair this address with your Arbitrum One address ${short(ctx.delegate)}`,
+            : `Pair this address with your Arbitrum One address ${addressText(ctx.delegate, ctx.format)}`,
         cost: "1 transaction, one time",
         before: "Already paired on Ethereum",
       };
@@ -113,6 +120,9 @@ function actionCopy(
 
 const MULTICALL_NOTE =
   "These calls are sent as one Multicall3.aggregate3 transaction. If any call fails, none of them apply.";
+/** The shared root proof is the one call sent with allowFailure (see proofTransaction). */
+const MULTICALL_ROOT_NOTE =
+  "These calls are sent as one Multicall3.aggregate3 transaction. If a call fails, none of them apply. The one exception is proveDelegateMappingStorageRoot: if someone else has already sent it for this snapshot, the other calls still apply.";
 const BEFORE_NOTE =
   "Already on chain for this proposal's snapshot, sent by you or anyone else. Sending it again would revert (AlreadyProven).";
 
@@ -142,7 +152,15 @@ function actionCalls(
         .map((c) => `L2StateMirror.${c.functionName}`);
       if (kind === "address" && plan?.signer)
         calls.unshift("ClaimL1Address (EIP-712 signature, no transaction)");
-      return { calls, note: proofs.length > 1 ? MULTICALL_NOTE : undefined };
+      const note =
+        proofs.length < 2
+          ? undefined
+          : proofs.some(
+                (c) => c.functionName === "proveDelegateMappingStorageRoot"
+              )
+            ? MULTICALL_ROOT_NOTE
+            : MULTICALL_NOTE;
+      return { calls, note };
     }
     case "claim":
       return {
@@ -247,6 +265,7 @@ export function Ready({
   onVote: () => void;
   ctx: CopyCtx;
 }) {
+  const format = useAddressFormat();
   const shownPlan = plan ?? vote;
   const actions = actionRows(
     shownPlan,
@@ -284,15 +303,15 @@ export function Ready({
         </div>
       )}
 
-      <div className="space-y-3 rounded-md border bg-muted/30 p-3">
+      <div className="space-y-3 rounded-md border bg-muted/30 p-3 [overflow-wrap:anywhere]">
         <p className="text-sm text-muted-foreground">
           {authorize
-            ? `What ${short(ctx.voter)} needs from you for this proposal:`
+            ? `What ${addressText(ctx.voter, format)} needs from you for this proposal:`
             : "What a vote here takes for this proposal:"}
         </p>
         <ol className="text-sm" data-testid="l1-vote-steps">
           {actions.map((row, i) => {
-            const copy = actionCopy(row.kind, shownPlan, ctx);
+            const copy = actionCopy(row.kind, shownPlan, { ...ctx, format });
             const active =
               row.status === "wallet" || row.status === "confirming";
             const done = row.status === "done" || row.status === "before";
@@ -415,12 +434,12 @@ export function Ready({
         <p className="pt-2">
           Votes on Ethereum count Arbitrum One voting power as of the
           proposal&apos;s snapshot. Your delegate&apos;s power, and which
-          Ethereum address votes for it, are proven to the governor with Merkle
-          proofs of Arbitrum state that the contract checks itself. Each proof
-          is stored once per delegate per snapshot: if you, or anyone else,
-          already sent it for this proposal, its step shows as already proven.
-          Pairing this address with its delegate on Ethereum is needed once per
-          address.
+          Ethereum address votes for it, are proven to a contract the governor
+          reads: the power with a Merkle proof of Arbitrum state, the address
+          with another such proof or the delegate&apos;s signature. Each is
+          stored once per delegate per snapshot: if you, or anyone else, already
+          sent it for this proposal, its step shows as already proven. Pairing
+          this address with its delegate on Ethereum is needed once per address.
         </p>
       </details>
     </div>
