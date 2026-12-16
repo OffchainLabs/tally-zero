@@ -18,24 +18,20 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { expect, test, type Page } from "@playwright/test";
+import { zeroAddress } from "viem";
 
+import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos, type Wallet } from "./recording";
 import { chooseSide, pairWithNamer } from "./registration-page";
-import { claimThroughSafe, expectSafeHandoff } from "./safe";
+import { claimThroughSafe, expectSafeHandoff, TEST_SAFE } from "./safe";
 import {
   api,
   eventually,
+  INDEXER,
   INDEXER_REPO,
   L1_CHAIN,
   scenarioChecks,
 } from "./scenario";
-
-const SAFE = "0x8Df5b801aD8FD2F9589c284979e6795f418A5c9B" as const;
-const SAFE_OWNER_1 = {
-  key: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
-  address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-};
-const ZERO = "0x0000000000000000000000000000000000000000";
 
 test.skip(!INDEXER_REPO, "set WORST_CASE_INDEXER_REPO (run-worst-case.sh)");
 test.describe.configure({ mode: "serial" });
@@ -292,6 +288,12 @@ test("voting: the indexer goes down and the vote goes through anyway", async ({
   // reads only Ethereum and Arbitrum One, so the vote doesn't wait for it.
   await killIndexer();
   await vote(p, "for");
+  // The next case reads the indexer's API: wait out the restart.
+  await eventually(
+    "the indexer is back",
+    async () => (await fetch(`${INDEXER}/ready`)).ok,
+    10 * 60_000
+  );
 });
 
 test("registration: a Safe revokes its voting address; a later claim misses a locked snapshot", async ({
@@ -300,7 +302,7 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   test.setTimeout(45 * 60_000);
   const owner = await recordedPage(
     browser,
-    SAFE_OWNER_1,
+    DEV_WALLETS.profile,
     "/delegates/l1-registration"
   );
 
@@ -309,20 +311,20 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   // comes in a link, as a signer's own wallet can't set it up for the Safe.
   async function safeClaim(l1Voter: string) {
     await owner.goto(
-      `/delegates/l1-registration?arbitrum=${SAFE}&ethereum=${l1Voter}`
+      `/delegates/l1-registration?arbitrum=${TEST_SAFE}&ethereum=${l1Voter}`
     );
     await expectSafeHandoff(owner);
     await claimThroughSafe(
-      SAFE,
+      TEST_SAFE,
       mapping,
       l1Voter as `0x${string}`,
-      SAFE_OWNER_1
+      DEV_WALLETS.profile
     );
   }
 
   // Revoke: claiming the zero address leaves nothing provable for the Safe. Confirm it, so the
   // next snapshot sees it.
-  await safeClaim(ZERO);
+  await safeClaim(zeroAddress);
   // Once the removal lands, step 1 is done and leaves the To do list.
   await expect(owner.getByTestId("l1-reg-nothing")).toHaveText(
     "Nothing to do. On Arbitrum One, this address names no Ethereum address.",
@@ -349,8 +351,11 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
     }
   );
   const voter = await recordedPage(browser, w.lateVoter, page(ids.late));
-  await chooseDelegate(voter, SAFE);
+  await chooseDelegate(voter, TEST_SAFE);
   await expectBlocker(voter, "NEEDS_L2_CLAIM");
+  await expect(panelOf(voter).getByTestId("l1-vote-blocked")).toContainText(
+    "Paired after this proposal's snapshot"
+  );
 });
 
 test("outcomes: defeated, short of quorum, cancelled and executed proposals", async ({
@@ -379,6 +384,8 @@ test("outcomes: defeated, short of quorum, cancelled and executed proposals", as
   const defeated = await recordedPage(browser, w.small, page(ids.defeated));
   await expectState(defeated, "DEFEATED");
   await expectBlocker(defeated, "CLOSED");
+  // Stages show only on the Lifecycle tab: wait for the ended vote before looking past it.
+  await expectStage(defeated, "VOTING_ACTIVE", "COMPLETED");
   await expect(defeated.locator('[data-stage-type="L1_TIMELOCK"]')).toHaveCount(
     0
   );
