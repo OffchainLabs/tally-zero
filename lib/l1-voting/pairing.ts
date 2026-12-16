@@ -116,14 +116,14 @@ export function registrationPlan(pair: Pairing | undefined, wallet: Address) {
 
 export const REGISTRATION_PATH = "/delegates/l1-registration";
 
-/** The registration page, opened on a given pair. */
-export function registrationHref(pair: {
-  arbitrum?: Address;
-  ethereum?: Address;
-}): string {
+/** Open a pair on the registration page, or on the prototype when sharing simulated addresses. */
+export function registrationHref(
+  pair: { arbitrum?: Address; ethereum?: Address },
+  path = REGISTRATION_PATH
+): string {
   const params = new URLSearchParams();
   if (pair.arbitrum) params.set("arbitrum", pair.arbitrum);
   if (pair.ethereum) params.set("ethereum", pair.ethereum);
   const query = params.toString();
-  return query ? `${REGISTRATION_PATH}?${query}` : REGISTRATION_PATH;
+  return query ? `${path}?${query}` : path;
 }

@@ -2,21 +2,24 @@
 
 /**
  * The registration page (/delegates/l1-registration) in made-up states, to review it at a glance.
- * The picker chooses a state; under it is the real page (`PairingFlow`), over a fake wallet, fake
+ * The picker chooses a state for the real page (`PairingFlow`), over a fake wallet, fake
  * chains and a fake indexer that answer from the state's facts (./fake-chain, ./states). Nothing
  * leaves the browser, and the wallet sends and signs nothing. Served at
  * /dev/l1-registration-prototype outside production.
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Check, FlaskConical } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { WagmiProvider } from "wagmi";
 
+import { ChainLogo } from "@/components/l1-voting/ChainLogo";
 import {
   L1RegistrationSkeleton,
   PairingFlow,
 } from "@/components/l1-voting/L1Registration";
+import { ChoiceList } from "@/components/l1-voting/registration/VotingChoice";
 import { Button } from "@/components/ui/Button";
 import { STORAGE_KEYS } from "@/config/storage-keys";
 import { L1VotingApiContext } from "@/hooks/use-l1-pairing";
@@ -25,13 +28,19 @@ import {
   fakeIndexer,
   PROTOTYPE_DEPLOYMENT,
   prototypeConfig,
+  type Side,
 } from "./fake-chain";
 import {
   factsFor,
   type Holding,
   HOLDINGS,
+  OTHER,
   type PrototypeState,
+  SAFE,
+  SAFE_BOTH,
   STATES,
+  VOTER,
+  WALLET,
 } from "./states";
 
 /** The page keeps an unfinished pair in the session. A made-up one must not reach the real page. */
@@ -41,6 +50,127 @@ function clearDraft() {
   } catch {
     // Nothing was kept.
   }
+}
+
+const groups = Object.entries(
+  Object.groupBy(STATES, (state) => {
+    if (state.link) return "Pairing link";
+    if (state.down) return "Network error";
+    return state.wallet === WALLET ? "Connected wallet" : "Connected Safe";
+  })
+);
+
+const names = {
+  [WALLET]: "Wallet",
+  [SAFE]: "Safe",
+  [SAFE_BOTH]: "Safe",
+  [OTHER]: "Holder",
+  [VOTER]: "Voter",
+};
+
+function claimOn(state: PrototypeState, chain: Side) {
+  if (state.down === chain) return "Read failed";
+  const claim = state.claims.find((c) => c.on === chain);
+  if (!claim) return <span className="text-muted-foreground/60">—</span>;
+
+  return `${names[claim.by]} → ${names[claim.names]}`;
+}
+
+const columns = "grid grid-cols-[1.45fr_1fr_1fr] items-center gap-2 px-3";
+
+function ScenarioPicker({
+  current,
+  onPick,
+}: {
+  current: PrototypeState;
+  onPick: (state: PrototypeState) => void;
+}) {
+  return (
+    <>
+      <div className="lg:hidden">
+        <label className="block text-sm font-medium">
+          Scenario
+          <select
+            className="mt-1.5 h-10 w-full rounded-md border bg-background px-2 text-foreground focus-visible:outline-ring"
+            value={current.id}
+            onChange={(event) =>
+              onPick(STATES.find((s) => s.id === event.target.value)!)
+            }
+          >
+            {groups.map(([group, states]) => (
+              <optgroup key={group} label={group}>
+                {states.map((state) => (
+                  <option key={state.id} value={state.id}>
+                    {state.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <p className="mt-1.5 text-sm text-muted-foreground">{current.label}</p>
+      </div>
+      <div className="hidden lg:block">
+        <p className="mb-2 text-xs text-muted-foreground">
+          A → B means A names B on that chain. A dash means no claim.
+        </p>
+        <ChoiceList
+          label="Registration scenario"
+          testId="proto-scenarios"
+          value={current.id}
+        >
+          <div
+            className={`${columns} bg-muted/50 py-2 text-xs font-medium text-muted-foreground`}
+          >
+            <span>Scenario</span>
+            <span className="flex items-center gap-1.5">
+              <ChainLogo chain="arbitrum" /> Arbitrum One
+            </span>
+            <span className="flex items-center gap-1.5">
+              <ChainLogo chain="ethereum" /> Ethereum
+            </span>
+          </div>
+          {groups.map(([group, states]) => (
+            <div key={group} role="group" aria-label={group} className="pb-1">
+              <h2 className="px-3 pb-1 pt-2 text-xs font-medium text-muted-foreground">
+                {group}
+              </h2>
+              {states.map((state) => {
+                const selected = state.id === current.id;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    aria-label={`${state.name}. ${state.label}`}
+                    title={state.label}
+                    key={state.id}
+                    data-testid={`proto-state-${state.id}`}
+                    className={`${columns} min-h-8 w-full text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${selected ? "bg-primary/15 text-primary" : "hover:bg-accent"}`}
+                    onClick={() => onPick(state)}
+                  >
+                    <span className="flex items-center gap-2 font-medium">
+                      <span
+                        aria-hidden
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? "border-primary bg-primary text-background" : "border-muted-foreground/50"}`}
+                      >
+                        {selected && (
+                          <Check className="h-3 w-3" strokeWidth={3} />
+                        )}
+                      </span>
+                      {state.name}
+                    </span>
+                    <span>{claimOn(state, "arbitrum")}</span>
+                    <span>{claimOn(state, "ethereum")}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </ChoiceList>
+      </div>
+    </>
+  );
 }
 
 export function RegistrationPrototype() {
@@ -57,56 +187,50 @@ export function RegistrationPrototype() {
     const link = state.link && new URLSearchParams(state.link).toString();
     router.replace(link ? `${pathname}?${link}` : pathname, { scroll: false });
   };
-  const choices = <T,>(
-    items: { id: T; label: string }[],
-    current: T,
-    onPick: (id: T) => void,
-    testId: string
-  ) => (
-    <div className="flex flex-wrap gap-2">
-      {items.map((item) => (
-        <Button
-          key={String(item.id)}
-          size="sm"
-          data-testid={`${testId}-${String(item.id)}`}
-          variant={item.id === current ? "default" : "outline"}
-          // The labels name the chain of each claim, so they run long: they wrap.
-          className="h-auto min-h-9 whitespace-normal py-1.5 text-left"
-          onClick={() => onPick(item.id)}
-        >
-          {item.label}
-        </Button>
-      ))}
-    </div>
-  );
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6 py-6">
-      <div className="space-y-2 rounded-md border border-dashed border-amber-500/50 p-3 text-xs">
-        <p className="font-medium text-amber-600 dark:text-amber-400">
-          Prototype: the registration page over made-up chain data. It sends
-          nothing. Pick a state:
-        </p>
-        {choices(
-          STATES,
-          picked.state.id,
-          (id) => pick(STATES.find((s) => s.id === id)!, picked.holding),
-          "proto-state"
-        )}
-        <p className="pt-1 font-medium text-amber-600 dark:text-amber-400">
-          The connected wallet&apos;s voting power (100M ARB):
-        </p>
-        {choices(
-          HOLDINGS,
-          picked.holding,
-          (id) => pick(picked.state, id),
-          "proto-holding"
-        )}
+    <div className="mx-auto grid max-w-3xl grid-cols-1 items-start gap-6 px-1.5 py-6 min-[360px]:px-3 sm:px-6 lg:max-w-[83rem] lg:grid-cols-[minmax(28rem,1fr)_minmax(0,48rem)]">
+      <section className="min-w-0 space-y-3 rounded-xl border bg-card/30 p-3 sm:p-4">
+        <div>
+          <h1 className="flex items-center gap-2 font-semibold">
+            <FlaskConical className="h-4 w-4 text-amber-400" aria-hidden />
+            Registration prototype
+          </h1>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Simulated chain data. Nothing is signed or sent.
+          </p>
+        </div>
+        <fieldset>
+          <legend className="mb-2 text-sm font-medium">
+            Wallet voting power · 100M ARB
+          </legend>
+          <div className="grid grid-cols-3 gap-1.5">
+            {HOLDINGS.map(({ id, label }) => (
+              <Button
+                key={id}
+                size="sm"
+                data-testid={`proto-holding-${id}`}
+                aria-pressed={picked.holding === id}
+                variant="outline"
+                className="h-auto min-h-10 whitespace-normal text-balance px-1.5 py-1.5 text-xs aria-pressed:border-primary/60 aria-pressed:bg-primary/15 aria-pressed:text-primary"
+                onClick={() => pick(picked.state, id)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </fieldset>
+        <ScenarioPicker
+          current={picked.state}
+          onPick={(state) => pick(state, picked.holding)}
+        />
+      </section>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <StatePage
+          key={picked.run}
+          state={picked.state}
+          holding={picked.holding}
+        />
       </div>
-      <StatePage
-        key={picked.run}
-        state={picked.state}
-        holding={picked.holding}
-      />
     </div>
   );
 }

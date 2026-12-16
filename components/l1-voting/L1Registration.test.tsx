@@ -119,7 +119,11 @@ vi.mock("@/hooks/use-siwe", () => ({
   }),
 }));
 vi.mock("sonner", () => ({
-  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+    dismiss: vi.fn(),
+  },
 }));
 vi.mock("next/navigation", () => {
   // Same identity on every render, like Next's router.
@@ -1614,6 +1618,78 @@ describe("pairing states", () => {
     });
   });
 
+  describe("Copy pairing link", () => {
+    it("hands a Safe's unfinished pair to the second wallet without sending anything", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      connect(SAFE);
+      chain.l2.set(SAFE.toLowerCase(), VOTER);
+      renderPage({ ref: "vote-panel" });
+      await status();
+      await clickAction(
+        screen.getByRole("button", { name: "Copy pairing link" })
+      );
+      expect(writeText).toHaveBeenCalledWith(
+        `${window.location.origin}/delegates/l1-registration?arbitrum=${SAFE}&ethereum=${VOTER}`
+      );
+      expect(mocks.toastSuccess).toHaveBeenCalledWith(
+        "Pairing link copied",
+        expect.anything()
+      );
+
+      cleanup();
+      sessionStorage.clear();
+      connect(VOTER);
+      const link = new URL(writeText.mock.calls[0]![0]);
+      renderPage(Object.fromEntries(link.searchParams));
+      await findRegElement("from-link");
+      expect(stepState("arbitrum")).toBe("done");
+      expect(stepState("ethereum")).toBe("now");
+      expect(await findRegText("l1-submit")).toContain(SAFE);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    });
+
+    it("copies the selected addresses, including a self-pair, and waits for edits to be confirmed", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      renderPage();
+      await clickAction(await findRegElement("copy-link"));
+      expect(writeText).toHaveBeenCalledWith(
+        `${window.location.origin}/delegates/l1-registration?arbitrum=${ALICE}&ethereum=${ALICE}`
+      );
+      fireEvent.click(regElement("delegate-change"));
+      fireEvent.change(regElement("delegate-input"), {
+        target: { value: SAFE },
+      });
+      expect(queryRegElement("copy-link")).toBeNull();
+      fireEvent.click(regElement("delegate-continue"));
+      await clickAction(await findRegElement("copy-link"));
+      expect(writeText).toHaveBeenLastCalledWith(
+        `${window.location.origin}/delegates/l1-registration?arbitrum=${SAFE}&ethereum=${ALICE}`
+      );
+    });
+
+    it("offers the link for manual copying when clipboard access is denied", async () => {
+      vi.stubGlobal("navigator", {
+        clipboard: {
+          writeText: vi.fn().mockRejectedValue(new Error("Denied")),
+        },
+      });
+      renderPage({ arbitrum: SAFE, ethereum: VOTER });
+      await clickAction(await findRegElement("copy-link"));
+      const fallback = screen.getByRole<HTMLInputElement>("textbox", {
+        name: /copy this pairing link manually/i,
+      });
+      expect(fallback.readOnly).toBe(true);
+      expect(fallback.value).toBe(
+        `${window.location.origin}/delegates/l1-registration?arbitrum=${SAFE}&ethereum=${VOTER}`
+      );
+      expect(mocks.toastSuccess).not.toHaveBeenCalled();
+      fireEvent.click(regElement("from-link-own"));
+      expect(fallback.isConnected).toBe(false);
+    });
+  });
+
   describe("a pair from a link", () => {
     const linkNotice = () => queryRegElement("from-link");
 
@@ -1659,6 +1735,7 @@ describe("pairing states", () => {
   it("confirms a step 1 that removes the Arbitrum address's Ethereum address", async () => {
     renderRemoval();
     expect(await findRegText("arbitrum-replaces")).toMatch(/removes it/);
+    expect(queryRegElement("copy-link")).toBeNull();
     expect((regElement("l2-submit") as HTMLButtonElement).disabled).toBe(true);
     expect(regText("arbitrum-replace-confirm")).toBe("Remove it");
   });
@@ -1951,6 +2028,7 @@ describe("pairing states", () => {
       );
       expect(voters()[0]).toMatchObject({ checked: true });
       expect(voters()[0]!.text).toMatch(/^None yetCurrent/);
+      expect(queryRegElement("copy-link")).toBeNull();
       expect(shown("l1-reg-delegate")).toBe(SAFE);
       expect(queryRegElement("delegate-change")).toBeNull();
       expect(regElement("l1-voter-change")).toBeTruthy();
