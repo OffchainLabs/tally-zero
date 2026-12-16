@@ -1,5 +1,18 @@
-import { getAddress, type PublicClient } from "viem";
+import {
+  type Abi,
+  createPublicClient,
+  custom,
+  decodeFunctionData,
+  encodeFunctionResult,
+  getAddress,
+  type Hex,
+  parseAbi,
+  type PublicClient,
+} from "viem";
 import { describe, expect, it } from "vitest";
+
+import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
+import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 
 import {
   checkDeployment,
@@ -121,5 +134,79 @@ describe("checkDeployment", () => {
       "chain id: pinned 1, RPC is 1337",
       `multicall3: no code at ${MULTICALL3}`,
     ]);
+  });
+
+  /** The same contracts behind a JSON-RPC node, which answers other reads with `revert`. */
+  const node = (revert: object) => {
+    const abi: Abi = [
+      ...L1ArbitrumGovernorAbi,
+      ...L2StateMirrorAbi,
+      ...parseAbi([
+        "function stateMirror() view returns (address)",
+        "function l1DelegateMapping() view returns (address)",
+      ]),
+    ];
+    return createPublicClient({
+      transport: custom(
+        {
+          request: async ({
+            method,
+            params,
+          }: {
+            method: string;
+            params: [{ to: string; data: Hex }];
+          }) => {
+            if (method === "eth_chainId") return "0x539";
+            if (method === "eth_getCode") return "0x60016000";
+            const { functionName } = decodeFunctionData({
+              abi,
+              data: params[0].data,
+            });
+            const answer = await l1
+              .readContract({ address: params[0].to, functionName } as never)
+              .catch(() => undefined);
+            if (!answer) throw revert;
+            return encodeFunctionResult({
+              abi,
+              functionName,
+              result: answer as never,
+            });
+          },
+        },
+        { retryCount: 0 }
+      ),
+    }) as unknown as PublicClient;
+  };
+
+  it.each([
+    [
+      "with revert data",
+      { code: 3, message: "execution reverted", data: "0x" },
+    ],
+    ["without revert data", { code: -32000, message: "execution reverted" }],
+  ])(
+    "names a pinned governor or state mirror that is another contract, on a node that reverts %s",
+    async (_label, revert) => {
+      expect(
+        await checkDeployment(node(revert), {
+          ...pin,
+          stateMirror: TOKEN_MIRROR,
+        })
+      ).toEqual([
+        `stateMirror: pinned ${TOKEN_MIRROR}, chain says ${STATE_MIRROR}`,
+      ]);
+      expect(
+        await checkDeployment(node(revert), { ...pin, governor: STATE_MIRROR })
+      ).toEqual([`token() reverted at ${STATE_MIRROR}`]);
+    }
+  );
+
+  it("keeps an RPC's internal error a failed read, not a disagreement", async () => {
+    await expect(
+      checkDeployment(node({ code: -32603, message: "internal error" }), {
+        ...pin,
+        governor: STATE_MIRROR,
+      })
+    ).rejects.toThrow();
   });
 });

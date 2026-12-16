@@ -3,7 +3,15 @@
 // from the chain, starting at its governor (`pinDeployment`). Ported from the indexer repo's
 // l1-voting-tooling (src/deployment.ts, src/deployments.ts) so this app builds without it.
 
-import { type Address, getAddress, parseAbi, type PublicClient } from "viem";
+import {
+  type Address,
+  ContractFunctionExecutionError,
+  ContractFunctionZeroDataError,
+  ExecutionRevertedError,
+  getAddress,
+  parseAbi,
+  type PublicClient,
+} from "viem";
 
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
 import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
@@ -133,10 +141,25 @@ export async function pinDeployment(
 }
 
 /**
+ * A read the chain ran that reverted or returned nothing, as one on a pin that names some other
+ * contract does. A read that failed (transport, RPC error) is not one.
+ */
+function reverted(error: unknown): error is ContractFunctionExecutionError {
+  return (
+    error instanceof ContractFunctionExecutionError &&
+    !!error.walk(
+      (e) =>
+        e instanceof ExecutionRevertedError ||
+        e instanceof ContractFunctionZeroDataError
+    )
+  );
+}
+
+/**
  * Where a pin and the chain disagree, one line each; empty when they agree. The pin stays the
  * trust root: this only catches a pin typed wrong (or an RPC that answers wrong), so the app can
- * stop instead of sending to it. Ported from the indexer repo's l1-voting-tooling
- * (src/deployments.ts), with the L2 token added.
+ * stop instead of sending to it. A pinned contract that reverts a read is a disagreement too.
+ * Ported from the indexer repo's l1-voting-tooling (src/deployments.ts), with the L2 token added.
  */
 export async function checkDeployment(
   l1: PublicClient,
@@ -167,30 +190,37 @@ export async function checkDeployment(
       problems.push(`${label}: no code at ${address}`);
   });
   if (problems.length) return problems;
-  const base = await resolveDeployment(l1, pinned.governor);
-  same("governor.token", pinned.votingTokenMirror, base.votingTokenMirror);
-  same("stateMirror", pinned.stateMirror, base.stateMirror);
-  same("l1DelegateMapping", pinned.l1DelegateMapping, base.l1DelegateMapping);
-  same("l2DelegateMapping", pinned.l2DelegateMapping, base.l2DelegateMapping);
-  const [rollup, l2Token, excludeAddress] = await Promise.all([
-    l1.readContract({
-      address: pinned.stateMirror,
-      abi: L2StateMirrorAbi,
-      functionName: "rollup",
-    }),
-    l1.readContract({
-      address: pinned.stateMirror,
-      abi: L2StateMirrorAbi,
-      functionName: "l2TokenAddress",
-    }),
-    l1.readContract({
-      address: pinned.governor,
-      abi: L1ArbitrumGovernorAbi,
-      functionName: "EXCLUDE_ADDRESS",
-    }),
-  ]);
-  same("rollup", pinned.rollup, rollup);
-  same("l2Token", pinned.l2Token, l2Token);
-  same("EXCLUDE_ADDRESS", pinned.excludeAddress, excludeAddress);
+  try {
+    const base = await resolveDeployment(l1, pinned.governor);
+    same("governor.token", pinned.votingTokenMirror, base.votingTokenMirror);
+    same("stateMirror", pinned.stateMirror, base.stateMirror);
+    same("l1DelegateMapping", pinned.l1DelegateMapping, base.l1DelegateMapping);
+    same("l2DelegateMapping", pinned.l2DelegateMapping, base.l2DelegateMapping);
+    const [rollup, l2Token, excludeAddress] = await Promise.all([
+      l1.readContract({
+        address: base.stateMirror,
+        abi: L2StateMirrorAbi,
+        functionName: "rollup",
+      }),
+      l1.readContract({
+        address: base.stateMirror,
+        abi: L2StateMirrorAbi,
+        functionName: "l2TokenAddress",
+      }),
+      l1.readContract({
+        address: pinned.governor,
+        abi: L1ArbitrumGovernorAbi,
+        functionName: "EXCLUDE_ADDRESS",
+      }),
+    ]);
+    same("rollup", pinned.rollup, rollup);
+    same("l2Token", pinned.l2Token, l2Token);
+    same("EXCLUDE_ADDRESS", pinned.excludeAddress, excludeAddress);
+  } catch (error) {
+    if (!reverted(error)) throw error;
+    problems.push(
+      `${error.functionName}() reverted at ${error.contractAddress}`
+    );
+  }
   return problems;
 }
