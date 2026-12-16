@@ -205,6 +205,10 @@ export function useRegistration(deployment: PinnedDeployment) {
   });
   const { data: todayVotes } = useQuery(votesNow(namesToday));
   const todayStatus = namesPairSide ? pairing?.status : todayPairing?.status;
+  // An EOA there can still sign for this wallet on a proposal, even while it names another wallet.
+  const todaySigns = namesPairSide
+    ? pairing?.arbitrumSigns
+    : todayPairing?.arbitrumSigns;
   // Whether today's pairing counts couldn't be read: the page says so instead of guessing.
   const todayFailed = !namesPairSide && !todayPairing && !!todayPairingError;
   const ethereumToday: EthereumToday | null = namesToday
@@ -304,8 +308,9 @@ export function useRegistration(deployment: PinnedDeployment) {
 
   const status = pairing?.status;
   const arbitrumIsWallet = draft.arbitrumIsOwn;
-  // "Broken" and "Signs per proposal" come from the Ethereum side's own claim, which any address
-  // can send. They show only when this wallet is that side; otherwise the pair is half done.
+  // "Not named back" and "Needs a signature per proposal" come from the Ethereum side's own claim,
+  // which any address can send. They show only when this wallet is that side; otherwise the pair is
+  // half done.
   const badgeStatus =
     !ethereumIsWallet && (status === "broken" || status === "signing")
       ? "half"
@@ -400,6 +405,7 @@ export function useRegistration(deployment: PinnedDeployment) {
       todayPairingError,
       refetchTodayPairing,
       todayStatus,
+      todaySigns,
       todayFailed,
       ethereumToday,
     },
