@@ -1834,7 +1834,7 @@ describe("pairing states", () => {
     renderPage();
     await waitFor(() =>
       expect(todayText()).toMatch(
-        /^TodayThis wallet votes on Ethereum with 0x.*'s voting power: 7M ARB\.$/
+        /^TodayOn Arbitrum One, 0x\S+ names this wallet, so it votes on Ethereum with 0x\S+'s voting power: 7M ARB\.$/
       )
     );
     const today = await source(OTHER);
@@ -1862,7 +1862,9 @@ describe("pairing states", () => {
     expect((await source(OTHER)).textContent).not.toMatch(/Current/);
     mocks.failClaimed = null;
     fireEvent.click(within(error).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(todayText()).toMatch(/doesn't name it back/));
+    await waitFor(() =>
+      expect(todayText()).toMatch(/names another wallet on Arbitrum One/)
+    );
     expect(queryRegElement("today-error")).toBeNull();
   });
 
@@ -2020,7 +2022,7 @@ describe("pairing states", () => {
     expect(shown("l1-reg-delegate")).toBe(SAFE);
     expect(regText("delegate")).toBe("Connected wallet");
     expect(step2).toMatch(
-      new RegExp(`Next: connect ${VOTER} on Ethereum\\.`, "i")
+      new RegExp(`Only ${VOTER} can send this, on Ethereum\\.`, "i")
     );
     // This wallet is the Safe: its side is fixed, and the Ethereum side can change.
     expect(queryRegElement("delegate-change")).toBeNull();
@@ -2039,7 +2041,7 @@ describe("pairing states", () => {
       )
     );
     expect(regText("switch-arbitrum")).toMatch(
-      /^Next: connect .* on Arbitrum One\./
+      /^Only .* can send this, on Arbitrum One\. If it's your wallet, switch to it\./
     );
   });
 
@@ -2195,7 +2197,7 @@ describe("pairing states", () => {
       expect((await source(namers[29]!)).textContent).toMatch(/9M ARB$/)
     );
     expect(regText("named-by-note")).toBe(
-      '"Named this wallet" proves nothing: any Arbitrum One address can name any Ethereum address. Pick one only if you know who runs it.'
+      '"Names this wallet on Arbitrum One" proves nothing: any Arbitrum One address can name any Ethereum address. Pick one only if you know who runs it.'
     );
     const more = regElement("named-by-more");
     expect(more.textContent).toBe("Show more (27 not shown)");
@@ -2225,13 +2227,13 @@ describe("pairing states", () => {
 });
 
 describe("Safe steps", () => {
-  it("tells a signer to connect the Safe from Safe{Wallet} for its step 1, and sends nothing itself", async () => {
+  it("tells a signer only the Safe sends its step 1, from Safe{Wallet}, and sends nothing itself", async () => {
     renderPage();
     await status();
     await type("l1-reg-delegate", SAFE);
     const handoff = await findRegElement("safe-handoff");
     expect(handoff.textContent).toMatch(
-      /^Next: connect .* from Safe\{Wallet\}/
+      /^Only .* can send this, from Safe\{Wallet\} ?\. If it's your Safe, open WalletConnect in Safe\{Wallet\} and connect it to this page\./
     );
     expect(
       within(handoff).getByTestId("l1-reg-safe-open").getAttribute("href")
