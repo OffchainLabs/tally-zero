@@ -18,7 +18,6 @@ import {
 } from "@/components/l1-voting/ChainLogo";
 import { AddressName } from "@/components/l1-voting/registration/AddressName";
 import { Button } from "@/components/ui/Button";
-import { formatVotingPower } from "@/lib/format-utils";
 import { REGISTRATION_PATH, registrationHref } from "@/lib/l1-voting/pairing";
 import { ARBITRUM_CONFIRMATION_DAYS } from "@/lib/l1-voting/timing";
 
@@ -107,8 +106,11 @@ export function ArbitrumContractSelf({
   address: Address;
   /** The Ethereum address it names on Arbitrum One now. */
   names: Address | null;
-  /** Once the snapshot is locked: the Ethereum address it named there, if any. */
-  atSnapshot: { claimed: Address | null } | null;
+  /**
+   * Once the snapshot is locked: the Ethereum address it named there, if any. "unknown": the vote
+   * read hasn't answered, or couldn't read Arbitrum One, so no wallet is named.
+   */
+  atSnapshot: { claimed: Address | null } | "unknown" | null;
   /** No wallet can vote with it on this proposal (closed, or no voting power): nothing to do. */
   noVote: boolean;
   power: ShownPower | null;
@@ -116,9 +118,13 @@ export function ArbitrumContractSelf({
   // No query: for a connected contract the page leaves the Ethereum side empty.
   const pairHref = REGISTRATION_PATH;
   // On a locked proposal the wallet named at the snapshot votes; one named since counts later.
-  const voting = atSnapshot ? atSnapshot.claimed : names;
+  const unknown = atSnapshot === "unknown";
+  const voting = unknown ? null : atSnapshot ? atSnapshot.claimed : names;
   const namedSince =
-    atSnapshot && names && !(voting && isAddressEqual(voting, names))
+    atSnapshot &&
+    !unknown &&
+    names &&
+    !(voting && isAddressEqual(voting, names))
       ? names
       : null;
   const since = namedSince && (
@@ -136,7 +142,11 @@ export function ArbitrumContractSelf({
       <VoteRoute
         voter={voting}
         noVoter={
-          atSnapshot ? "None in time for this proposal's snapshot" : undefined
+          unknown
+            ? "Not known yet"
+            : atSnapshot
+              ? "None in time for this proposal's snapshot"
+              : undefined
         }
         delegate={address}
         power={power}
@@ -152,7 +162,7 @@ export function ArbitrumContractSelf({
           )
         }
       />
-      {noVote ? null : voting ? (
+      {noVote || unknown ? null : voting ? (
         <div className="space-y-1 rounded-md border bg-muted/30 px-3 py-2">
           <p className="font-medium">
             Connect <Addr value={voting} on="ethereum" /> to vote
@@ -251,7 +261,7 @@ function SuggestedDelegates({
                     className="block text-muted-foreground"
                     data-testid="l1-vote-suggested-power"
                   >
-                    Voting power on Arbitrum One: {formatVotingPower(power)} ARB
+                    Voting power on Arbitrum One: {arb(power)} ARB now
                   </span>
                 )}
               </span>
