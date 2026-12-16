@@ -1,13 +1,18 @@
 import { useAppKit } from "@reown/appkit/react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useContext } from "react";
 import { toast } from "sonner";
 import {
   type Address,
+  BaseError,
+  ContractFunctionZeroDataError,
+  ExecutionRevertedError,
   type Hex,
   isAddress,
   isAddressEqual,
   parseAbi,
+  type TransactionReceipt,
+  WaitForTransactionReceiptTimeoutError,
   zeroAddress,
 } from "viem";
 import { useWriteContract } from "wagmi";
@@ -22,9 +27,12 @@ import { ARBITRUM_CHAIN_ID } from "@/config/arbitrum-governance";
 import { l2ChainId } from "@/config/chains";
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
-import { useL1Pairing, useSuggestedDelegates } from "@/hooks/use-l1-pairing";
+import {
+  L1VotingApiContext,
+  useL1Pairing,
+  useSuggestedDelegates,
+} from "@/hooks/use-l1-pairing";
 import { formatVotingPower } from "@/lib/format-utils";
-import { l1VotingApi } from "@/lib/l1-voting/api";
 import { tokenVotesAbi } from "@/lib/l1-voting/later-vote";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
@@ -46,7 +54,13 @@ async function confirmRegistration(
   sent: (hash: Hex) => void
 ) {
   sent(hash);
-  const receipt = await waitForSentTx(client, hash);
+  // A wait that timed out leaves the transaction pending, so it waits on the same hash again.
+  let receipt: TransactionReceipt | null = null;
+  while (!receipt)
+    receipt = await waitForSentTx(client, hash).catch((error: unknown) => {
+      if (error instanceof WaitForTransactionReceiptTimeoutError) return null;
+      throw error;
+    });
   if (receipt.transactionHash !== hash) sent(receipt.transactionHash);
   if (receipt.status !== "success")
     throw new Error("Transaction failed on chain");
@@ -64,7 +78,7 @@ export function useRegistration(deployment: PinnedDeployment) {
     namedByShown,
     choosing,
     pair,
-    edit,
+    pin,
     arbitrum,
     ethereum,
     pairKey,
@@ -79,12 +93,13 @@ export function useRegistration(deployment: PinnedDeployment) {
   const ensureL1 = useEnsureChain(l1Id);
   const ensureL2 = useEnsureChain(l2Id);
   const { writeContractAsync } = useWriteContract();
+  const api = useContext(L1VotingApiContext);
 
   // Display only: when the Arbitrum One side becomes visible on Ethereum, whether it was removed,
   // and the transactions behind done steps. Everything the page acts on comes from the chains.
   const { data: indexed, refetch: refetchIndexed } = useQuery({
     queryKey: ["l1-voting", "registration", arbitrum],
-    queryFn: () => l1VotingApi.registration(arbitrum!),
+    queryFn: () => api.registration(arbitrum!),
     enabled: !!arbitrum,
     refetchInterval: 10_000,
     retry: false,
@@ -100,11 +115,26 @@ export function useRegistration(deployment: PinnedDeployment) {
   } = useQuery({
     queryKey: ["l1-voting", "safe-owners", arbitrum],
     queryFn: async () => {
-      const value = await l2!.readContract({
-        address: arbitrum!,
-        abi: SAFE_ABI,
-        functionName: "getOwners",
-      });
+      const value = await l2!
+        .readContract({
+          address: arbitrum!,
+          abi: SAFE_ABI,
+          functionName: "getOwners",
+        })
+        .catch((error: unknown) => {
+          // A revert or no data: the contract has no getOwners, so it isn't a Safe. A read that
+          // failed on the way stays an error.
+          if (
+            error instanceof BaseError &&
+            error.walk(
+              (e) =>
+                e instanceof ExecutionRevertedError ||
+                e instanceof ContractFunctionZeroDataError
+            )
+          )
+            return [];
+          throw error;
+        });
       return Array.isArray(value) ? (value as Address[]) : [];
     },
     enabled: !!l2 && !!arbitrum && !signsWithOwnKey(arbitrumCode),
@@ -219,7 +249,7 @@ export function useRegistration(deployment: PinnedDeployment) {
 
   // An action keeps the pair through the wallet switch that usually follows.
   const pinCurrent = () => {
-    if (pair && !userPair) edit(pair);
+    if (pair && !userPair) pin(pair);
   };
 
   // Each chain's mapping names the address on the other chain.
@@ -284,11 +314,17 @@ export function useRegistration(deployment: PinnedDeployment) {
   // "holder": the wallet holds the voting power and picks the wallet that votes with it. A Safe is
   // a holder only when it's the wallet connected, from Safe{Wallet}: a signer's wallet is just
   // itself. "other": a linked pair with neither side this wallet; both sides show, with Change.
-  const mode: "voter" | "holder" | "other" = ethereumIsWallet
-    ? "voter"
-    : arbitrumIsWallet
-      ? "holder"
-      : "other";
+  // A contract paired with its own address is a holder too: it names that address on Ethereum.
+  const contractHolder =
+    arbitrumIsWallet &&
+    draft.ownArbitrumCode.isSuccess &&
+    !signsWithOwnKey(draft.ownArbitrumCode.data);
+  const mode: "voter" | "holder" | "other" =
+    ethereumIsWallet && !contractHolder
+      ? "voter"
+      : arbitrumIsWallet
+        ? "holder"
+        : "other";
   const inputOpen = (side: Side) =>
     choosing === side || (mode === "other" && pair[side] === "");
   const arbitrumNamesNow = arbitrumClaim.data ?? null;
