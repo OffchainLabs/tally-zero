@@ -77,8 +77,21 @@ const pins: Record<string, () => void> = {
     expect(status()).toBe("paired");
     expect(reg("nothing")).toBeTruthy();
   },
-  "not-named-back": () => expect(status()).toBe("broken"),
-  signing: () => expect(status()).toBe("signing"),
+  // The wallet named the address on Ethereum, which doesn't make that address the wallet's: the
+  // page says what it names on Arbitrum One and offers no replacement.
+  "not-named-back": () => {
+    expect([status(), reg("status")?.textContent]).toEqual([
+      "broken",
+      "Not named back",
+    ]);
+    expect(reg("arbitrum-names-other")).toBeTruthy();
+    expect(reg("arbitrum-replaces")).toBeNull();
+  },
+  signing: () =>
+    expect([status(), reg("status")?.textContent]).toEqual([
+      "signing",
+      "Needs a signature per proposal",
+    ]),
   "names-voter": () => {
     expect([status(), voter(VOTER), voter(WALLET)]).toEqual([
       "half",
@@ -107,6 +120,17 @@ const pins: Record<string, () => void> = {
     expect(reg("from-link")).toBeTruthy();
     expect(reg("l1-voter")?.getAttribute("data-value")).toBe(VOTER);
     expect(reg("delegate-change")).toBeTruthy();
+  },
+  // A claim on Ethereum naming the Safe offers its sender no part in the Safe's voting.
+  "named-on-ethereum": () => {
+    expect(voter("")).toBe("true");
+    expect(voter(VOTER)).toBeUndefined();
+    expect(reg("steps")).toBeNull();
+  },
+  "link-named-on-ethereum": () => {
+    expect([step("arbitrum"), step("ethereum")]).toEqual(["now", "done"]);
+    expect(reg("l1-claim-unchecked")).toBeTruthy();
+    expect(reg("handover-check")).toBeTruthy();
   },
   "rpc-down": () => expect(reg("claims-error")).toBeTruthy(),
 };

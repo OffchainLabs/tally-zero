@@ -70,6 +70,8 @@ export function RegistrationPrototype() {
           size="sm"
           data-testid={`${testId}-${String(item.id)}`}
           variant={item.id === current ? "default" : "outline"}
+          // The labels name the chain of each claim, so they run long: they wrap.
+          className="h-auto min-h-9 whitespace-normal py-1.5 text-left"
           onClick={() => onPick(item.id)}
         >
           {item.label}
