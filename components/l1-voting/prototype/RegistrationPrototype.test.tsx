@@ -44,7 +44,9 @@ vi.mock("@/env", () => ({ env: {} }));
 vi.mock("@reown/appkit/react", () => ({
   useAppKit: () => ({ open: vi.fn() }),
 }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: toastError } }));
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: toastError, dismiss: vi.fn() },
+}));
 vi.mock("next/navigation", () => {
   const router = { replace: url.replace };
   return {
@@ -155,12 +157,31 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   expect(fetchSpy).not.toHaveBeenCalled();
   expect(consoleError).not.toHaveBeenCalled();
   vi.restoreAllMocks();
 });
 
 describe("registration prototype", () => {
+  it("keeps the compact picker and keyboard selection in sync without resetting voting power", async () => {
+    const picker = screen.getByRole<HTMLSelectElement>("combobox", {
+      name: "Scenario",
+    });
+    const paired = screen.getByTestId("proto-state-paired");
+    const mixed = screen.getByTestId("proto-holding-mixed");
+    fireEvent.click(mixed);
+    fireEvent.change(picker, { target: { value: "paired" } });
+    await waitFor(() => expect(status()).toBe("paired"));
+    expect(paired.getAttribute("aria-checked")).toBe("true");
+    expect(paired.textContent).toMatch(/Safe → Wallet.*Wallet → Safe/);
+
+    fireEvent.keyDown(paired, { key: "ArrowDown" });
+    await waitFor(() => expect(status()).toBe("broken"));
+    expect(picker.value).toBe("not-named-back");
+    expect(mixed.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it.each(STATES.map((s) => s.id))(
     "renders the real page for %s, with no delegation offer",
     async (id) => {
@@ -228,6 +249,16 @@ describe("registration prototype", () => {
     expect(draft()).not.toBeNull();
     cleanup();
     expect(draft()).toBeNull();
+  });
+
+  it("keeps copied links for simulated pairs on the prototype", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await show("paired");
+    await act(async () => fireEvent.click(reg("copy-link")!));
+    expect(writeText).toHaveBeenCalledWith(
+      `${window.location.origin}/dev/l1-registration-prototype?arbitrum=${SAFE}&ethereum=${WALLET}`
+    );
   });
 
   it("sends nothing when a step's button is clicked", async () => {

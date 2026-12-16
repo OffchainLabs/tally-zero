@@ -1,7 +1,15 @@
 "use client";
 
 import { useAppKit } from "@reown/appkit/react";
-import { AlertTriangle, Check, ChevronRight, Wallet } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Link2,
+  Wallet,
+} from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
 import { isAddress, isAddressEqual } from "viem";
 import { useAccount } from "wagmi";
 
@@ -21,6 +29,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/Card";
+import { Input } from "@/components/ui/Input";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
 import { useAddressFormat } from "@/lib/address-format";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
@@ -173,8 +182,11 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     <div className="space-y-4" data-testid="l1-registration">
       <Card variant="glass">
         <CardContent className="space-y-5 pt-6">
-          <div className="flex justify-end">
-            <AddressFormatToggle />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {draft.shareHref && (
+              <CopyPairingLink key={draft.shareHref} href={draft.shareHref} />
+            )}
+            <AddressFormatToggle className="only:ml-auto" />
           </div>
           {showLinked && (
             <div
@@ -374,6 +386,51 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         </ul>
       </details>
     </div>
+  );
+}
+
+function CopyPairingLink({ href }: { href: string }) {
+  const [manualLink, setManualLink] = useState<string | null>(null);
+  async function copyLink() {
+    const link = `${window.location.origin}${href}`;
+    const id = "copy-pairing-link";
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      toast.dismiss(id);
+      setManualLink(link);
+      return;
+    }
+    setManualLink(null);
+    toast.success("Pairing link copied", { id });
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="h-8 gap-1.5 px-2.5 text-xs"
+        data-testid="l1-reg-copy-link"
+        onClick={copyLink}
+      >
+        <Link2 className="h-4 w-4" aria-hidden />
+        Copy pairing link
+      </Button>
+      {manualLink && (
+        <label className="order-last w-full text-sm">
+          Couldn&apos;t access the clipboard. Copy this pairing link manually.
+          <Input
+            className="mt-1.5"
+            readOnly
+            autoFocus
+            value={manualLink}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </label>
+      )}
+    </>
   );
 }
 
