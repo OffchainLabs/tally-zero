@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import type { Address } from "viem";
 
 import {
@@ -29,6 +29,19 @@ export function ChoiceRow({
   );
 }
 
+/** The list's own radios, in order (not controls inside a choice's input). */
+const radiosOf = (group: HTMLElement) =>
+  [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].filter(
+    (r) => r.closest('[role="radiogroup"]') === group
+  );
+
+const ARROW_STEP: Record<string, number> = {
+  ArrowDown: 1,
+  ArrowRight: 1,
+  ArrowUp: -1,
+  ArrowLeft: -1,
+};
+
 /** Choices as one list with dividers: one border, no box per choice. */
 export function ChoiceList({
   label,
@@ -42,12 +55,34 @@ export function ChoiceList({
   value: string;
   children: ReactNode;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // One tab stop for the list, like native radios: the chosen row, else the first.
+  useEffect(() => {
+    const radios = radiosOf(ref.current!);
+    const stop =
+      radios.find((r) => r.getAttribute("aria-checked") === "true") ??
+      radios.find((r) => !r.disabled);
+    for (const r of radios) r.tabIndex = r === stop ? 0 : -1;
+  });
+  // Arrow keys move to the next or previous row and pick it.
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = ARROW_STEP[e.key];
+    const radios = radiosOf(e.currentTarget).filter((r) => !r.disabled);
+    const at = radios.indexOf(e.target as HTMLButtonElement);
+    if (!step || at < 0) return;
+    e.preventDefault();
+    const next = radios[(at + step + radios.length) % radios.length]!;
+    next.focus();
+    if (next !== e.target) next.click();
+  };
   return (
     <div
+      ref={ref}
       role="radiogroup"
       aria-label={label}
       data-testid={testId}
       data-value={value}
+      onKeyDown={onKeyDown}
       className="divide-y divide-border/60 rounded-md border border-border/60"
     >
       {children}

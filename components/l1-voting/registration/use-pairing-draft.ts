@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
@@ -89,6 +90,13 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   const ownEthereumSide = useClaim(l1, deployment, "l1", address);
   const ownArbitrumSide = useClaim(l2, deployment, "l2", address);
   const ownArbitrumCode = useArbitrumCode(l2, address);
+  // Its code on Ethereum: a contract there too (a Safe on both chains) can pair with itself.
+  const ownEthereumCode = useQuery({
+    queryKey: ["l1-voting", "ethereum-code", l1?.uid, address],
+    queryFn: async () => (await l1!.getCode({ address })) ?? "0x",
+    enabled: !!l1,
+    staleTime: 10_000,
+  });
   // The pair on screen. One chosen by a link, an edit or an action is kept in the session, so it
   // survives the wallet switch pairing needs (this component remounts per wallet); otherwise the
   // pair follows the connected wallet's own claims.
@@ -177,18 +185,25 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   ]);
   const restored = draftHasWallet ? draft : null;
   const chosenPair = userPair ?? restored ?? defaultPair;
-  // The wallet on both sides means "votes with its own voting power", which needs its own key on
-  // Ethereum. A contract wallet (a Safe) has none there, so its Ethereum side is still to choose.
+  // For a wallet with its own key, the wallet on both sides means "votes with its own voting
+  // power". A contract on Arbitrum One pairs with itself only where its address has code on
+  // Ethereum too, by naming itself on both chains. With no code there, its Ethereum side is still
+  // to choose. A failed read is unknown, and the pair stays as chosen.
   const bothWallet =
     !!chosenPair &&
     [chosenPair.arbitrum, chosenPair.ethereum].every(
       (side) => isAddress(side) && isAddressEqual(side, address)
     );
+  const contractOnArbitrum =
+    !ownArbitrumCode.isError && !signsWithOwnKey(ownArbitrumCode.data);
   const pair: Pair | null = !bothWallet
     ? chosenPair
-    : ownArbitrumCode.isPending
+    : ownArbitrumCode.isPending ||
+        (contractOnArbitrum && ownEthereumCode.isPending)
       ? null
-      : !ownArbitrumCode.isError && !signsWithOwnKey(ownArbitrumCode.data)
+      : contractOnArbitrum &&
+          ownEthereumCode.isSuccess &&
+          signsWithOwnKey(ownEthereumCode.data)
         ? { arbitrum: address, ethereum: "" }
         : chosenPair;
 
@@ -196,6 +211,18 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     setUserPair(next);
     saveDraft(next);
     setLinked(null);
+  };
+  // Keeps the pair on screen as it is, for the wallet switch an action usually leads to. Nothing
+  // changed, so a link's pair stays the link's, notice included.
+  const pin = (next: Pair) => {
+    setUserPair(next);
+    saveDraft(
+      next,
+      !!linked &&
+        (["arbitrum", "ethereum"] as const).every(
+          (side) => next[side].toLowerCase() === linked[side].toLowerCase()
+        )
+    );
   };
   // Voting with its own voting power needs no other wallet, so there's no pair to carry across a
   // wallet switch.
@@ -326,6 +353,7 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     ownEthereumSide,
     ownArbitrumSide,
     ownArbitrumCode,
+    ownEthereumCode,
     linked,
     namedByShown,
     setNamedByShown,
@@ -335,6 +363,7 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     setTyped,
     pair,
     edit,
+    pin,
     selectOwn,
     choose,
     arbitrum,
