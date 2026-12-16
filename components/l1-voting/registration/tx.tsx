@@ -9,6 +9,7 @@ import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button, type ButtonProps } from "@/components/ui/Button";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { SAFE_WALLET } from "@/lib/l1-voting/safe";
+import { cn } from "@/lib/utils";
 
 export type TxPhase = "wallet" | "confirming" | "done" | "queued";
 export interface TxState {
@@ -126,6 +127,11 @@ export function TxButton({
       <div className="flex flex-wrap items-center gap-3">
         <Button
           {...props}
+          // The label can hold a full address, which has to wrap on a narrow card.
+          className={cn(
+            "h-auto min-h-10 max-w-full whitespace-normal [overflow-wrap:anywhere]",
+            props.className
+          )}
           variant={queued ? "outline" : props.variant}
           disabled={disabled || pending}
         >
