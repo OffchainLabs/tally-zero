@@ -47,6 +47,23 @@ function InfoPopover({
   );
 }
 
+export function SafeRegistrationTiming() {
+  return (
+    <p
+      className="my-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+      data-testid="l1-reg-safe-timing"
+    >
+      <strong className="font-medium">
+        Ask the Arbitrum One Safe’s signers to execute the transaction before a
+        proposal is created or within {PAIRING_WINDOW_DAYS} days of creation.
+      </strong>{" "}
+      Queuing it alone won’t count. Confirmation usually takes{" "}
+      {ARBITRUM_CONFIRMATION_DAYS} days and can take up to{" "}
+      {ARBITRUM_CONFIRMATION_WORST_DAYS} days.
+    </p>
+  );
+}
+
 /** Step 1: how Ethereum reads a claim made on Arbitrum One. */
 export function HowEthereumReads() {
   return (
@@ -74,36 +91,33 @@ export function HowEthereumReads() {
         So step 1 counts on Ethereum once an assertion that includes it is
         confirmed: about {ARBITRUM_CONFIRMATION_DAYS} days after the
         transaction, up to {ARBITRUM_CONFIRMATION_WORST_DAYS} if someone delays
-        confirmation. It counts for a proposal only if that happened before the
-        proposal&apos;s snapshot, which is why a pairing made within{" "}
-        {PAIRING_WINDOW_DAYS} days of a proposal&apos;s creation still counts
-        for it.
+        confirmation. The first vote locks the Arbitrum One state the proposal
+        uses. The pairing must be included in that state. Aim to execute it
+        within {PAIRING_WINDOW_DAYS} days of creation to leave time for
+        confirmation.
       </p>
     </InfoPopover>
   );
 }
 
-/** Step 2: why it can wait for the first vote. */
-export function WhyStepTwoIsOptional() {
+export function WhyEthereumClaimCanWait() {
   return (
     <InfoPopover
-      label="Why step 2 is optional"
-      testId="l1-reg-step2-optional-why"
+      label="Why the Ethereum claim can wait"
+      testId="l1-reg-claim-can-wait-why"
     >
       <p>
-        A vote from Ethereum needs this step: the Ethereum address has to name
-        the Arbitrum One address before its vote counts. But the vote panel does
-        it for you. If it isn&apos;t done yet, the panel adds it as one more
-        Ethereum transaction before the vote.
+        Before voting or proposing, the Ethereum wallet must claim its Arbitrum
+        One voting power source. If you wait, the vote panel will prompt you to
+        confirm this transaction before your first vote.
       </p>
       <p>
-        It can wait because Ethereum reads its own state directly. Unlike step
-        1, there&apos;s no {ARBITRUM_CONFIRMATION_DAYS}-day wait and no snapshot
-        deadline: doing it right before you vote on Ethereum counts.
+        Ethereum reads its own state directly, so this claim has no snapshot
+        deadline or {ARBITRUM_CONFIRMATION_DAYS}-day confirmation period.
       </p>
       <p className="text-muted-foreground">
-        Doing it here now only saves that transaction when you vote on Ethereum.
-        It&apos;s done once per address, not per proposal.
+        You only need to repeat the claim if you change your voting power
+        source.
       </p>
     </InfoPopover>
   );
