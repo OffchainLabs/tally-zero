@@ -49,17 +49,7 @@ export interface PinnedDeployment extends Deployment {
   l2Token: Address;
 }
 
-/**
- * Known deployments by L1 chain id. Mainnet goes here once ArbitrumFoundation/governance #383
- * deploys; local and test chains are pinned by the caller (see `pinDeployment`).
- */
-export const DEPLOYMENTS: Readonly<Record<number, PinnedDeployment>> = {};
-
-export function knownDeployment(
-  l1ChainId: number
-): PinnedDeployment | undefined {
-  return DEPLOYMENTS[l1ChainId];
-}
+export { DEPLOYMENTS, knownDeployment } from "./pins";
 
 export async function resolveDeployment(
   l1: PublicClient,
@@ -173,6 +163,18 @@ export async function checkDeployment(
   const chainId = await l1.getChainId();
   if (chainId !== pinned.l1ChainId)
     problems.push(`chain id: pinned ${pinned.l1ChainId}, RPC is ${chainId}`);
+  if (pinned.governorDeployBlock < BigInt(0))
+    problems.push("governorDeployBlock cannot be negative");
+  else if (pinned.governorDeployBlock > BigInt(0)) {
+    const prior = await l1.getCode({
+      address: pinned.governor,
+      blockNumber: pinned.governorDeployBlock - BigInt(1),
+    });
+    if (prior && prior !== "0x")
+      problems.push("governor already deployed before governorDeployBlock");
+  }
+  if (pinned.multicall3.toLowerCase() !== MULTICALL3.toLowerCase())
+    problems.push("multicall3 differs from the canonical deployment");
   // A call to an address without code succeeds and does nothing, so check for code first.
   const contracts = {
     governor: pinned.governor,

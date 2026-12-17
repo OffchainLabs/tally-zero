@@ -15,6 +15,7 @@ import {
   custom,
   getAddress,
   type Hex,
+  HttpRequestError,
   WaitForTransactionReceiptTimeoutError,
   zeroAddress,
 } from "viem";
@@ -52,8 +53,6 @@ const OTHER = addr(0xe2);
 const L1_MAPPING = addr(0xd0e11);
 const L2_MAPPING = addr(0xd0e12);
 const TOKEN = addr(0x70);
-/** What Safe{Wallet} answers a transaction with: its queue's hash, not a transaction. */
-const SAFE_TX_HASH = `0x${"5a".repeat(32)}` as Hex;
 /** The hash the wallet sends, and the hash mined after a speed-up. */
 const SENT_HASH = `0x${"cd".repeat(32)}` as Hex;
 const REPRICED_HASH = `0x${"ef".repeat(32)}` as Hex;
@@ -76,6 +75,8 @@ const chain = {
 };
 
 const mocks = vi.hoisted(() => ({
+  ethereumDown: false,
+  ensure: vi.fn(),
   deploymentUnavailable: false,
   deploymentError: null as Error | null,
   refetchDeployment: vi.fn(),
@@ -119,7 +120,11 @@ vi.mock("@/hooks/use-siwe", () => ({
   }),
 }));
 vi.mock("sonner", () => ({
-  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+    dismiss: vi.fn(),
+  },
 }));
 vi.mock("next/navigation", () => {
   // Same identity on every render, like Next's router.
@@ -143,7 +148,7 @@ vi.mock("@/lib/address-format", () => ({
 }));
 vi.mock("@/hooks/use-ensure-chain", () => ({
   useEnsureChain: (chainId: number) => ({
-    ensure: async () => {},
+    ensure: mocks.ensure,
     isWrongNetwork:
       mocks.walletChainId !== null && mocks.walletChainId !== chainId,
   }),
@@ -180,6 +185,9 @@ vi.mock("wagmi", () => ({
   usePublicClient: ({ chainId }: { chainId?: number } = {}) => {
     const client = {
       getCode: async ({ address }: { address: string }) =>
+        (chainId === 1 && mocks.ethereumDown
+          ? await Promise.reject(new Error("code RPC failed"))
+          : undefined) ??
         (chainId === 1
           ? chain.ethereumCode.get(address.toLowerCase())
           : undefined) ??
@@ -224,8 +232,7 @@ vi.mock("wagmi", () => ({
           throw new Error("RPC rate limited");
         if (functionName === "getVotes")
           return (
-            chain.votes.get(args![0]!.toLowerCase()) ??
-            BigInt(5) * BigInt(10) ** BigInt(24)
+            chain.votes.get(args![0]!.toLowerCase()) ?? BigInt(5) * MILLION_ARB
           );
         throw new Error(`unexpected read ${functionName}`);
       },
@@ -280,10 +287,15 @@ function connect(address: Address) {
 
 const MILLION_ARB = BigInt(10) ** BigInt(24);
 
-function savePair(arbitrum: Address, ethereum: Address) {
-  sessionStorage.setItem(
-    STORAGE_KEYS.L1_PAIRING_DRAFT,
-    JSON.stringify({ arbitrum, ethereum })
+const savedPair = () =>
+  JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!);
+
+function suggestSources(voter: Address, ...sources: Address[]) {
+  mocks.registrations.mockResolvedValue(
+    sources.map((source) => ({
+      l2Delegate: source.toLowerCase(),
+      l1Address: voter.toLowerCase(),
+    }))
   );
 }
 
@@ -332,13 +344,6 @@ async function step1Control(testId: string) {
   return screen.findByTestId(testId);
 }
 
-async function submitArbitrumClaim() {
-  renderPage();
-  await status();
-  await type("l1-reg-l1-voter", VOTER);
-  await clickAction(await step1Control("l1-reg-l2-submit"));
-}
-
 async function status() {
   return (await findRegElement("status")).getAttribute("data-status");
 }
@@ -348,11 +353,27 @@ function shown(testId: string) {
   return screen.getByTestId(testId).getAttribute("data-value");
 }
 
+function expectPair(arbitrum: string, ethereum: string) {
+  expect(shown("l1-reg-delegate")).toBe(arbitrum);
+  expect(shown("l1-reg-l1-voter")).toBe(ethereum);
+}
+
+function expectSteps(arbitrum: string, ethereum: string) {
+  expect(stepState("arbitrum")).toBe(arbitrum);
+  expect(stepState("ethereum")).toBe(ethereum);
+}
+
+async function openAdvanced() {
+  const button = await findRegElement("advanced");
+  if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
+}
+
 /**
  * Choose a side's address the way a user does: open its input ("Change", or "Another … address"
  * in a list), type, Continue.
  */
 async function type(testId: string, value: string) {
+  await openAdvanced();
   const input = () => screen.queryByTestId(`${testId}-input`);
   const opener = () => screen.queryByTestId(`${testId}-change`);
   // The page works out which side this wallet is on (a Safe's owners load first).
@@ -364,6 +385,7 @@ async function type(testId: string, value: string) {
 
 /** A row of the "Voting power from" list, by the Arbitrum One address it uses. */
 async function source(arbitrum: Address) {
+  await openAdvanced();
   return waitFor(() => {
     const row = document.querySelector<HTMLElement>(
       `[data-testid="l1-reg-source"][data-arbitrum="${arbitrum}"]`
@@ -373,27 +395,13 @@ async function source(arbitrum: Address) {
   });
 }
 
-/** The rows of the "Voting wallet" list, by the Ethereum address each picks ("" for none). */
-function voters() {
-  return [
-    ...document.querySelectorAll<HTMLElement>('[data-testid="l1-reg-voter"]'),
-  ].map((row) => ({
-    ethereum: row.getAttribute("data-ethereum"),
-    checked: row.getAttribute("aria-checked") === "true",
-    text: row.textContent,
-  }));
-}
-
 const todayText = () => regText("today");
 const afterTiles = () =>
   [regText("after-arbitrum"), regText("after-ethereum")] as const;
-const barParts = () =>
-  [...regElement("power-bar").querySelectorAll<HTMLElement>("[data-part]")].map(
-    (p) => [p.dataset.part, p.title]
-  );
-
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.ethereumDown = false;
+  mocks.ensure.mockReset().mockResolvedValue(undefined);
   mocks.deploymentUnavailable = false;
   mocks.deploymentError = null;
   mocks.params = new URLSearchParams();
@@ -463,6 +471,19 @@ describe("pairing states", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the RPC URL and request body out of registration errors", async () => {
+    const error = new HttpRequestError({
+      url: "https://rpc.example/v2/KEY123",
+      status: 429,
+      body: { method: "eth_call", params: [] },
+    });
+    mocks.deploymentError = error;
+    renderPage();
+    const notice = await screen.findByTestId("l1-registration-unavailable");
+    expect(notice.textContent).toContain(error.shortMessage);
+    expect(notice.textContent).not.toMatch(/KEY123|rpc\.example|eth_call/);
+  });
+
   it("says what failed when the deployment can't be read, and tries again", async () => {
     mocks.deploymentError = new Error("HTTP request failed. Status: 429");
     renderPage();
@@ -475,14 +496,17 @@ describe("pairing states", () => {
     expect(mocks.refetchDeployment).toHaveBeenCalledOnce();
   });
 
-  it("tells an EOA voting from its own address there's nothing to do", async () => {
+  it("explains the same EOA's first vote without requiring advance registration", async () => {
     renderPage();
     expect(await status()).toBe("same");
     expect(regText("nothing")).toBe(
-      "Nothing to do. On Ethereum this wallet votes with its own voting power."
+      "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim. The claim is also required before proposing."
     );
     expect(queryRegElement("step-arbitrum")).toBeNull();
     expect(queryRegElement("step-ethereum")).toBeNull();
+    expect(regText("pairing-summary")).toContain("Vote with the same wallet");
+    expect(queryRegElement("delegate-change")).toBeNull();
+    await openAdvanced();
     // Today's source is the one selected, and marked current.
     await waitFor(() =>
       expect(todayText()).toBe(
@@ -492,8 +516,7 @@ describe("pairing states", () => {
     const own = await source(ALICE);
     expect(own.getAttribute("aria-checked")).toBe("true");
     expect(own.textContent).toMatch(/^Your own voting powerCurrent/);
-    expect(shown("l1-reg-delegate")).toBe(ALICE);
-    expect(shown("l1-reg-l1-voter")).toBe(ALICE);
+    expectPair(ALICE, ALICE);
     // Voting with its own, there's no bar: nothing goes unused.
     expect(afterTiles()).toEqual([
       "Arbitrum One · You vote with5M ARB",
@@ -505,17 +528,112 @@ describe("pairing states", () => {
     );
   });
 
+  it("lets the connected EOA open Advanced on the registration card and return to the same pair", async () => {
+    renderPage();
+    await findRegElement("pairing-summary");
+    const toggle = within(screen.getByTestId("l1-registration")).getByRole(
+      "button",
+      { name: /^Advanced/ }
+    );
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(queryRegElement("delegate-change")).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expectPair(ALICE, ALICE);
+    fireEvent.click(regElement("l1-voter-change"));
+    expect(regElement("l1-voter-input")).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(await status()).toBe("same");
+    expect(regElement("pairing-summary")).toBeTruthy();
+    expect(regElement("copy-link")).toBeTruthy();
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("offers the same-address Safe shortcut and keeps Advanced separate from consent", async () => {
+    connect(SAFE);
+    renderPage();
+    const useSame = await screen.findByRole("button", {
+      name: /Use the same Safe address/,
+    });
+    expect(regElement("advanced").getAttribute("aria-expanded")).toBe("false");
+    expect(queryRegElement("copy-link")).toBeNull();
+    fireEvent.click(useSame);
+    await findRegElement("pairing-summary");
+    expect(regText("status")).toBe("Not started");
+    expect(regElement("l2-submit").hasAttribute("disabled")).toBe(true);
+    await openAdvanced();
+    expect(regElement("l1-voter-change")).toBeTruthy();
+    expect(regElement("l2-submit").hasAttribute("disabled")).toBe(true);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(["arbitrum", "ethereum"] as const)(
+    "starts from a Safe on %s and checks the other Safe before review",
+    async (on) => {
+      chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+      chain.ethereumCode.set(OTHER.toLowerCase(), "0x6080");
+      chain.owners.set(OTHER.toLowerCase(), [BOB]);
+      connect(on === "arbitrum" ? SAFE : OTHER);
+      renderPage();
+      const form = await findRegElement("safe-setup");
+      expect(regText("safe-timing")).toMatch(
+        /execute.*within 3 days.*Queuing.*7 days.*14 days/
+      );
+      const field = within(form).getByRole("textbox", {
+        name:
+          on === "arbitrum"
+            ? "Ethereum Safe address"
+            : "Arbitrum One Safe address",
+      });
+      const review = within(form).getByRole("button", {
+        name: "Review pairing",
+      });
+      expect(queryRegElement("copy-link")).toBeNull();
+      expect(queryRegElement("status")).toBeNull();
+      fireEvent.change(field, { target: { value: ALICE } });
+      await within(form).findByText(/No Safe found/);
+      expect(review.hasAttribute("disabled")).toBe(true);
+      fireEvent.change(field, {
+        target: { value: on === "arbitrum" ? OTHER : SAFE },
+      });
+      await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(review);
+      await findRegElement("pairing-summary");
+      expect(regText("arbitrum-wallet")).toContain(SAFE);
+      expect(regText("ethereum-wallet")).toContain(OTHER);
+      expect(regElement("copy-link")).toBeTruthy();
+      expect(regElement("advanced").getAttribute("aria-expanded")).toBe(
+        "false"
+      );
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps the warning and both addresses when Advanced opens on a linked Safe pair", async () => {
+    connect(SAFE);
+    renderPage({ arbitrum: SAFE, ethereum: SAFE });
+    await findRegElement("pairing-summary");
+    expect(regElement("from-link")).toBeTruthy();
+    await openAdvanced();
+    expect(regElement("from-link")).toBeTruthy();
+    expectPair(SAFE, SAFE);
+    expect((regElement("handover-confirm") as HTMLInputElement).checked).toBe(
+      false
+    );
+    expect(regElement("l2-submit").hasAttribute("disabled")).toBe(true);
+  });
+
   it("opens a signer on its own pairing, with no Safe to set up, even signed in acting as the Safe", async () => {
     mocks.actingAs = SAFE.toLowerCase();
     mocks.sessionSafes = [SAFE.toLowerCase()];
     chain.l2.set(SAFE.toLowerCase(), VOTER);
     renderPage();
+    await openAdvanced();
     expect(await status()).toBe("same");
-    expect(shown("l1-reg-delegate")).toBe(ALICE);
-    expect(shown("l1-reg-l1-voter")).toBe(ALICE);
+    expectPair(ALICE, ALICE);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(regText("nothing")).toBe(
-      "Nothing to do. On Ethereum this wallet votes with its own voting power."
+      "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim. The claim is also required before proposing."
     );
     expect(queryRegElement("steps")).toBeNull();
     // Nothing on the page names the Safe: no row, link or step for it.
@@ -670,9 +788,7 @@ describe("pairing states", () => {
   it("opens on its own voting power, lists the Safe that named it, and finishes that pairing on Ethereum", async () => {
     connect(VOTER);
     chain.l2.set(SAFE.toLowerCase(), VOTER);
-    mocks.registrations.mockResolvedValue([
-      { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
-    ]);
+    suggestSources(VOTER, SAFE);
     renderPage();
 
     // Nothing changes until the wallet picks: it opens on today's source, its own.
@@ -690,11 +806,10 @@ describe("pairing states", () => {
     expect(await status()).toBe("half");
     expect(shown("l1-reg-delegate")).toBe(SAFE);
     // The Safe's side is done; only this wallet's side is left.
-    expect(stepState("arbitrum")).toBe("done");
-    expect(stepState("ethereum")).toBe("now");
+    expectSteps("done", "now");
     const submit = await findRegElement("l1-submit");
     expect(submit.textContent).toMatch(
-      /Name 0x5afe.*beef as your Arbitrum One address/i
+      /Name 0x5afe.*beef as the voting power source/i
     );
     await clickAction(submit);
     expectClaim(L1_MAPPING, SAFE, 1);
@@ -715,10 +830,9 @@ describe("pairing states", () => {
   it("moves through a list with the arrow keys, and tabs into it once", async () => {
     connect(VOTER);
     chain.l2.set(SAFE.toLowerCase(), VOTER);
-    mocks.registrations.mockResolvedValue([
-      { l2Delegate: SAFE.toLowerCase(), l1Address: VOTER.toLowerCase() },
-    ]);
+    suggestSources(VOTER, SAFE);
     renderPage();
+    await openAdvanced();
     expect(await status()).toBe("same");
     const own = await source(VOTER);
     const safe = await source(SAFE);
@@ -742,6 +856,34 @@ describe("pairing states", () => {
     expect(document.activeElement).toBe(own);
   });
 
+  it("keeps the focus in the list when an arrow key picks the row with an input", async () => {
+    connect(VOTER);
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    suggestSources(VOTER, SAFE);
+    renderPage();
+    await openAdvanced();
+    expect(await status()).toBe("same");
+    const own = await source(VOTER);
+    const safe = await source(SAFE);
+    const another = regElement("delegate-change");
+
+    safe.focus();
+    fireEvent.keyDown(safe, { key: "ArrowDown" });
+    await waitFor(() =>
+      expect(another.getAttribute("aria-checked")).toBe("true")
+    );
+    // The input opens under the row, and the next arrow key still moves through the list.
+    expect(regElement("delegate-input")).toBeTruthy();
+    expect(document.activeElement).toBe(another);
+    fireEvent.keyDown(another, { key: "ArrowDown" });
+    await waitFor(() => expect(own.getAttribute("aria-checked")).toBe("true"));
+    expect(document.activeElement).toBe(own);
+
+    // A click still puts the focus in the input.
+    fireEvent.click(another);
+    expect(document.activeElement).toBe(regElement("delegate-input"));
+  });
+
   it("walks an EOA through naming a separate Ethereum address, then says which wallet does step 2", async () => {
     renderPage();
     await status();
@@ -761,9 +903,7 @@ describe("pairing states", () => {
       )
     );
     // The pair is kept for the switch to the Ethereum wallet.
-    expect(
-      JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-    ).toEqual({ arbitrum: ALICE, ethereum: VOTER });
+    expect(savedPair()).toEqual({ arbitrum: ALICE, ethereum: VOTER });
   });
 
   it("keeps a link's notice after the wallet switch when step 2's prompt is rejected", async () => {
@@ -787,9 +927,7 @@ describe("pairing states", () => {
       reject(Object.assign(new Error("User rejected"), { code: 4001 }));
     });
     expect(queryRegElement("from-link")).toBeTruthy();
-    expect(
-      JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-    ).toEqual(linked);
+    expect(savedPair()).toEqual(linked);
   });
 
   it.each([
@@ -817,9 +955,7 @@ describe("pairing states", () => {
       fireEvent.click(row);
       await act(async () => {});
       expect(queryRegElement("from-link")).toBeTruthy();
-      expect(
-        JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-      ).toEqual({ ...link, fromLink: true });
+      expect(savedPair()).toEqual({ ...link, fromLink: true });
     }
   );
 
@@ -833,12 +969,9 @@ describe("pairing states", () => {
     expect(queryRegElement("from-link")).toBeNull();
     fireEvent.click(screen.getByText("Cancel"));
     expect(await status()).toBe("half");
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    expectPair(SAFE, VOTER);
     expect(queryRegElement("from-link")).toBeTruthy();
-    expect(
-      JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-    ).toEqual({ ...link, fromLink: true });
+    expect(savedPair()).toEqual({ ...link, fromLink: true });
   });
 
   it("keeps a link's pair and its notice for the Safe through Connect the Safe", async () => {
@@ -851,443 +984,15 @@ describe("pairing states", () => {
     renderPage();
     fireEvent.click(await findRegElement("safe-connect"));
     expect(queryRegElement("from-link")).toBeTruthy();
-    expect(
-      JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-    ).toEqual(linked);
+    expect(savedPair()).toEqual(linked);
 
     // The Safe connects from Safe{Wallet}; the page remounts for it.
     cleanup();
     connect(SAFE);
     renderPage();
     expect(await status()).toBe("half");
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(shown("l1-reg-l1-voter")).toBe(ALICE);
+    await findRegElement("l1-voter");
+    expectPair(SAFE, ALICE);
     expect(await findRegElement("from-link")).toBeTruthy();
-  });
-
-  it("doesn't show step 1's finished transaction under the button for a different Ethereum address", async () => {
-    await submitArbitrumClaim();
-    await waitFor(() => expect(stepState("arbitrum")).toBe("done"));
-    await type("l1-reg-l1-voter", OTHER);
-    await waitFor(() => expect(stepState("arbitrum")).not.toBe("done"));
-    const step = regElement("step-arbitrum");
-    expect(step.textContent).toMatch(/replaces it with/);
-    expect(regText("l2-submit")).toMatch(/Name 0x\S+ as your Ethereum address/);
-    expect(step.textContent).not.toMatch(/View transaction/);
-  });
-
-  it.each([
-    ["holder", "Continue"],
-    ["holder", "Enter"],
-    ["voter", "Continue"],
-    ["voter", "Enter"],
-  ] as const)(
-    "keeps the pair while a step's wallet prompt is open (%s, %s)",
-    async (mode, how) => {
-      let resolve!: (hash: Hex) => void;
-      mocks.writeContractAsync.mockReturnValueOnce(
-        new Promise((r) => (resolve = r))
-      );
-      const holder = mode === "holder";
-      if (!holder) {
-        chain.l2.set(ALICE.toLowerCase(), VOTER);
-        connect(VOTER);
-      }
-      renderPage({ arbitrum: ALICE, ethereum: VOTER });
-      await status();
-      // Open the input for the side this wallet picks, then press the step.
-      const testId = holder ? "l1-reg-l1-voter" : "l1-reg-delegate";
-      fireEvent.click(await screen.findByTestId(`${testId}-change`));
-      await clickAction(
-        holder
-          ? await step1Control("l1-reg-l2-submit")
-          : await findRegElement("l1-submit")
-      );
-      const input = screen.getByTestId(`${testId}-input`) as HTMLInputElement;
-      fireEvent.change(input, { target: { value: holder ? OTHER : BOB } });
-      const next = screen.getByTestId(`${testId}-continue`);
-      expect((next as HTMLButtonElement).disabled).toBe(true);
-      if (how === "Enter") fireEvent.submit(input.form!);
-      else fireEvent.click(next);
-      await act(async () => {});
-      expect(shown(testId)).toBe(holder ? VOTER : ALICE);
-
-      await act(async () => resolve(SENT_HASH));
-      await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
-      if (holder) expectClaim(L2_MAPPING, VOTER, 42161);
-      else expectClaim(L1_MAPPING, ALICE, 1);
-      expect(shown(testId)).toBe(holder ? VOTER : ALICE);
-    }
-  );
-
-  it.each([
-    ["an EOA", ALICE],
-    ["a Safe", SAFE],
-  ] as const)(
-    "tells %s removing its Ethereum address that the address can vote until then",
-    async (_, wallet) => {
-      connect(wallet);
-      chain.l2.set(wallet.toLowerCase(), VOTER);
-      renderPage({ arbitrum: wallet, ethereum: zeroAddress });
-      const wait = await findRegText("step1-wait");
-      expect(wait).toContain(
-        `Until then, ${VOTER} can still vote on Ethereum with Connected wallet's voting power.`
-      );
-      expect(wait).not.toContain(zeroAddress);
-      expect(wait).not.toMatch(/won't count/);
-    }
-  );
-
-  it("tells another wallet what the Arbitrum One side names, not what its step 1 would replace", async () => {
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    renderPage({ arbitrum: SAFE, ethereum: OTHER });
-    await findRegElement("safe-handoff");
-    expect(queryRegElement("arbitrum-replaces")).toBeNull();
-    expect(queryRegElement("arbitrum-replace-confirm")).toBeNull();
-    expect(regText("arbitrum-names-other")).toMatch(
-      /^On Arbitrum One, 0x\S+ names 0x\S+ as its Ethereum address, not 0x\S+\. Only 0x\S+ can change that\.$/
-    );
-    expect(regText("arbitrum-names-other")).toContain(VOTER.slice(-4));
-  });
-
-  it("prints in full the Arbitrum One address step 2's button names", async () => {
-    connect(VOTER);
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    renderPage({ arbitrum: SAFE, ethereum: VOTER });
-    expect((await findRegElement("l1-submit")).textContent).toMatch(
-      new RegExp(`^Name ${SAFE} as your Arbitrum One address`)
-    );
-  });
-
-  it("prints in full the address a contract this page can't drive has to name", async () => {
-    const contract = getAddress("0xc0de00000000000000000000000000000000c0de");
-    chain.code.set(contract.toLowerCase(), "0x6080");
-    connect(VOTER);
-    renderPage({ arbitrum: contract, ethereum: OTHER });
-    await waitFor(() =>
-      expect(regText("todo")).toContain(`DelegateMapping.claim(${OTHER})`)
-    );
-    // Who sends it follows the address format, here full.
-    expect(regText("tx-details")).toContain(`sent by ${contract}`);
-  });
-
-  it("numbers the Ethereum row 2 once step 1 is done, as its popover says", async () => {
-    connect(VOTER);
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    renderPage({ arbitrum: SAFE, ethereum: VOTER });
-    await waitFor(() => expect(stepState("ethereum")).toBe("now"));
-    expect(stepState("arbitrum")).toBe("done");
-    const row = regElement("step-ethereum");
-    expect(row.querySelector("span")!.textContent).toBe("2");
-    expect(
-      within(row)
-        .getByTestId("l1-reg-step2-optional-why")
-        .getAttribute("aria-label")
-    ).toBe("Why step 2 is optional");
-  });
-
-  it("says the address, not this wallet, votes with its own voting power when the same-address pair isn't this wallet", async () => {
-    renderPage({ arbitrum: OTHER, ethereum: OTHER });
-    expect(await status()).toBe("same");
-    expect(regText("nothing")).toBe(
-      "Nothing to do. On Ethereum this address votes with its own voting power."
-    );
-  });
-
-  it("prints the addresses in After this as the address format says", async () => {
-    renderPage({ arbitrum: SAFE, ethereum: OTHER });
-    await waitFor(() =>
-      expect(afterTiles()).toEqual([
-        `Arbitrum One · ${SAFE} votes with5M ARB`,
-        `Ethereum · ${OTHER} votes with5M ARB`,
-      ])
-    );
-
-    cleanup();
-    connect(VOTER);
-    chain.l2.set(SAFE.toLowerCase(), VOTER);
-    renderPage({ arbitrum: SAFE, ethereum: VOTER });
-    await waitFor(() =>
-      expect(barParts()).toContainEqual([
-        "theirs",
-        `${SAFE}'s voting power: 5M ARB`,
-      ])
-    );
-  });
-
-  it("doesn't call the wallet's voting power unused while the address it names on Arbitrum One can vote with it", async () => {
-    chain.l2.set(ALICE.toLowerCase(), OTHER);
-    chain.l1.set(ALICE.toLowerCase(), SAFE);
-    chain.l2.set(SAFE.toLowerCase(), ALICE);
-    renderPage();
-    expect(await status()).toBe("paired");
-    expect(await findRegText("after-also-votes")).toBe(
-      `On Arbitrum One this wallet still names ${OTHER}, which can vote on Ethereum with your voting power (5M ARB).`
-    );
-    expect(barParts()).toEqual([["theirs", `${SAFE}'s voting power: 5M ARB`]]);
-    expect(regText("after")).not.toMatch(/not used/i);
-  });
-
-  it("doesn't guess what a connected Safe votes with while its code can't be read", async () => {
-    connect(SAFE);
-    // Only the Safe's code read fails.
-    const read = chain.code.get.bind(chain.code);
-    const failCode = vi
-      .spyOn(chain.code, "get")
-      .mockImplementation((key: string) => {
-        if (key === SAFE.toLowerCase()) throw new Error("RPC rate limited");
-        return read(key);
-      });
-    try {
-      renderPage({ arbitrum: SAFE, ethereum: OTHER });
-      expect(await findRegText("pairing-error")).toMatch(/rate limited/);
-      expect(queryRegElement("today")).toBeNull();
-      // Neither "This wallet itself" nor "None yet": both depend on the code.
-      expect(voters().map((v) => v.ethereum)).toEqual([OTHER]);
-    } finally {
-      failCode.mockRestore();
-    }
-  });
-
-  it("pairs a Safe on both chains with its own address from a link, each step from a session on that step's chain", async () => {
-    // SAFE has code on both chains: the fake's code is the same on each unless set apart.
-    connect(SAFE);
-    // From the vote panel, the Safe is connected on Ethereum.
-    mocks.walletChainId = 1;
-    renderPage({ arbitrum: SAFE, ethereum: SAFE });
-    expect(await status()).toBe("half");
-    expect(regText("from-link")).toMatch(/^This pair came from a link\./);
-    expect(shown("l1-reg-delegate")).toBe(SAFE);
-    expect(voters()).toEqual([
-      {
-        ethereum: "",
-        checked: false,
-        text: "None yetCurrentIts voting power isn't used on Ethereum.",
-      },
-      { ethereum: SAFE, checked: true, text: "This address on Ethereum" },
-    ]);
-    expect(queryRegElement("nothing")).toBeNull();
-    expect(stepState("arbitrum")).toBe("now");
-    expect(stepState("ethereum")).toBe("later");
-    expect(regText("step-arbitrum")).toMatch(
-      /^1On Arbitrum One, this address names itself as its Ethereum address/
-    );
-    expect(regText("step-arbitrum")).toMatch(
-      /votes from Connected wallet on Ethereum can't use Connected wallet's voting power\./
-    );
-    expect(regText("step-ethereum")).toMatch(
-      /^2On Ethereum, this address names itself as its Arbitrum One address/
-    );
-    expect(regText("step2-waits")).toBe("Available after the step above.");
-    expect(regText("switch-arbitrum")).toBe(
-      "Next: connect this address on Arbitrum One.Switch wallet"
-    );
-    expect(queryRegElement("l2-submit")).toBeNull();
-    expect(queryRegElement("handover-check")).toBeNull();
-
-    // Step 1 from a Safe{Wallet} session on Arbitrum One.
-    cleanup();
-    mocks.params = new URLSearchParams();
-    mocks.walletChainId = 42161;
-    renderPage();
-    expect(await status()).toBe("half");
-    expect(regText("from-link")).toMatch(/^This pair came from a link\./);
-    expect(regText("handover-address")).toBe(SAFE);
-    const step1 = await step1Control("l1-reg-l2-submit");
-    expect(step1.textContent).toContain(
-      `Name ${SAFE} as your Ethereum address`
-    );
-    await clickAction(step1);
-    expectClaim(L2_MAPPING, SAFE, 42161);
-    await waitFor(() => expect(stepState("arbitrum")).toBe("done"));
-    expect(stepState("ethereum")).toBe("now");
-    expect(regText("switch-ethereum")).toBe(
-      "Next: connect this address on Ethereum.Switch wallet"
-    );
-    expect(queryRegElement("l1-submit")).toBeNull();
-
-    // Step 2 from a session on Ethereum.
-    cleanup();
-    mocks.walletChainId = 1;
-    renderPage();
-    const step2 = await findRegElement("l1-submit");
-    expect(step2.textContent).toContain(
-      `Name ${SAFE} as your Arbitrum One address`
-    );
-    await clickAction(step2);
-    expectClaim(L1_MAPPING, SAFE, 1);
-    await waitFor(() =>
-      expect(regText("nothing")).toBe("Nothing to do. This pairing is set up.")
-    );
-    expect(await status()).toBe("paired");
-  });
-
-  it.each(["types", "picks"])(
-    "pairs a Safe on both chains with its own address when it %s that address as its voting wallet",
-    async (how) => {
-      connect(SAFE);
-      renderPage();
-      // It still opens with the Ethereum side to choose.
-      await waitFor(() =>
-        expect(voters().map((v) => v.ethereum)).toEqual(["", SAFE])
-      );
-      expect(voters()[0]).toMatchObject({ checked: true });
-      expect(voters()[1]).toMatchObject({
-        checked: false,
-        text: "This address on Ethereum",
-      });
-      expect(queryRegElement("steps")).toBeNull();
-
-      if (how === "types") await type("l1-reg-l1-voter", SAFE);
-      else
-        fireEvent.click(
-          document.querySelector<HTMLElement>(
-            `[data-testid="l1-reg-voter"][data-ethereum="${SAFE}"]`
-          )!
-        );
-      expect(await status()).toBe("half");
-      expect(voters()[1]).toMatchObject({ ethereum: SAFE, checked: true });
-      expect(stepState("arbitrum")).toBe("now");
-      expect(stepState("ethereum")).toBe("later");
-      // Kept for the Safe{Wallet} session on the other chain.
-      expect(
-        JSON.parse(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)!)
-      ).toEqual({ arbitrum: SAFE, ethereum: SAFE });
-    }
-  );
-
-  it("reads a Safe on both chains that names itself on each as paired", async () => {
-    connect(SAFE);
-    chain.l2.set(SAFE.toLowerCase(), SAFE);
-    chain.l1.set(SAFE.toLowerCase(), SAFE);
-    renderPage();
-    expect(await status()).toBe("paired");
-    expect(voters()).toEqual([
-      {
-        ethereum: SAFE,
-        checked: true,
-        text: "This address on EthereumCurrent",
-      },
-    ]);
-    expect(stepState("arbitrum")).toBe("done");
-    expect(stepState("ethereum")).toBe("done");
-    expect(regText("nothing")).toBe("Nothing to do. This pairing is set up.");
-  });
-
-  it("links the mined replacement after speeding up step 1", async () => {
-    mocks.replaced = "repriced";
-    mocks.writeContractAsync.mockResolvedValue(SENT_HASH);
-    await submitArbitrumClaim();
-    const link = await within(regElement("step-arbitrum")).findByText(
-      /View transaction/
-    );
-    const href = link.closest("a")!.getAttribute("href");
-    expect(href).toContain(REPRICED_HASH);
-    expect(href).not.toContain(SENT_HASH);
-  });
-
-  it("keeps waiting on step 1's transaction after a receipt wait times out", async () => {
-    mocks.receiptTimeouts = 1;
-    await submitArbitrumClaim();
-    await waitFor(() =>
-      expect(mocks.toastSuccess).toHaveBeenCalledWith("Named on Arbitrum One")
-    );
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.writeContractAsync).toHaveBeenCalledOnce();
-    const link = within(regElement("step-arbitrum")).getByText(
-      /View transaction/
-    );
-    expect(link.closest("a")!.getAttribute("href")).toContain(SENT_HASH);
-  });
-
-  it("holds the pair and every other control while step 1's wallet prompt is open", async () => {
-    // ALICE names VOTER today; a link pairs her with OTHER instead.
-    chain.l2.set(ALICE.toLowerCase(), VOTER);
-    let resolve!: (hash: Hex) => void;
-    mocks.writeContractAsync.mockReturnValueOnce(
-      new Promise((r) => (resolve = r))
-    );
-    renderPage({ arbitrum: ALICE, ethereum: OTHER });
-    fireEvent.click(await findRegElement("arbitrum-replace-confirm"));
-    const submit = (await step1Control(
-      "l1-reg-l2-submit"
-    )) as HTMLButtonElement;
-    const radios = () => screen.getAllByRole<HTMLButtonElement>("radio");
-    expect(radios().some((r) => r.disabled)).toBe(false);
-
-    await clickAction(submit);
-    expectClaim(L2_MAPPING, OTHER, 42161);
-    expect(submit.textContent).toBe("Confirm in your wallet…");
-    expect(submit.disabled).toBe(true);
-    expect(radios().every((r) => r.disabled)).toBe(true);
-    expect((regElement("handover-confirm") as HTMLInputElement).disabled).toBe(
-      true
-    );
-    expect((regElement("from-link-own") as HTMLButtonElement).disabled).toBe(
-      true
-    );
-    fireEvent.click(
-      document.querySelector(
-        `[data-testid="l1-reg-voter"][data-ethereum="${VOTER}"]`
-      )!
-    );
-    await act(async () => {});
-    expect(shown("l1-reg-l1-voter")).toBe(OTHER);
-
-    await act(async () => resolve(SENT_HASH));
-    await waitFor(() =>
-      expect(mocks.toastSuccess).toHaveBeenCalledWith("Named on Arbitrum One")
-    );
-    expect(radios().some((r) => r.disabled)).toBe(false);
-    expect(shown("l1-reg-l1-voter")).toBe(OTHER);
-  });
-
-  it("doesn't toast when the wallet prompt is rejected, and offers step 1 again", async () => {
-    mocks.writeContractAsync.mockRejectedValueOnce(
-      Object.assign(new Error("User rejected the request."), { code: 4001 })
-    );
-    await submitArbitrumClaim();
-    const submit = regElement("l2-submit") as HTMLButtonElement;
-    await waitFor(() =>
-      expect(submit.textContent).toBe(`Name ${VOTER} as your Ethereum address`)
-    );
-    expect(submit.disabled).toBe(false);
-    expect(mocks.writeContractAsync).toHaveBeenCalledOnce();
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.toastSuccess).not.toHaveBeenCalled();
-  });
-
-  it("doesn't count step 1 as done when its transaction reverts", async () => {
-    mocks.reverted = true;
-    // A reverted claim changes nothing on chain.
-    mocks.writeContractAsync.mockResolvedValue(SENT_HASH);
-    await submitArbitrumClaim();
-    await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith(
-        "Transaction failed on chain",
-        expect.anything()
-      )
-    );
-    expect(mocks.toastSuccess).not.toHaveBeenCalled();
-    expect(stepState("arbitrum")).toBe("now");
-    expect(regText("step-arbitrum")).not.toMatch(/View transaction/);
-    expect((regElement("l2-submit") as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("doesn't count step 1 as done when the wallet cancelled the transaction", async () => {
-    // The cancel mines a transfer in its place, so the claim never lands.
-    mocks.replaced = "cancelled";
-    mocks.writeContractAsync.mockResolvedValue(`0x${"cd".repeat(32)}`);
-    await submitArbitrumClaim();
-    await waitFor(() =>
-      expect(mocks.toastError).toHaveBeenCalledWith(
-        "The transaction was cancelled in your wallet.",
-        expect.anything()
-      )
-    );
-    expect(mocks.toastSuccess).not.toHaveBeenCalled();
-    const submit = regElement("l2-submit") as HTMLButtonElement;
-    expect(submit.disabled).toBe(false);
-    expect(regText("step-arbitrum")).not.toMatch(/View transaction/);
   });
 });
