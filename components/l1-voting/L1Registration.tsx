@@ -7,11 +7,7 @@ import { useAccount } from "wagmi";
 
 import { AddressFormatToggle } from "@/components/l1-voting/AddressFormatToggle";
 import { AddressName } from "@/components/l1-voting/registration/AddressName";
-import {
-  ChoiceRow,
-  Tag,
-  ToDoRow,
-} from "@/components/l1-voting/registration/VotingChoice";
+import { Tag, ToDoRow } from "@/components/l1-voting/registration/VotingChoice";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -22,8 +18,8 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import { useL1VotingDeployment } from "@/hooks/use-l1-voting-trust";
-import { useAddressFormat } from "@/lib/address-format";
 import type { PairingStatus } from "@/lib/l1-voting/pairing";
+import { readErrorText } from "@/lib/l1-voting/read-error";
 import { SAFE_WALLET } from "@/lib/l1-voting/safe";
 import { ARBITRUM_CONFIRMATION_DAYS } from "@/lib/l1-voting/timing";
 import {
@@ -31,10 +27,12 @@ import {
   DeploymentCheckError,
   type PinnedDeployment,
 } from "@/lib/l1-voting/trust";
+import { CopyLink } from "./CopyLink";
+import { ReadFailure } from "./ReadFailure";
 
-import { PairingChoices } from "./registration/PairingChoices";
-import { registrationPowerSummary } from "./registration/PowerSummary";
+import { PairingPanel } from "./registration/PairingPanel";
 import { registrationSteps } from "./registration/RegistrationSteps";
+
 import { useRegistration } from "./registration/use-registration";
 
 /**
@@ -67,7 +65,7 @@ export function L1Registration() {
             {error instanceof DeploymentCheckError
               ? DEPLOYMENT_CHECK_FAILED
               : readFailed
-                ? `Couldn't check the L1 voting contracts on Ethereum: ${error.message}`
+                ? `Couldn't check the L1 voting contracts on Ethereum: ${readErrorText(error)}`
                 : "L1 voting is not available yet."}
           </p>
           {readFailed && (
@@ -120,11 +118,19 @@ export function L1RegistrationSkeleton() {
 /** The page for a connected wallet. The /dev registration prototype renders it over made-up chains. */
 export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const registration = useRegistration(deployment);
-  const format = useAddressFormat();
   const { pair } = registration;
   if (!pair) {
-    const { ownEthereumSide, ownArbitrumSide } = registration.draft;
-    const claimsError = ownEthereumSide.error ?? ownArbitrumSide.error;
+    const {
+      ownEthereumSide,
+      ownArbitrumSide,
+      ownEthereumCode,
+      ownArbitrumCode,
+    } = registration.draft;
+    const claimsError =
+      ownEthereumSide.error ??
+      ownArbitrumSide.error ??
+      ownEthereumCode.error ??
+      ownArbitrumCode.error;
     if (!claimsError) return <L1RegistrationSkeleton />;
     return (
       <Card variant="glass">
@@ -134,7 +140,7 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             data-testid="l1-reg-claims-error"
           >
             Couldn&apos;t read this wallet&apos;s pairing from the chains:{" "}
-            {claimsError.message}
+            {readErrorText(claimsError)}
           </p>
           <Button
             variant="outline"
@@ -142,6 +148,8 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             onClick={() => {
               void ownEthereumSide.refetch();
               void ownArbitrumSide.refetch();
+              void ownEthereumCode.refetch();
+              void ownArbitrumCode.refetch();
             }}
           >
             Try again
@@ -151,18 +159,27 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     );
   }
 
-  const { draft, actions, badgeStatus, mode, claim, A } = registration;
+  const { draft, actions, badgeStatus, mode, claim, A, E } = registration;
   const { arbitrum, ethereum, pairing, linked } = draft;
+  const { bySignature } = draft.plan;
 
-  const { afterThis, current } = registrationPowerSummary(registration, format);
   const { removed, rows, left, nothingToDo } = registrationSteps(registration);
   // In holder mode a failed Arbitrum One claim read is also the pairing's error: say it once.
   const arbitrumClaimError = mode === "holder" && claim.arbitrumClaimFailed;
   // The pair on screen is still the link's, and something is left to send.
+  const matchesOwnClaim =
+    !!arbitrum &&
+    !!ethereum &&
+    ((registration.ethereumIsWallet &&
+      !!draft.ownEthereumNames &&
+      isAddressEqual(draft.ownEthereumNames, arbitrum)) ||
+      (registration.arbitrumIsWallet &&
+        !!draft.ownArbitrumNames &&
+        isAddressEqual(draft.ownArbitrumNames, ethereum)));
   const showLinked =
     !!linked &&
     !!pair &&
-    left > 0 &&
+    (left > 0 || bySignature) &&
     (["arbitrum", "ethereum"] as const).every(
       (side) =>
         isAddress(linked[side]) &&
@@ -173,8 +190,14 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
     <div className="space-y-4" data-testid="l1-registration">
       <Card variant="glass">
         <CardContent className="space-y-5 pt-6">
-          <div className="flex justify-end">
-            <AddressFormatToggle />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {draft.shareHref && (
+              <CopyLink
+                key={draft.shareHref}
+                href={() => window.location.origin + draft.shareHref}
+              />
+            )}
+            <AddressFormatToggle className="only:ml-auto" />
           </div>
           {showLinked && (
             <div
@@ -188,7 +211,9 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 />
                 <span>
                   This pair came from a link. Before you send anything, check
-                  both addresses with whoever sent it.
+                  both addresses.
+                  {!matchesOwnClaim &&
+                    " If someone sent you the link, confirm the addresses with them."}
                 </span>
               </p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 pl-6 text-xs">
@@ -208,7 +233,7 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                   variant="outline"
                   data-testid="l1-reg-from-link-own"
                   onClick={draft.dropLinkedPair}
-                  disabled={!!actions.busy}
+                  disabled={actions.busy}
                 >
                   Use my own pairing instead
                 </Button>
@@ -216,48 +241,69 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             </div>
           )}
 
-          {current}
-          <dl className="grid gap-x-6 gap-y-5 sm:grid-cols-[9rem_minmax(0,1fr)]">
-            <PairingChoices registration={registration} />
-            {afterThis && (
-              <ChoiceRow label="After this">
-                <div data-testid="l1-reg-after">{afterThis}</div>
-              </ChoiceRow>
-            )}
-          </dl>
+          {draft.mismatch && (
+            <p role="status" className="text-sm text-muted-foreground">
+              This contract only exists on{" "}
+              {draft.ethereumOnly ? "Ethereum" : "Arbitrum One"}. Choose a
+              wallet you control on{" "}
+              {draft.ethereumOnly ? "Arbitrum One" : "Ethereum"}, or deploy the
+              contract there before using the same address.
+            </p>
+          )}
+          {draft.readsFailed && !draft.pairingError && !arbitrumClaimError ? (
+            <div
+              data-testid="l1-reg-own-read-error"
+              className="space-y-2 text-sm"
+            >
+              <p>
+                Couldn’t verify this wallet’s current pairing and contracts. Any
+                previous values may be out of date. Check again before
+                continuing.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  for (const read of [
+                    draft.ownEthereumSide,
+                    draft.ownArbitrumSide,
+                    draft.ownEthereumCode,
+                    draft.ownArbitrumCode,
+                  ])
+                    if (read.isError) void read.refetch();
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : (
+            <PairingPanel registration={registration} />
+          )}
 
           {arbitrumClaimError && (
-            <div
-              className="space-y-2"
-              data-testid="l1-reg-arbitrum-claim-error"
+            <ReadFailure
+              testId="l1-reg-arbitrum-claim-error"
+              error={draft.arbitrumClaim.error}
+              retry={draft.arbitrumClaim.refetch}
+              small
             >
-              <p className="text-sm text-destructive">
-                Couldn&apos;t read what {A} names on Arbitrum One:{" "}
-                {draft.arbitrumClaim.error?.message}
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void draft.arbitrumClaim.refetch()}
-              >
-                Try again
-              </Button>
-            </div>
+              Couldn&apos;t read what {A} names on Arbitrum One
+            </ReadFailure>
           )}
-          {!pairing && draft.pairingError && !arbitrumClaimError && (
-            <div className="space-y-2" data-testid="l1-reg-pairing-error">
-              <p className="text-sm text-destructive">
-                Couldn&apos;t read this pairing from the chains:{" "}
-                {draft.pairingError.message}
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void draft.refetchPairing()}
-              >
-                Try again
-              </Button>
-            </div>
+          {draft.pairingError && !arbitrumClaimError && (
+            <ReadFailure
+              testId="l1-reg-pairing-error"
+              error={draft.pairingError}
+              retry={draft.refetchPairing}
+              small
+              hint={
+                pairing
+                  ? " Showing the last successful read. Check again before continuing."
+                  : undefined
+              }
+            >
+              Couldn&apos;t read this pairing from the chains
+            </ReadFailure>
           )}
         </CardContent>
       </Card>
@@ -266,15 +312,65 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
           <CardTitle className="text-base">To do</CardTitle>
           <div className="flex items-center gap-2">
-            {rows.length > 0 && (
+            {rows.length > 0 && (!bySignature || left > 0) && (
               <span className="text-xs text-muted-foreground">
                 {left === 0 ? "All done" : `${left} left`}
               </span>
             )}
-            {badgeStatus && !removed && <StatusBadge status={badgeStatus} />}
+            {bySignature && left === 0 ? (
+              <StatusBadge status="signing" notStarted={false} />
+            ) : (
+              badgeStatus &&
+              !removed && (
+                <StatusBadge
+                  status={badgeStatus}
+                  notStarted={left === 2 || (bySignature && left > 0)}
+                />
+              )
+            )}
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
+          {bySignature && (
+            <div
+              className="space-y-1.5 text-sm"
+              data-testid="l1-reg-signing-instructions"
+            >
+              <p>
+                {mode === "voter" ? (
+                  <>
+                    When you’re ready to vote, send {A} a signing link from the
+                    proposal’s vote panel.
+                  </>
+                ) : (
+                  <>
+                    Ask {E} to send {mode === "holder" ? "you" : A} a signing
+                    link from the proposal’s vote panel.
+                  </>
+                )}{" "}
+                The pairing link above only shares the setup.
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {pairing?.arbitrumNames && !pairing.arbitrumSideOk && (
+                  <>
+                    Arbitrum One currently names{" "}
+                    <AddressName
+                      address={pairing.arbitrumNames}
+                      on="ethereum"
+                      full
+                    />
+                    . If that wallet is confirmed first, this signature cannot
+                    replace it.{" "}
+                  </>
+                )}
+                Only the first authorization confirmed for a snapshot counts. A
+                confirmed signature lets {E} vote on every proposal that uses
+                the same Arbitrum One snapshot. Anyone can submit the signature.
+                It has no expiry, and the voting wallet cannot be changed for
+                that snapshot once confirmed.
+              </p>
+            </div>
+          )}
           {left === 0 && nothingToDo && (
             <p className="flex gap-2 text-sm" data-testid="l1-reg-nothing">
               {pairing && (
@@ -300,7 +396,11 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                     state={r.state}
                     title={r.title}
                     testId={`l1-reg-step-${r.chain}`}
-                    optional={r.optional ? <Tag>Optional</Tag> : undefined}
+                    hint={
+                      r.canWait ? (
+                        <Tag>Can wait until this wallet votes</Tag>
+                      ) : undefined
+                    }
                   >
                     {r.body}
                   </ToDoRow>
@@ -347,21 +447,21 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             holder or by others.
           </li>
           <li>
-            Pairing takes two steps: on Arbitrum One the address with the voting
-            power names the Ethereum wallet, and on Ethereum that wallet names
-            it back.
+            A Safe or other contract must register its voting wallet on Arbitrum
+            One. A personal wallet can instead sign for each new snapshot. A
+            signature authorizes the wallet for every proposal that uses that
+            snapshot. Anyone can submit it and it has no expiry.
           </li>
           <li>
-            Naming an address on Ethereum proves nothing about who runs it: any
-            Ethereum wallet can name any Arbitrum One address there. A wallet
-            votes with an address&apos;s voting power only once that address
-            names it on Arbitrum One, or signs for it on a proposal.
+            Every Ethereum wallet must claim its voting power source once before
+            voting or proposing. Anyone can name an Arbitrum One address on
+            Ethereum. That claim alone grants no voting power.
           </li>
           <li>
             A proposal on Ethereum counts voting power at an Arbitrum One block
-            from about {ARBITRUM_CONFIRMATION_DAYS} days before its snapshot, so
-            a change counts after about {ARBITRUM_CONFIRMATION_DAYS} days.
-            Proposals already open keep what they started with.
+            fixed by the first vote. Allow about {ARBITRUM_CONFIRMATION_DAYS}{" "}
+            days for a change to become provable on Ethereum. Changes on
+            Arbitrum One cannot affect a snapshot that is already fixed.
           </li>
           <li>
             Pairing does not change who you delegate your ARB to on Arbitrum
@@ -380,7 +480,7 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
 const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
   {
     same: {
-      label: "Same address, nothing to do",
+      label: "No advance registration needed",
       className: "border-border bg-muted/40 text-muted-foreground",
     },
     paired: {
@@ -389,7 +489,7 @@ const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
         "border-green-600/40 bg-green-600/15 text-green-700 dark:text-green-300",
     },
     signing: {
-      label: "Needs a signature per proposal",
+      label: "Signature for each new snapshot",
       className: "border-border bg-muted/40 text-foreground",
     },
     half: {
@@ -404,7 +504,13 @@ const STATUS_COPY: Record<PairingStatus, { label: string; className: string }> =
     },
   };
 
-function StatusBadge({ status }: { status: PairingStatus }) {
+function StatusBadge({
+  status,
+  notStarted,
+}: {
+  status: PairingStatus;
+  notStarted: boolean;
+}) {
   const copy = STATUS_COPY[status];
   return (
     <Badge
@@ -413,7 +519,7 @@ function StatusBadge({ status }: { status: PairingStatus }) {
       data-testid="l1-reg-status"
       data-status={status}
     >
-      {copy.label}
+      {status === "half" && notStarted ? "Not started" : copy.label}
     </Badge>
   );
 }

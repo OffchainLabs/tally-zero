@@ -235,6 +235,8 @@ export function Ready({
   queuedPlan,
   onResend,
   support,
+  queuedVote,
+  waitingForTx,
   supportLabel,
   onSupport,
   onVote,
@@ -260,6 +262,8 @@ export function Ready({
   /** Sends the queued step again, for when its owners rejected it. */
   onResend?: () => void;
   support: number;
+  queuedVote: boolean;
+  waitingForTx: boolean;
   supportLabel: string;
   onSupport: (value: number) => void;
   onVote: () => void;
@@ -295,7 +299,7 @@ export function Ready({
               data-testid={`l1-vote-support-${s.label.toLowerCase()}`}
               variant={support === s.value ? "default" : "outline"}
               onClick={() => onSupport(s.value)}
-              disabled={running}
+              disabled={running || queuedVote}
             >
               {s.label}
             </Button>
@@ -412,11 +416,13 @@ export function Ready({
             ? authorize
               ? "Submitting…"
               : "Voting…"
-            : authorize
-              ? `Sign and submit for ${short(ctx.voter)}`
-              : queued
-                ? "Continue"
-                : `Vote ${supportLabel}`}
+            : waitingForTx
+              ? "Check transaction"
+              : authorize
+                ? `Sign and submit for ${short(ctx.voter)}`
+                : queued
+                  ? "Continue"
+                  : `Vote ${supportLabel}`}
         </Button>
         {!running && (
           <span

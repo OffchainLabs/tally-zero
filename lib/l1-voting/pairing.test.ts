@@ -68,7 +68,7 @@ describe("pairingFrom", () => {
     expect(pairing(ARB, ETH, OTHER, ARB, false).status).toBe("broken");
   });
 
-  it("signs per proposal when Ethereum names an EOA that names nobody on Arbitrum One", () => {
+  it("signs for new snapshots when Ethereum names an EOA that names nobody on Arbitrum One", () => {
     expect(pairing(ARB, ETH, null, ARB)).toMatchObject({
       status: "signing",
       arbitrumSideOk: false,
@@ -89,6 +89,38 @@ describe("registrationHref", () => {
 });
 
 describe("registrationPlan", () => {
+  it.each([
+    ["an EOA", pairing(ARB, ETH, null, null), "now"],
+    [
+      "an EOA that names another address",
+      pairing(ARB, ETH, OTHER, null),
+      "now",
+    ],
+    ["an existing Ethereum claim", pairing(ARB, ETH, null, ARB), "done"],
+  ] as const)(
+    "allows signing for %s and keeps the Ethereum claim",
+    (_, pair, state) => {
+      expect(registrationPlan(pair, ARB, "signature")).toMatchObject({
+        bySignature: true,
+        handover: false,
+        replaces: false,
+        steps: [{ chain: "ethereum", state }],
+      });
+    }
+  );
+
+  it.each([
+    ["same EOA", pairing(ARB, ARB, null, null)],
+    ["same-address Safe", pairing(ARB, ARB, null, null, false)],
+    ["contract", pairing(ARB, ETH, null, null, false)],
+    ["revocation", pairing(ARB, zeroAddress, OTHER, null)],
+    ["registered source", pairing(ARB, ETH, ETH, null)],
+  ] as const)("ignores a signature preference for %s", (_, pair) => {
+    const plan = registrationPlan(pair, ARB, "signature");
+    expect(plan.canChooseMethod).toBe(false);
+    expect(plan).toEqual(registrationPlan(pair, ARB));
+  });
+
   it.each([
     ["pending", undefined, []],
     ["self", pairing(ARB, ARB, null, null), []],

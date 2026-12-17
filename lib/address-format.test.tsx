@@ -60,7 +60,9 @@ describe("address format", () => {
     expect(screen.getAllByTestId("format").map((el) => el.textContent)).toEqual(
       ["full", "full"]
     );
-    expect(storage.getItem(STORAGE_KEYS.ADDRESS_FORMAT)).toBe("full");
+    expect(storage.getItem(STORAGE_KEYS.ADDRESS_FORMAT)).toBe(
+      JSON.stringify("full")
+    );
   });
 
   it("reads a choice made earlier", () => {

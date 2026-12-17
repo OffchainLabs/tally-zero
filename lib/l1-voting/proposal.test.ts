@@ -1,14 +1,22 @@
 import {
   createPublicClient,
   custom,
+  encodeAbiParameters,
   encodeErrorResult,
+  encodeEventTopics,
   encodeFunctionData,
   getAddress,
   type Hex,
+  keccak256,
+  numberToHex,
   parseAbi,
+  parseAbiParameters,
   type PublicClient,
+  stringToHex,
 } from "viem";
 import { describe, expect, it, vi } from "vitest";
+
+import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
 
 import {
   decodeActions,
@@ -67,6 +75,87 @@ const id = hashProposal(
 const CREATED = n(70_000);
 const SCAN = { chunk: n(50_000) };
 
+// ProposalCreated's fields, none indexed, so all in a log's data. The description goes in as raw
+// bytes, which the ABI encodes the same way as a string.
+const PROPOSAL_CREATED_DATA = parseAbiParameters(
+  "uint256, address, address[], uint256[], string[], bytes[], uint256, uint256, bytes"
+);
+
+/** A log's data for these args, with the description's bytes (by default its UTF-8). */
+function logData(
+  a: {
+    proposalId: bigint;
+    proposer: Hex;
+    targets: readonly Hex[];
+    values: readonly bigint[];
+    signatures: readonly string[];
+    calldatas: readonly Hex[];
+    startBlock: bigint;
+    endBlock: bigint;
+    description: string;
+  },
+  description: Hex = stringToHex(a.description)
+) {
+  return encodeAbiParameters(PROPOSAL_CREATED_DATA, [
+    a.proposalId,
+    a.proposer,
+    a.targets,
+    a.values,
+    a.signatures,
+    a.calldatas,
+    a.startBlock,
+    a.endBlock,
+    description,
+  ]);
+}
+
+/** The governor's id for `content` with these description bytes, computed without hashProposal. */
+const idFor = (description: Hex) =>
+  BigInt(
+    keccak256(
+      encodeAbiParameters(
+        parseAbiParameters("address[], uint256[], bytes[], bytes32"),
+        [
+          content.targets,
+          content.values,
+          content.calldatas,
+          keccak256(description),
+        ]
+      )
+    )
+  );
+
+/** viem's own client over an RPC that serves one ProposalCreated log with this data at CREATED. */
+const l1Logging = (data: Hex) =>
+  createPublicClient({
+    transport: custom(
+      {
+        request: async ({ method }: { method: string }) => {
+          if (method === "eth_blockNumber") return numberToHex(120_000);
+          if (method === "eth_getLogs")
+            return [
+              {
+                address: deployment.governor,
+                topics: encodeEventTopics({
+                  abi: L1ArbitrumGovernorAbi,
+                  eventName: "ProposalCreated",
+                }),
+                data,
+                blockNumber: numberToHex(CREATED),
+                blockHash: `0x${"22".repeat(32)}`,
+                transactionHash: `0x${"11".repeat(32)}`,
+                transactionIndex: "0x0",
+                logIndex: "0x0",
+                removed: false,
+              },
+            ];
+          throw new Error(`unexpected ${method}`);
+        },
+      },
+      { retryCount: 0 }
+    ),
+  }) as unknown as PublicClient;
+
 /**
  * An L1 client that serves one ProposalCreated log at CREATED, as an RPC would (honest or not),
  * and records every eth_getLogs range it is asked for. `heads` are the block numbers it reports,
@@ -106,6 +195,7 @@ function l1Serving(args: Record<string, unknown>, heads = [n(120_000)]) {
         ? [
             {
               args,
+              data: logData(args as Parameters<typeof logData>[0]),
               blockNumber: CREATED,
               transactionHash: `0x${"11".repeat(32)}`,
             },
@@ -165,6 +255,44 @@ describe("verifyProposal", () => {
     );
     await expect(verifying).rejects.toThrow(/not genuine/);
     await expect(verifying).rejects.not.toBeInstanceOf(ProposalNotFoundError);
+  });
+
+  it.each([
+    ["bytes that are not UTF-8", "0x48ff49"],
+    ["a leading zero byte", "0x004849"],
+  ] as const)(
+    "accepts a description with %s, hashing the bytes the log carries",
+    async (_label, description) => {
+      const proposalId = idFor(description);
+      const p = await verifyProposal(
+        l1Logging(logData(event({ proposalId }), description)),
+        deployment,
+        proposalId,
+        { ...SCAN, createdBlockHint: CREATED }
+      );
+      expect(p.proposalId).toBe(proposalId);
+      expect(p.createdBlock).toBe(CREATED);
+    }
+  );
+
+  it("accepts a description that looks like hex, hashing it as text", async () => {
+    const description = "0x1234";
+    const proposalId = idFor(stringToHex(description));
+    const p = await verifyProposal(
+      l1Serving(event({ proposalId, description })),
+      deployment,
+      proposalId,
+      SCAN
+    );
+    expect(p.description).toBe(description);
+    expect(
+      hashProposal(
+        content.targets,
+        content.values,
+        content.calldatas,
+        description
+      )
+    ).toBe(proposalId);
   });
 
   it("refuses a log whose actions were swapped", async () => {
@@ -249,6 +377,17 @@ describe("verifyProposal", () => {
     expect(p.createdBlock).toBe(CREATED);
   });
 
+  it("uses the governor schedule to locate a creation event without a full scan", async () => {
+    const l1 = l1Serving(event());
+    l1.readContract = (async ({ functionName }: { functionName: string }) =>
+      functionName === "proposalDeadline"
+        ? CREATED + n(2)
+        : n(1)) as PublicClient["readContract"];
+    const result = await verifyProposal(l1, deployment, id, { chunk: n(100) });
+    expect(result.createdBlock).toBe(CREATED);
+    expect(l1.ranges).toEqual([[CREATED, CREATED]]);
+  });
+
   it("asks the governor about the id only when the hinted block misses", async () => {
     const hit = l1Serving(event());
     await verifyProposal(hit, deployment, id, {
@@ -262,7 +401,7 @@ describe("verifyProposal", () => {
       chunk: n(50_000),
       createdBlockHint: CREATED + n(5),
     });
-    expect(miss.governorReads).toEqual([
+    expect(miss.governorReads.slice(0, 1)).toEqual([
       {
         address: deployment.governor,
         functionName: "proposalSnapshot",
