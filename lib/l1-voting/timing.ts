@@ -1,7 +1,7 @@
 /**
  * How long a pairing made on Arbitrum One takes to count on Ethereum. Ethereum reads Arbitrum One
  * through confirmed assertions, so a claim counts once an assertion that includes it is confirmed.
- * Source: l1-voting-tooling docs/l1-voting-system.md ("Censorship", "Voting Delay - 17 days").
+ * Source: docs/l1-voting.md in ArbitrumFoundation/governance ("Censorship", "Key Durations").
  */
 
 /** Usual days from an Arbitrum One transaction until Ethereum can use it. */
