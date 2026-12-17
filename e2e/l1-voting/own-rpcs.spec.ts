@@ -10,7 +10,7 @@
  *
  * Runs on the stack e2e/l1-voting/run-worst-case.sh boots.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 import { recordedPage, saveVideos, type Wallet } from "./recording";
 import {
@@ -20,6 +20,7 @@ import {
   L1_CHAIN,
   scenarioChecks,
 } from "./scenario";
+import { panelOf, vote } from "./vote-page";
 
 const INDEXER_PROXY = "**/api/governance-indexer/**";
 
@@ -35,7 +36,6 @@ const votes = () =>
   api<any[]>(
     `/api/tally/proposals/${governor.toLowerCase()}/${proposalId}/votes`
   );
-const panelOf = (p: Page) => p.getByTestId("l1-vote-panel");
 const w: Record<string, Wallet> = {};
 
 test("setup: delegates and an active proposal", async () => {
@@ -79,14 +79,7 @@ test("an indexer that rewrites the proposal's text is flagged, and the vote is o
   // The mismatch warns; it does not stop the vote on the text shown.
   const panel = panelOf(p);
   await expect(panel.getByTestId("l1-vote-stopped")).toHaveCount(0);
-  await expect(panel.getByTestId("l1-vote-submit")).toBeEnabled({
-    timeout: 120_000,
-  });
-  await panel.getByTestId("l1-vote-support-for").click();
-  await panel.getByTestId("l1-vote-submit").click();
-  await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
-    timeout: 10 * 60_000,
-  });
+  await vote(p, "for");
   await eventually("the vote is indexed", async () =>
     (await votes()).some((v) => v.voter === w.rewrite!.address.toLowerCase())
   );
@@ -101,15 +94,7 @@ test("with no indexer at all, a delegate votes", async ({ browser }) => {
     timeout: 120_000,
   });
   await expect(p.getByTestId("l1-proposal-verified")).toBeVisible();
-  const panel = panelOf(p);
-  await expect(panel.getByTestId("l1-vote-submit")).toBeEnabled({
-    timeout: 120_000,
-  });
-  await panel.getByTestId("l1-vote-support-for").click();
-  await panel.getByTestId("l1-vote-submit").click();
-  await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
-    timeout: 10 * 60_000,
-  });
+  await vote(p, "for");
   // The browser never reached the indexer; the indexer (up for everyone else) indexes the vote.
   await eventually("the vote is indexed", async () =>
     (await votes()).some((v) => v.voter === w.own!.address.toLowerCase())

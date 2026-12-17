@@ -9,7 +9,6 @@ import { useMemo, useState } from "react";
 import {
   type Address,
   createPublicClient,
-  formatUnits,
   getAddress,
   http,
   isAddress,
@@ -34,9 +33,12 @@ import {
   useSuggestedDelegates,
 } from "@/hooks/use-l1-pairing";
 import { useRpcSettings } from "@/hooks/use-rpc-settings";
+import { formatVotingPower } from "@/lib/format-utils";
 import { readLaterVote, voteSteps } from "@/lib/l1-voting/later-vote";
 import { registrationHref, signsWithOwnKey } from "@/lib/l1-voting/pairing";
+import { readErrorText } from "@/lib/l1-voting/read-error";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
+import { ReadFailure } from "./ReadFailure";
 
 import {
   NeedsDelegateSignature,
@@ -93,7 +95,7 @@ export function L1VotePanel(props: L1VotePanelProps) {
           className="rounded-lg border p-4 space-y-3"
         >
           <p className="text-sm text-destructive">
-            The vote panel failed: {error.message}
+            The vote panel failed: {readErrorText(error)}
           </p>
           <Button variant="outline" onClick={reset}>
             Try again
@@ -156,14 +158,14 @@ function VotePanel({
   const [support, setSupport] = useState<number>(1);
   const [delegateInput, setDelegateInput] = useState("");
   const [choosingDelegate, setChoosingDelegate] = useState(false);
+  // What the Change box held when it opened. Closing it on something that isn't an address puts
+  // that back, so the vote doesn't fall back to votes the voter didn't pick.
+  const [openedWith, setOpenedWith] = useState("");
 
-  const {
-    activeSignLink,
-    authorizeFor,
-    voterChecked,
-    setCheckedVoter,
-    dismissSignLink,
-  } = useSigningLink(address);
+  const { activeSignLink, authorizeFor, dismissSignLink } = useSigningLink(
+    address,
+    searchParams
+  );
   const governorMismatch =
     !!deployment &&
     !isAddressEqual(governorAddress as Address, deployment.governor);
@@ -225,6 +227,17 @@ function VotePanel({
     arbitrum: forDelegate,
     ethereum: voter,
   });
+  const consentKey = JSON.stringify([
+    address,
+    authorizeFor,
+    pairing?.arbitrumNames,
+    pairing?.arbitrumSigns,
+    !!pairing,
+  ]);
+  const [consent, setConsent] = useState({ key: consentKey, checked: false });
+  if (consent.key !== consentKey)
+    setConsent({ key: consentKey, checked: false });
+  const voterChecked = consent.checked && consent.key === consentKey;
   const ownVotes =
     !authorizeFor &&
     !!forDelegate &&
@@ -305,6 +318,9 @@ function VotePanel({
     authorized,
     queuedStep,
     queued,
+    wrongContractNetwork,
+    pending,
+    forgetPending,
     runVote,
     cancelAuthorization,
   } = useVoteRunner({
@@ -318,6 +334,18 @@ function VotePanel({
     voterIsContract,
     authorizing: !!authorizeFor,
     support,
+    refreshClaim: () => void refetchClaim(),
+    verifyConsent: async () => {
+      if (!voterChecked || !pairing || pairingError) return false;
+      const [arb, eth, code] = await refetchPairing();
+      return (
+        arb.isSuccess &&
+        eth.isSuccess &&
+        code.isSuccess &&
+        arb.data === pairing.arbitrumNames &&
+        signsWithOwnKey(code.data) === pairing.arbitrumSigns
+      );
+    },
     read,
   });
   const {
@@ -383,7 +411,17 @@ function VotePanel({
         ) : (
           <>
             <p className="text-sm text-muted-foreground">
-              Connect the Ethereum address that votes for your delegate.
+              {activeSignLink ? (
+                <>
+                  Connect the Arbitrum One delegate{" "}
+                  <Addr value={activeSignLink.delegate} on="arbitrum" full /> to
+                  review the request to authorize{" "}
+                  <Addr value={activeSignLink.voter} on="ethereum" full /> to
+                  vote.
+                </>
+              ) : (
+                "Connect the Ethereum address that votes for your delegate."
+              )}
             </p>
             <Button onClick={() => open()}>Connect wallet</Button>
           </>
@@ -391,7 +429,10 @@ function VotePanel({
       </div>
     );
 
-  const supportLabel = SUPPORT.find((s) => s.value === support)?.label ?? "For";
+  const lockedChoice = queuedStep?.kind === "vote" ? queuedStep.support : null;
+  const selectedSupport = lockedChoice ?? support;
+  const supportLabel =
+    SUPPORT.find((s) => s.value === selectedSupport)?.label ?? "For";
   const ctx: CopyCtx = {
     chainId,
     head: vote?.head ?? BigInt(0),
@@ -407,7 +448,7 @@ function VotePanel({
     : null;
   const ready_ = vote?.status === "ready" ? vote : null;
   const powerNote = ready_
-    ? ` (${Number(formatUnits(ready_.votingPower, 18)).toLocaleString()} ARB)`
+    ? ` (${formatVotingPower(ready_.votingPower)} ARB)`
     : "";
   // The queued step is still to run, as the chain reads now.
   const queuedWaiting =
@@ -470,15 +511,13 @@ function VotePanel({
     !arbitrumContractUnknown &&
     !(ownVotes && pairingLoading);
   const codeReadError = codeStatus === "error" && (
-    <div data-testid="l1-vote-code-error" className="space-y-2">
-      <p className="text-sm text-destructive">
-        Couldn&apos;t read whether this address is a contract on Ethereum:{" "}
-        {codeError.message}
-      </p>
-      <Button variant="outline" onClick={() => void refetchCode()}>
-        Try again
-      </Button>
-    </div>
+    <ReadFailure
+      testId="l1-vote-code-error"
+      error={codeError}
+      retry={refetchCode}
+    >
+      Couldn&apos;t read whether this address is a contract on Ethereum
+    </ReadFailure>
   );
 
   return (
@@ -534,9 +573,9 @@ function VotePanel({
                   type="checkbox"
                   data-testid="l1-vote-authorize-confirm"
                   checked={voterChecked}
-                  disabled={running}
+                  disabled={running || !pairing || !!pairingError}
                   onChange={(e) =>
-                    setCheckedVoter(e.target.checked ? authorizeFor : null)
+                    setConsent({ key: consentKey, checked: e.target.checked })
                   }
                   className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]"
                 />
@@ -624,13 +663,17 @@ function VotePanel({
               ? { names: pairing.arbitrumNames, signs: pairing.arbitrumSigns }
               : null
           }
-          signsPerProposal={pairing?.status === "signing"}
+          signsPerSnapshot={pairing?.status === "signing"}
           open={choosingDelegate}
           disabled={running}
           input={delegateInput}
           suggested={suggested}
           suggestedPowers={suggestedPowers}
-          onToggle={() => setChoosingDelegate((o) => !o)}
+          onToggle={() => {
+            if (!choosingDelegate) setOpenedWith(delegateInput);
+            else if (typedInvalid) setDelegateInput(openedWith);
+            setChoosingDelegate((o) => !o);
+          }}
           onInput={setDelegateInput}
           onPick={(delegate) => {
             setDelegateInput(delegate);
@@ -681,24 +724,17 @@ function VotePanel({
           <TxLink hash={voteTx} chainId={chainId} />
         </div>
       ) : claimStatus === "error" ? (
-        <div data-testid="l1-vote-claim-error" className="space-y-2">
-          <p className="text-sm text-destructive">
-            Couldn&apos;t read this address&apos;s pairing on Ethereum:{" "}
-            {claimError.message}
-          </p>
-          <Button variant="outline" onClick={() => void refetchClaim()}>
-            Try again
-          </Button>
-        </div>
+        <ReadFailure
+          testId="l1-vote-claim-error"
+          error={claimError}
+          retry={refetchClaim}
+        >
+          Couldn&apos;t read this address&apos;s pairing on Ethereum
+        </ReadFailure>
       ) : !vote && readError ? (
-        <div data-testid="l1-vote-error" className="space-y-2">
-          <p className="text-sm text-destructive">
-            Couldn&apos;t read this vote from Ethereum: {readError.message}
-          </p>
-          <Button variant="outline" onClick={() => void refetch()}>
-            Try again
-          </Button>
-        </div>
+        <ReadFailure testId="l1-vote-error" error={readError} retry={refetch}>
+          Couldn&apos;t read this vote from Ethereum
+        </ReadFailure>
       ) : !vote ? (
         <p
           data-testid="l1-vote-loading"
@@ -707,19 +743,20 @@ function VotePanel({
           <Loader2 className="h-4 w-4 animate-spin" /> Checking your voting
           power…
         </p>
-      ) : vote.status === "blocked" &&
-        vote.blocker.code === "NEEDS_L2_CLAIM" &&
-        ownPairingUnknown ? (
+      ) : (authorizeFor &&
+          vote.status === "ready" &&
+          (!pairing || pairingError)) ||
+        (vote.status === "blocked" &&
+          vote.blocker.code === "NEEDS_L2_CLAIM" &&
+          ownPairingUnknown) ? (
         pairingError ? (
-          <div data-testid="l1-vote-pairing-error" className="space-y-2">
-            <p className="text-sm text-destructive">
-              Couldn&apos;t read this address&apos;s pairing on Arbitrum One:{" "}
-              {pairingError.message}
-            </p>
-            <Button variant="outline" onClick={() => void refetchPairing()}>
-              Try again
-            </Button>
-          </div>
+          <ReadFailure
+            testId="l1-vote-pairing-error"
+            error={pairingError}
+            retry={refetchPairing}
+          >
+            Couldn&apos;t read this address&apos;s pairing on Arbitrum One
+          </ReadFailure>
         ) : (
           <p
             data-testid="l1-vote-pairing-loading"
@@ -741,7 +778,11 @@ function VotePanel({
           ctx={ctx}
           // Its readiness copy is about pairing this address, which can't vote from here, or may
           // not (the Ethereum code read hasn't settled).
-          pairing={maybeArbitrumOnly ? null : pairingNow}
+          pairing={
+            maybeArbitrumOnly || (ownVotes && codeStatus !== "success")
+              ? null
+              : pairingNow
+          }
           contractOnEthereum={codeStatus === "success" && !!voterIsContract}
           onOpenRpcSettings={isDevMode ? () => openSettings("rpc") : undefined}
         />
@@ -755,6 +796,19 @@ function VotePanel({
         />
       ) : codeReadError && !running ? (
         codeReadError
+      ) : wrongContractNetwork && !running ? (
+        <div
+          data-testid="l1-vote-connect-ethereum"
+          className="space-y-2 text-sm"
+        >
+          <p>
+            Connect this contract wallet on Ethereum to vote. Open the Ethereum
+            Safe if you use Safe{"{Wallet}"}.
+          </p>
+          <Button variant="outline" onClick={() => open()}>
+            Connect on Ethereum
+          </Button>
+        </div>
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"
@@ -779,26 +833,65 @@ function VotePanel({
           </Button>
         </div>
       ) : (
-        <Ready
-          vote={vote.status === "ready" ? vote : null}
-          plan={plan}
-          rows={rows}
-          running={running}
-          authorize={!!authorizeFor}
-          authorizeChecked={voterChecked}
-          codePending={codeStatus !== "success"}
-          inputInvalid={typedInvalid}
-          queued={queued}
-          queuedPlan={queuedWaiting ? (queuedStep?.from ?? null) : null}
-          onResend={
-            queuedWaiting ? () => void runVote(refetch, true) : undefined
-          }
-          support={support}
-          supportLabel={supportLabel}
-          onSupport={setSupport}
-          onVote={() => void runVote(refetch)}
-          ctx={ctx}
-        />
+        <>
+          {voterIsContract && !queued && !running && (
+            <p className="text-sm text-muted-foreground">
+              Check your wallet’s queue before submitting. A step may already be
+              waiting for approval on another device.
+            </p>
+          )}
+          {pending && !running && (
+            <div
+              role="status"
+              className="space-y-2 text-sm"
+              data-testid="l1-vote-pending"
+            >
+              <p>
+                Waiting for your{" "}
+                {pending.kind === "vote"
+                  ? SUPPORT.find((s) => s.value === pending.support)?.label +
+                    " vote"
+                  : pending.kind}{" "}
+                on Ethereum. Continuing checks the existing transaction.
+              </p>
+              <TxLink hash={pending.hash} chainId={chainId} />
+              <details>
+                <summary className="cursor-pointer">
+                  Cancelled or dropped?
+                </summary>
+                <p>
+                  Check the transaction in your wallet first. If it is still
+                  pending, sending again could create a duplicate.
+                </p>
+                <Button variant="outline" onClick={forgetPending}>
+                  I verified it was cancelled or dropped
+                </Button>
+              </details>
+            </div>
+          )}
+          <Ready
+            vote={vote.status === "ready" ? vote : null}
+            plan={plan}
+            rows={rows}
+            running={running}
+            authorize={!!authorizeFor}
+            authorizeChecked={voterChecked}
+            codePending={codeStatus !== "success"}
+            inputInvalid={typedInvalid}
+            queued={queued}
+            queuedPlan={queuedWaiting ? (queuedStep?.from ?? null) : null}
+            onResend={
+              queuedWaiting ? () => void runVote(refetch, true) : undefined
+            }
+            support={selectedSupport}
+            queuedVote={lockedChoice !== null}
+            waitingForTx={!!pending}
+            supportLabel={supportLabel}
+            onSupport={setSupport}
+            onVote={() => void runVote(refetch)}
+            ctx={ctx}
+          />
+        </>
       )}
     </div>
   );

@@ -48,7 +48,7 @@ export interface ChainFacts {
   claims: Claim[];
   /** Addresses with contract code, on each chain. */
   code: Record<Side, Address[]>;
-  /** Owners of each Safe on Arbitrum One. */
+  /** Owners of simulated Safes, on networks where each has code. */
   owners: Record<Address, Address[]>;
   /** On Arbitrum One: voting power, ARB balances, and who each holder delegates its ARB to. */
   votes: Record<Address, bigint>;
@@ -159,7 +159,7 @@ export function fakeRpc(facts: ChainFacts, side: Side) {
               ] ?? BigInt(0),
           });
     }
-    const owners = side === "arbitrum" ? facts.owners[to] : undefined;
+    const owners = hasCode(to) ? facts.owners[to] : undefined;
     if (owners)
       return encodeFunctionResult({
         abi: SAFE_ABI,

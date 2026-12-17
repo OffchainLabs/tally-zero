@@ -17,9 +17,8 @@ let unsaved: AddressFormat | null = null;
 function read(): AddressFormat {
   if (unsaved) return unsaved;
   try {
-    return window.localStorage.getItem(STORAGE_KEYS.ADDRESS_FORMAT) === "full"
-      ? "full"
-      : "short";
+    const raw = window.localStorage.getItem(STORAGE_KEYS.ADDRESS_FORMAT);
+    return raw === "full" || raw === JSON.stringify("full") ? "full" : "short";
   } catch {
     return "short";
   }
@@ -39,7 +38,10 @@ function subscribe(onChange: () => void) {
 
 export function setAddressFormat(format: AddressFormat) {
   try {
-    window.localStorage.setItem(STORAGE_KEYS.ADDRESS_FORMAT, format);
+    window.localStorage.setItem(
+      STORAGE_KEYS.ADDRESS_FORMAT,
+      JSON.stringify(format)
+    );
     unsaved = null;
   } catch {
     unsaved = format;

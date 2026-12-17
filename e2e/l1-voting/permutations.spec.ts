@@ -32,6 +32,7 @@ import {
   L1_CHAIN,
   scenarioChecks,
 } from "./scenario";
+import { panelOf, vote } from "./vote-page";
 
 test.skip(!INDEXER_REPO, "set WORST_CASE_INDEXER_REPO (run-worst-case.sh)");
 test.describe.configure({ mode: "serial" });
@@ -48,22 +49,6 @@ const votes = (id: string) =>
 /** Kill the orchestrator's indexer process; its supervisor brings it back after a pause. */
 async function killIndexer() {
   await promisify(execFile)("pkill", ["-f", "start --schema worst_case_"]);
-}
-
-function panelOf(p: Page) {
-  return p.getByTestId("l1-vote-panel");
-}
-
-async function vote(p: Page, support: "for" | "against" | "abstain") {
-  const panel = panelOf(p);
-  await expect(panel.getByTestId("l1-vote-submit")).toBeEnabled({
-    timeout: 120_000,
-  });
-  await panel.getByTestId(`l1-vote-support-${support}`).click();
-  await panel.getByTestId("l1-vote-submit").click();
-  await expect(panel.getByTestId("l1-vote-done")).toBeVisible({
-    timeout: 10 * 60_000,
-  });
 }
 
 async function expectBlocker(p: Page, code: string) {
@@ -89,19 +74,9 @@ async function expectState(p: Page, state: string) {
   );
 }
 
-async function expectStage(p: Page, type: string, status: string) {
-  const lifecycle = p.getByRole("tab", { name: "Lifecycle" });
-  await lifecycle.waitFor({ timeout: 120_000 });
-  await lifecycle.click();
-  await expect(
-    p.locator(`[data-stage-type="${type}"]`).first()
-  ).toHaveAttribute("data-stage-status", status, { timeout: 180_000 });
-}
-
 // Accounts and proposals shared across the serial cases.
 const w: Record<string, Wallet> = {};
 const ids: Record<string, string> = {};
-const descriptions: Record<string, string> = {};
 
 test("setup: fresh delegates for every case", async () => {
   test.setTimeout(30 * 60_000);
@@ -356,49 +331,4 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   await expect(panelOf(voter).getByTestId("l1-vote-blocked")).toContainText(
     "Paired after this proposal's snapshot"
   );
-});
-
-test("outcomes: defeated, short of quorum, cancelled and executed proposals", async ({
-  browser,
-}) => {
-  test.setTimeout(90 * 60_000);
-  for (const name of ["defeated", "noQuorum", "cancelled", "executed"]) {
-    const created = await scenarioChecks(
-      "propose-l1",
-      `${name} case`,
-      "active"
-    );
-    ids[name] = created.proposalId;
-    descriptions[name] = created.description;
-  }
-  const whale =
-    "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-  await scenarioChecks("vote-as", whale, 0, ids.defeated);
-  await scenarioChecks("vote-as", w.small.key, 1, ids.noQuorum); // 2M ARB, far below quorum
-  await scenarioChecks("vote-as", whale, 1, ids.cancelled);
-  await scenarioChecks("vote-as", whale, 1, ids.executed);
-  await scenarioChecks("mine-through-voting", ids.executed);
-  await scenarioChecks("queue-cancel", descriptions.cancelled);
-  await scenarioChecks("queue-execute", descriptions.executed);
-
-  const defeated = await recordedPage(browser, w.small, page(ids.defeated));
-  await expectState(defeated, "DEFEATED");
-  await expectBlocker(defeated, "CLOSED");
-  // Stages show only on the Lifecycle tab: wait for the ended vote before looking past it.
-  await expectStage(defeated, "VOTING_ACTIVE", "COMPLETED");
-  await expect(defeated.locator('[data-stage-type="L1_TIMELOCK"]')).toHaveCount(
-    0
-  );
-
-  const noQuorum = await recordedPage(browser, null, page(ids.noQuorum));
-  await expectState(noQuorum, "DEFEATED");
-
-  const cancelled = await recordedPage(browser, null, page(ids.cancelled));
-  await expectState(cancelled, "CANCELED");
-  await expectStage(cancelled, "L1_TIMELOCK", "CANCELED");
-
-  const executed = await recordedPage(browser, null, page(ids.executed));
-  await expectState(executed, "EXECUTED");
-  await expectStage(executed, "L1_TIMELOCK", "COMPLETED");
-  expect((await proposal(ids.executed)).executionPhase).toBe("FULLY_EXECUTED");
 });

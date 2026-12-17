@@ -10,6 +10,7 @@ const run = promisify(execFile);
 export const INDEXER =
   process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
 export const L1_CHAIN = 1337;
+export const L1_RPC = process.env.ARBITRUM_TESTNODE_L1_RPC_URL;
 
 export const INDEXER_REPO = process.env.WORST_CASE_INDEXER_REPO ?? "";
 export const RPC_PROXY_CONTROL =

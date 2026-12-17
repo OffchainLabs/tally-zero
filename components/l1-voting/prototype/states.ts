@@ -14,6 +14,8 @@ import {
 export const WALLET = fakeAddress("a11ce");
 /** A Safe on Arbitrum One, with no code on Ethereum. */
 export const SAFE = fakeAddress("5afe");
+/** The separate Safe that casts votes on Ethereum. */
+export const ETHEREUM_SAFE = fakeAddress("e5af");
 /** A Safe with code on both chains. */
 export const SAFE_BOTH = fakeAddress("c0de");
 /** An address with its own key, holding voting power on Arbitrum One. */
@@ -29,6 +31,8 @@ export interface PrototypeState {
   wallet: Address;
   on?: Side;
   claims: Claim[];
+  /** A Safe pair already selected for review, without implying either chain has approved it. */
+  safes?: { arbitrum: Address; ethereum: Address };
   /** A pair the page opens from a link (?arbitrum=…&ethereum=…). */
   link?: { arbitrum: Address; ethereum: Address };
   down?: Side;
@@ -41,14 +45,62 @@ const named = (on: Side, by: Address, names: Address, daysAgo?: number) => ({
   daysAgo,
 });
 
-export const STATES: PrototypeState[] = [
-  {
-    id: "nobody",
-    name: "No claims",
-    label: "Wallet A has made no claims on either chain.",
-    wallet: WALLET,
-    claims: [],
-  },
+export const SAME_EOA: PrototypeState = {
+  id: "nobody",
+  name: "Same EOA",
+  label:
+    "Your personal wallet uses the same address on both networks. Sign for the snapshot and confirm a one-time Ethereum claim when you first vote.",
+  wallet: WALLET,
+  claims: [],
+};
+
+// A Safe has a separate session on each chain, even at the same address. Only the
+// Arbitrum One Safe supplies voting power when the Ethereum Safe takes over.
+function safeStages(arbitrum: Address, ethereum: Address): PrototypeState[] {
+  const safes = { arbitrum, ethereum };
+  const first = named("arbitrum", arbitrum, ethereum, 10);
+  const id = arbitrum === ethereum ? "contract-self" : "safe-pair";
+  return [
+    {
+      id: id + "-start",
+      name: "Start",
+      label:
+        arbitrum === ethereum
+          ? "Your Safes share an address. Approve the pairing on Arbitrum One first, then on Ethereum."
+          : "Confirm which Ethereum Safe can vote with your Arbitrum One Safe’s voting power. Then share the pairing link with the Ethereum Safe’s signers.",
+      wallet: arbitrum,
+      safes,
+      claims: [],
+    },
+    {
+      id,
+      name: "Finish on Ethereum",
+      label:
+        "Your Arbitrum One Safe has approved the pairing. Finish with the Ethereum Safe now or when it first votes.",
+      wallet: ethereum,
+      on: "ethereum",
+      safes,
+      claims: [first],
+    },
+    {
+      id: id + "-paired",
+      name: "Paired",
+      label:
+        "Both Safes have approved the pairing. The Ethereum Safe can vote with the Arbitrum One Safe’s voting power.",
+      wallet: ethereum,
+      on: "ethereum",
+      safes,
+      claims: [first, named("ethereum", ethereum, arbitrum, 9)],
+    },
+  ];
+}
+
+export const SAFE_STAGES = {
+  different: safeStages(SAFE, ETHEREUM_SAFE),
+  same: safeStages(SAFE_BOTH, SAFE_BOTH),
+};
+
+export const ADVANCED_STATES: PrototypeState[] = [
   {
     id: "named-by-safe",
     name: "Chosen by a Safe",
@@ -74,9 +126,9 @@ export const STATES: PrototypeState[] = [
   },
   {
     id: "signing",
-    name: "Signature per vote",
+    name: "Sign for a snapshot",
     label:
-      "On Ethereum, Wallet A wants to use Wallet B’s voting power. Wallet B hasn’t chosen a voting wallet on Arbitrum One, so it must sign for each proposal.",
+      "Wallet A has named Wallet B as its voting power source on Ethereum. This alone gives it no votes. Wallet B can sign for each new snapshot or register Wallet A on Arbitrum One.",
     wallet: WALLET,
     claims: [named("ethereum", WALLET, OTHER)],
   },
@@ -102,15 +154,6 @@ export const STATES: PrototypeState[] = [
       "Yesterday on Arbitrum One, the connected Safe chose Wallet A to cast its votes.",
     wallet: SAFE,
     claims: [named("arbitrum", SAFE, WALLET, 1)],
-  },
-  {
-    id: "contract-self",
-    name: "Safe chose itself",
-    label:
-      "The Safe exists on both chains. On Arbitrum One, it chose its own address to vote on Ethereum.",
-    wallet: SAFE_BOTH,
-    on: "ethereum",
-    claims: [named("arbitrum", SAFE_BOTH, SAFE_BOTH, 10)],
   },
   {
     id: "link",
@@ -157,7 +200,14 @@ export const STATES: PrototypeState[] = [
   },
 ];
 
-/** Where the connected wallet's voting power comes from: ARB it holds, or others' delegations. */
+export const STATES = [
+  SAME_EOA,
+  ...SAFE_STAGES.different,
+  ...SAFE_STAGES.same,
+  ...ADVANCED_STATES,
+];
+
+/** Where the simulated voting power comes from. */
 export type Holding = "held" | "delegated" | "mixed";
 export const HOLDINGS: { id: Holding; label: string }[] = [
   { id: "held", label: "100M held" },
@@ -167,24 +217,26 @@ export const HOLDINGS: { id: Holding; label: string }[] = [
 
 const MILLION_ARB = BigInt(10) ** BigInt(24);
 
-/** A state's chain facts, with the connected wallet's 100M of voting power split as `holding` says. */
+/** A state's chain facts, with the source wallet's 100M of voting power split as `holding` says. */
 export function factsFor(state: PrototypeState, holding: Holding): ChainFacts {
+  const source = state.safes?.arbitrum ?? state.wallet;
   const held =
     holding === "held" ? BigInt(100) : holding === "mixed" ? BigInt(80) : null;
   return {
     claims: state.claims,
-    code: { arbitrum: [SAFE, SAFE_BOTH], ethereum: [SAFE_BOTH] },
+    code: { arbitrum: [SAFE, SAFE_BOTH], ethereum: [SAFE_BOTH, ETHEREUM_SAFE] },
     owners: {
       [SAFE]: [fakeAddress("0a1"), fakeAddress("0a2")],
       [SAFE_BOTH]: [fakeAddress("0a1"), fakeAddress("0a2")],
+      [ETHEREUM_SAFE]: [fakeAddress("0a3"), fakeAddress("0a4")],
     },
     votes: {
       [SAFE]: BigInt(5) * MILLION_ARB,
       [OTHER]: BigInt(7) * MILLION_ARB,
-      [state.wallet]: BigInt(100) * MILLION_ARB,
+      [source]: BigInt(100) * MILLION_ARB,
     },
-    balances: held ? { [state.wallet]: held * MILLION_ARB } : {},
-    delegates: held ? { [state.wallet]: state.wallet } : {},
+    balances: held ? { [source]: held * MILLION_ARB } : {},
+    delegates: held ? { [source]: source } : {},
     down: state.down,
   };
 }
