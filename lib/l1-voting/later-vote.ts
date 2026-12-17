@@ -197,7 +197,7 @@ export async function readLaterVote(
             error instanceof BaseError &&
             error.walk((e) => e instanceof ContractFunctionRevertedError)
           )
-            return null;
+            return error;
           throw error;
         }),
       l1.readContract({
@@ -226,8 +226,11 @@ export async function readLaterVote(
     blocker,
     head,
   });
+  // The lock proved quorum()'s inputs, so a locked proposal's state() does not revert: the error
+  // is a failed read (viem files an RPC's internal error as a revert), not a vote that ended.
+  if (stateIndex instanceof BaseError && locked) throw stateIndex;
   const state =
-    stateIndex === null
+    stateIndex instanceof BaseError
       ? head <= snapshotBlock
         ? "Pending"
         : head <= deadline && !locked
@@ -397,8 +400,7 @@ export async function readLaterVote(
             functionName: "claimed",
             args: [delegate],
           })
-          .then((a) => (a === zeroAddress ? null : getAddress(a)))
-          .catch(() => null);
+          .then((a) => (a === zeroAddress ? null : getAddress(a)));
         return blocked({
           code: "NEEDS_L2_CLAIM",
           claimed,

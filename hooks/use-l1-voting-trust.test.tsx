@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { getAddress } from "viem";
+import { encodeAbiParameters, getAddress, parseAbiParameters } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hashProposal, ProposalNotFoundError } from "@/lib/l1-voting/proposal";
@@ -300,6 +300,23 @@ describe("with the real check against an RPC that lags the indexer", () => {
     content.calldatas,
     content.description
   );
+  // The event's fields, none indexed, as a log's data
+  const data = encodeAbiParameters(
+    parseAbiParameters(
+      "uint256, address, address[], uint256[], string[], bytes[], uint256, uint256, string"
+    ),
+    [
+      id,
+      deployment.governor,
+      content.targets,
+      content.values,
+      [],
+      content.calldatas,
+      BigInt(1),
+      BigInt(2),
+      content.description,
+    ]
+  );
 
   /** Reports `heads` in turn (the last repeated) and serves one ProposalCreated log at CREATED. */
   function lagging(heads: number[]) {
@@ -331,6 +348,7 @@ describe("with the real check against an RPC that lags the indexer", () => {
                   startBlock: BigInt(1),
                   endBlock: BigInt(2),
                 },
+                data,
                 blockNumber: at,
                 transactionHash: `0x${"11".repeat(32)}`,
               },
