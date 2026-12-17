@@ -2,6 +2,7 @@
 
 import { Check, ExternalLink } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import type { Address } from "viem";
 
 import {
@@ -72,8 +73,11 @@ export function ChoiceList({
     if (!step || at < 0) return;
     e.preventDefault();
     const next = radios[(at + step + radios.length) % radios.length]!;
+    // Picking "Another … address" mounts its input, which takes the focus. Commit the pick now and
+    // focus the row after it, so the arrows keep moving through the list; a click or Enter on the
+    // row still leaves the focus in the input.
+    if (next !== e.target) flushSync(() => next.click());
     next.focus();
-    if (next !== e.target) next.click();
   };
   return (
     <div
@@ -305,7 +309,7 @@ export function ToDoRow({
   chain,
   state,
   title,
-  optional,
+  hint,
   testId,
   children,
 }: {
@@ -313,7 +317,7 @@ export function ToDoRow({
   chain: Chain;
   state: RowState;
   title: ReactNode;
-  optional?: ReactNode;
+  hint?: ReactNode;
   testId: string;
   children?: ReactNode;
 }) {
@@ -346,7 +350,7 @@ export function ToDoRow({
           }`}
         >
           {title}
-          {optional && !done && <span className="ml-2">{optional}</span>}
+          {hint && !done && <span className="mt-1 block w-fit">{hint}</span>}
         </p>
         {done && (
           <span className="pt-1 text-xs text-muted-foreground">Done</span>

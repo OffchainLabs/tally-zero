@@ -14,7 +14,17 @@ import { NAMED_THIS_WALLET } from "@/components/l1-voting/registration/use-pairi
 import { STORAGE_KEYS } from "@/config/storage-keys";
 
 import { RegistrationPrototype } from "./RegistrationPrototype";
-import { OTHER, SAFE, SAFE_BOTH, STATES, VOTER, WALLET } from "./states";
+import {
+  ADVANCED_STATES,
+  ETHEREUM_SAFE,
+  OTHER,
+  SAFE,
+  SAFE_BOTH,
+  SAFE_STAGES,
+  STATES,
+  VOTER,
+  WALLET,
+} from "./states";
 
 /**
  * The prototype runs the real page on real wagmi and React Query, over its fake chains. Only the
@@ -39,10 +49,11 @@ const url = vi.hoisted(() => {
   };
 });
 const toastError = vi.hoisted(() => vi.fn());
+const openWallet = vi.hoisted(() => vi.fn());
 
 vi.mock("@/env", () => ({ env: {} }));
 vi.mock("@reown/appkit/react", () => ({
-  useAppKit: () => ({ open: vi.fn() }),
+  useAppKit: () => ({ open: openWallet }),
 }));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: toastError, dismiss: vi.fn() },
@@ -71,9 +82,8 @@ const pins: Record<string, () => void> = {
   nobody: () => expect(status()).toBe("same"),
   "named-by-safe": () => {
     expect(status()).toBe("same");
-    expect(reg("named-by-note")?.textContent).toBe(
-      `"${NAMED_THIS_WALLET}" proves nothing: any Arbitrum One address can name any Ethereum address. Pick one only if you know who runs it.`
-    );
+    expect(reg("advanced")?.getAttribute("aria-expanded")).toBe("false");
+    expect(reg("named-by-note")).toBeNull();
   },
   paired: () => {
     expect(status()).toBe("paired");
@@ -89,11 +99,17 @@ const pins: Record<string, () => void> = {
     expect(reg("arbitrum-names-other")).toBeTruthy();
     expect(reg("arbitrum-replaces")).toBeNull();
   },
-  signing: () =>
+  signing: () => {
     expect([status(), reg("status")?.textContent]).toEqual([
       "signing",
-      "Needs a signature per proposal",
-    ]),
+      "Signature for each new snapshot",
+    ]);
+    expect(reg("signing-instructions")?.textContent).toContain(
+      "every proposal"
+    );
+    expect(reg("step-arbitrum")).toBeNull();
+    expect(step("ethereum")).toBe("done");
+  },
   "names-voter": () => {
     expect([status(), voter(VOTER), voter(WALLET)]).toEqual([
       "half",
@@ -102,18 +118,21 @@ const pins: Record<string, () => void> = {
     ]);
   },
   "safe-nobody": () => {
-    expect(voter("")).toBe("true");
+    expect(reg("safe-setup")).toBeTruthy();
+    expect(reg("safe-timing")).toBeTruthy();
     expect(reg("steps")).toBeNull();
   },
   "safe-waiting": () => {
     expect([step("arbitrum"), step("ethereum")]).toEqual(["done", "now"]);
     expect(reg("provable")?.textContent).toMatch(/^Not yet/);
-    expect(reg("step2-optional")).toBeTruthy();
+    expect(reg("claim-can-wait")).toBeTruthy();
   },
-  "contract-self": () => {
-    expect(voter(SAFE_BOTH)).toBe("true");
-    expect(reg("l1-submit")?.textContent).toContain(SAFE_BOTH);
-  },
+  "safe-pair-start": () => checkSafeStart(ETHEREUM_SAFE),
+  "contract-self-start": () => checkSafeStart(SAFE_BOTH),
+  "safe-pair": () => checkSafeHandoff(SAFE),
+  "contract-self": () => checkSafeHandoff(SAFE_BOTH),
+  "safe-pair-paired": checkPairedSafes,
+  "contract-self-paired": checkPairedSafes,
   link: () => {
     expect(reg("from-link")).toBeTruthy();
     expect(reg("l1-voter")?.getAttribute("data-value")).toBe(WALLET);
@@ -125,7 +144,7 @@ const pins: Record<string, () => void> = {
   },
   // A claim on Ethereum naming the Safe offers its sender no part in the Safe's voting.
   "named-on-ethereum": () => {
-    expect(voter("")).toBe("true");
+    expect(reg("safe-setup")).toBeTruthy();
     expect(voter(VOTER)).toBeUndefined();
     expect(reg("steps")).toBeNull();
   },
@@ -137,10 +156,53 @@ const pins: Record<string, () => void> = {
   "rpc-down": () => expect(reg("claims-error")).toBeTruthy(),
 };
 
+function checkSafeStart(ethereum: string) {
+  expect(reg("safe-timing")?.textContent).toMatch(
+    /within 3 days.*7 days.*14 days/
+  );
+  expect([step("arbitrum"), step("ethereum")]).toEqual(["now", "later"]);
+  expect(reg("status")?.textContent).toBe("Not started");
+  expect(reg("pairing-summary")).toBeTruthy();
+  expect(reg("handover-address")?.textContent).toBe(ethereum);
+  expect(reg("l2-submit")?.hasAttribute("disabled")).toBe(true);
+  expect(reg("copy-link")).toBeTruthy();
+  expect(reg("from-link")).toBeNull();
+}
+
+function checkSafeHandoff(arbitrum: string) {
+  expect(reg("safe-timing")).toBeNull();
+  expect([step("arbitrum"), step("ethereum")]).toEqual(["done", "now"]);
+  expect(reg("l1-submit")?.textContent).toContain(arbitrum);
+  expect(screen.getByTestId("l1-reg-ethereum-wallet").textContent).toContain(
+    "Connected"
+  );
+  expect(screen.getByTestId("l1-reg-power").textContent).toContain("100M ARB");
+}
+
+function checkPairedSafes() {
+  expect(status()).toBe("paired");
+  expect([step("arbitrum"), step("ethereum")]).toEqual(["done", "done"]);
+  expect(reg("nothing")).toBeTruthy();
+}
+
+function moreScenarios() {
+  fireEvent.click(screen.getByTestId("proto-advanced"));
+}
+
 /** Lets the fake chains answer and the page render, inside act. Assertions still wait, for a slow run. */
 const settle = () => act(() => new Promise((r) => setTimeout(r, 300)));
 
 async function show(id: string, holding?: string) {
+  if (
+    ADVANCED_STATES.some((s) => s.id === id) &&
+    !screen.queryByTestId("proto-scenarios")
+  )
+    moreScenarios();
+  if (STATES.find((s) => s.id === id)?.safes) {
+    fireEvent.click(screen.getByTestId("proto-pair-safe"));
+    if (SAFE_STAGES.same.some((s) => s.id === id))
+      fireEvent.click(screen.getByRole("button", { name: "Same address" }));
+  }
   fireEvent.click(screen.getByTestId(`proto-state-${id}`));
   if (holding) fireEvent.click(screen.getByTestId(`proto-holding-${holding}`));
   await settle();
@@ -159,12 +221,73 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   expect(fetchSpy).not.toHaveBeenCalled();
+  expect(openWallet).not.toHaveBeenCalled();
   expect(consoleError).not.toHaveBeenCalled();
   vi.restoreAllMocks();
 });
 
 describe("registration prototype", () => {
+  it("starts with only the two common pairings and no address editor", async () => {
+    await waitFor(pins.nobody!);
+    expect(
+      screen.getByTestId("proto-advanced").getAttribute("aria-expanded")
+    ).toBe("false");
+    expect(screen.queryByTestId("proto-scenarios")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Scenario" })).toBeNull();
+    expect(reg("delegate-change")).toBeNull();
+    expect(reg("l1-voter-change")).toBeNull();
+    expect(reg("steps")).toBeNull();
+    for (const side of ["arbitrum", "ethereum"]) {
+      expect(
+        screen.getByTestId(`l1-reg-${side}-wallet`).querySelector("a")?.title
+      ).toBe(WALLET);
+    }
+    fireEvent.keyDown(screen.getByTestId("proto-state-nobody"), {
+      key: "ArrowUp",
+    });
+    await waitFor(pins["safe-pair-start"]!);
+    expect(reg("l1-voter-change")).toBeNull();
+    fireEvent.click(reg("handover-confirm")!);
+    expect(reg("l2-submit")?.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Same address" }));
+    await waitFor(pins["contract-self-start"]!);
+  });
+
+  it("keeps the stage and voting power when switching to Safes at the same address", async () => {
+    await show("safe-pair", "mixed");
+    await waitFor(pins["safe-pair"]!);
+    fireEvent.change(screen.getByRole("combobox", { name: "Safe addresses" }), {
+      target: { value: "1" },
+    });
+    await waitFor(pins["contract-self"]!);
+    await waitFor(() =>
+      expect(screen.getByTestId("l1-reg-power").textContent).toMatch(
+        /80M ARB.*20M ARB/
+      )
+    );
+    expect(
+      screen
+        .getByTestId("proto-state-contract-self")
+        .getAttribute("aria-pressed")
+    ).toBe("true");
+  });
+
+  it("opens the full editor under Advanced and restores the common flow on selection", async () => {
+    await waitFor(pins.nobody!);
+    fireEvent.click(reg("advanced")!);
+    expect(screen.queryByTestId("proto-scenarios")).toBeNull();
+    expect(reg("delegate-change")).toBeTruthy();
+    expect(reg("l1-voter-change")).toBeTruthy();
+    await show("not-named-back");
+    await waitFor(pins["not-named-back"]!);
+    await show("nobody");
+    await waitFor(pins.nobody!);
+    expect(screen.queryByTestId("proto-scenarios")).toBeNull();
+    expect(reg("delegate-change")).toBeNull();
+  });
+
   it("keeps the compact picker and keyboard selection in sync without resetting voting power", async () => {
+    moreScenarios();
     const picker = screen.getByRole<HTMLSelectElement>("combobox", {
       name: "Scenario",
     });
@@ -196,6 +319,10 @@ describe("registration prototype", () => {
 
   it("offers no delegation for a typed address, and prints a step's claim in full", async () => {
     await show("named-by-safe");
+    fireEvent.click(reg("advanced")!);
+    await waitFor(() =>
+      expect(reg("named-by-note")?.textContent).toContain(NAMED_THIS_WALLET)
+    );
     fireEvent.click(reg("delegate-change")!);
     fireEvent.change(reg("delegate-input")!, { target: { value: OTHER } });
     fireEvent.click(reg("delegate-continue")!);
@@ -214,10 +341,7 @@ describe("registration prototype", () => {
   });
 
   it("splits the wallet's own voting power as the holdings choice says", async () => {
-    const sub = () =>
-      document.querySelector(
-        `[data-testid="l1-reg-source"][data-arbitrum="${WALLET}"]`
-      )?.textContent;
+    const sub = () => screen.queryByTestId("l1-reg-power")?.textContent;
     const subs = [];
     for (const holding of ["held", "delegated", "mixed"]) {
       await show("nobody", holding);
@@ -239,7 +363,10 @@ describe("registration prototype", () => {
     render(<RegistrationPrototype />);
     await settle();
     await waitFor(() => expect(status()).toBe("same"));
+    url.replace.mockClear();
     await show("link");
+    // One navigation opens the link and one removes the pair. The clean URL must stay put.
+    expect(url.replace).toHaveBeenCalledTimes(2);
     expect(url.replace).toHaveBeenLastCalledWith(
       "/dev/l1-registration-prototype",
       { scroll: false }
@@ -248,10 +375,10 @@ describe("registration prototype", () => {
       `/dev/l1-registration-prototype?arbitrum=${SAFE}&ethereum=${WALLET}`,
       { scroll: false }
     );
-    // The page took the pair off the URL and keeps it in the session, until the prototype closes.
-    expect(draft()).not.toBeNull();
+    const original = JSON.stringify({ arbitrum: SAFE, ethereum: WALLET });
+    expect(draft()).toBe(original);
     cleanup();
-    expect(draft()).toBeNull();
+    expect(draft()).toBe(original);
   });
 
   it("keeps copied links for simulated pairs on the prototype", async () => {
@@ -262,6 +389,28 @@ describe("registration prototype", () => {
     expect(writeText).toHaveBeenCalledWith(
       `${window.location.origin}/dev/l1-registration-prototype?arbitrum=${SAFE}&ethereum=${WALLET}`
     );
+  });
+
+  it("opens a copied Safe pair with the link warning and no simulated approvals", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await show("safe-pair-start");
+    await waitFor(pins["safe-pair-start"]!);
+    await act(async () => fireEvent.click(reg("copy-link")!));
+    const href = writeText.mock.calls[0]![0];
+    expect(href).toBe(
+      `${window.location.origin}/dev/l1-registration-prototype?arbitrum=${SAFE}&ethereum=${ETHEREUM_SAFE}`
+    );
+    cleanup();
+    url.replace(href);
+    render(<RegistrationPrototype />);
+    await waitFor(() => expect(reg("from-link")).toBeTruthy());
+    expect(
+      screen.getByTestId("proto-pair-safe").getAttribute("aria-checked")
+    ).toBe("true");
+    expect(reg("status")?.textContent).toBe("Not started");
+    expect(reg("l2-submit")?.hasAttribute("disabled")).toBe(true);
+    expect(reg("handover-address")?.textContent).toBe(ETHEREUM_SAFE);
   });
 
   it("sends nothing when a step's button is clicked", async () => {
@@ -276,4 +425,53 @@ describe("registration prototype", () => {
       )
     );
   });
+});
+
+it("lets a same-address Ethereum Safe choose another source in Advanced", async () => {
+  await show("contract-self-paired");
+  await waitFor(checkPairedSafes);
+  fireEvent.click(reg("advanced")!);
+  fireEvent.click(await screen.findByTestId("l1-reg-change-source"));
+  fireEvent.click(reg("delegate-change")!);
+  fireEvent.change(reg("delegate-input")!, { target: { value: OTHER } });
+  fireEvent.click(reg("delegate-continue")!);
+  await waitFor(() =>
+    expect(reg("tx-details")?.textContent).toContain("claim(" + OTHER + ")")
+  );
+});
+
+it("opens the named sources from the same-wallet summary", async () => {
+  await show("named-by-safe");
+  const summary = await screen.findByTestId("l1-reg-named-by-summary");
+  fireEvent.click(summary.querySelector("button")!);
+  expect(reg("named-by-note")).toBeTruthy();
+});
+
+it("keeps the signature selection when changing the simulated balance", async () => {
+  cleanup();
+  url.replace(
+    "/dev/l1-registration-prototype?arbitrum=" +
+      WALLET +
+      "&ethereum=" +
+      OTHER +
+      "&method=signature"
+  );
+  render(<RegistrationPrototype />);
+  await screen.findByTestId("l1-reg-signing-instructions");
+  fireEvent.click(screen.getByTestId("proto-holding-mixed"));
+  await settle();
+  expect(await screen.findByTestId("l1-reg-signing-instructions")).toBeTruthy();
+  fireEvent.click(reg("method-register")!);
+  fireEvent.click(screen.getByTestId("proto-holding-held"));
+  await settle();
+  expect((reg("method-register") as HTMLInputElement).checked).toBe(true);
+  expect(reg("signing-instructions")).toBeNull();
+});
+
+it("connects a simulated Safe for handoff without opening the wallet modal", async () => {
+  await show("link-other");
+  const connect = await screen.findByTestId("l1-reg-safe-connect");
+  fireEvent.click(connect);
+  await waitFor(() => expect(reg("l2-submit")).toBeTruthy());
+  expect(openWallet).not.toHaveBeenCalled();
 });

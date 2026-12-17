@@ -8,7 +8,7 @@ import {
   zeroAddress,
 } from "viem";
 
-import { ChainLogo } from "@/components/l1-voting/ChainLogo";
+import { ChainLogo, chainName } from "@/components/l1-voting/ChainLogo";
 import { AddressName } from "@/components/l1-voting/registration/AddressName";
 import {
   Choice,
@@ -49,6 +49,8 @@ export function PairingChoices({
     delegation,
   } = registration;
   const { address, arbitrum, ethereum, pairing } = draft;
+  const idFor = (side: Side) =>
+    side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
   const chooser = (side: Side) => {
     const value = draft.typed.trim();
     const invalid = value !== "" && !isAddress(value);
@@ -56,10 +58,9 @@ export function PairingChoices({
       // While a wallet prompt is open the pair stays the one it was opened for.
       if (!isAddress(value) || actions.busy) return;
       draft.edit({ ...pair, [side]: getAddress(value) });
-      draft.setChoosing(null);
-      draft.setTyped("");
+      draft.closeChoice();
     };
-    const testId = side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
+    const testId = idFor(side);
     return (
       <form
         className="mt-2 space-y-2"
@@ -88,7 +89,7 @@ export function PairingChoices({
             type="submit"
             size="sm"
             data-testid={`${testId}-continue`}
-            disabled={!isAddress(value) || !!actions.busy}
+            disabled={!isAddress(value) || actions.busy}
           >
             Continue
           </Button>
@@ -118,82 +119,88 @@ export function PairingChoices({
 
   // Voting power from, for a wallet that votes: its own, what it uses today, addresses that named
   // it, and the pair's Arbitrum One side.
-  type SourceOption = {
-    address: Address;
+  type Tag = { text: string; strong?: boolean };
+  type Option = {
+    address: Address | null;
     label: ReactNode;
-    tags: { text: string; strong?: boolean }[];
+    tags: Tag[];
     sub?: ReactNode;
     warn?: boolean;
   };
-  const sources: SourceOption[] = [];
-  const addSource = (
-    a: Address,
+  // A suggested address can also be current or typed. Keep the first label
+  // and combine badges without moving the row under the user's cursor.
+  const options: Option[] = [];
+  function add(
+    address: Address | null,
     label: ReactNode,
-    tag?: { text: string; strong?: boolean },
-    extra?: Pick<SourceOption, "sub" | "warn">
-  ) => {
-    const found = sources.find((o) => isAddressEqual(o.address, a));
-    if (found) {
-      if (tag && !found.tags.some((t) => t.text === tag.text))
-        found.tags.push(tag);
-      Object.assign(found, extra ?? {});
+    tag?: Tag,
+    extra?: Pick<Option, "sub" | "warn">
+  ) {
+    const found = options.find(
+      (o) => o.address?.toLowerCase() === address?.toLowerCase()
+    );
+    if (!found) {
+      options.push({ address, label, tags: tag ? [tag] : [], ...extra });
       return;
     }
-    sources.push({ address: a, label, tags: tag ? [tag] : [], ...extra });
-  };
+    if (tag && !found.tags.some((t) => t.text === tag.text))
+      found.tags.push(tag);
+    Object.assign(found, extra);
+  }
   const current = { text: "Current", strong: true };
   const nameOf = (a: Address) => (
     <AddressName address={a} on="arbitrum" link={false} />
   );
   if (mode === "voter") {
-    addSource(
-      address,
-      "Your own voting power",
-      todayInfo.ethereumToday?.own ? current : undefined,
-      {
-        sub:
-          power.ownVotes === BigInt(0)
-            ? "None on Arbitrum One"
-            : delegation.selfDelegated === undefined ||
-                delegation.fromOthers === undefined
-              ? undefined
-              : delegation.fromOthers === BigInt(0)
-                ? "All of it from ARB you hold"
-                : delegation.selfDelegated === BigInt(0)
-                  ? "All of it delegated to you by other holders"
-                  : `${fmt(delegation.selfDelegated)} you hold + ${fmt(delegation.fromOthers)} delegated to you by others`,
-      }
-    );
+    if (!draft.ethereumOnly)
+      add(
+        address,
+        "Your own voting power",
+        todayInfo.ethereumToday?.own ? current : undefined,
+        {
+          sub:
+            power.ownVotes === BigInt(0)
+              ? "None on Arbitrum One"
+              : delegation.selfDelegated === undefined ||
+                  delegation.fromOthers === undefined
+                ? undefined
+                : delegation.fromOthers === BigInt(0)
+                  ? "All of it from ARB you hold"
+                  : delegation.selfDelegated === BigInt(0)
+                    ? "All of it delegated to you by other holders"
+                    : `${fmt(delegation.selfDelegated)} you hold + ${fmt(delegation.fromOthers)} delegated to you by others`,
+        }
+      );
     // "Current" here comes from this wallet's own claim on Ethereum, which the source never agreed
     // to. Its line says so, unless the source names this wallet on Arbitrum One.
     if (todayInfo.ethereumToday && !todayInfo.ethereumToday.own)
-      addSource(
+      add(
         todayInfo.ethereumToday.source,
         nameOf(todayInfo.ethereumToday.source),
         todayInfo.ethereumToday.counts === undefined ? undefined : current,
         todayInfo.ethereumToday.counts === false
           ? {
               sub: todayInfo.todaySigns
-                ? "This wallet names it on Ethereum, but it names another wallet on Arbitrum One, so votes count only on proposals it signs for."
+                ? "It names another wallet on Arbitrum One. Its signature can authorize this wallet only if confirmed first."
                 : "Doesn't count today: this wallet names it on Ethereum, but it doesn't name this wallet on Arbitrum One.",
               warn: true,
             }
           : todayInfo.todayStatus === "signing"
             ? {
-                sub: "This wallet names it on Ethereum. It names nobody on Arbitrum One, so votes count only on proposals it signs for.",
+                sub: "It hasn’t registered a voting wallet on Arbitrum One. It can sign for each new snapshot.",
               }
             : undefined
       );
     for (const a of suggestions.shownNamedBy)
-      addSource(a, nameOf(a), { text: NAMED_THIS_WALLET });
-    if (arbitrum && !arbitrumIsWallet) {
-      addSource(arbitrum, nameOf(arbitrum));
-      if (
-        pairing?.arbitrumNames &&
-        isAddressEqual(pairing.arbitrumNames, address)
-      )
-        addSource(arbitrum, nameOf(arbitrum), { text: NAMED_THIS_WALLET });
-    }
+      add(a, nameOf(a), { text: NAMED_THIS_WALLET });
+    if (arbitrum && !arbitrumIsWallet)
+      add(
+        arbitrum,
+        nameOf(arbitrum),
+        pairing?.arbitrumNames && isAddressEqual(pairing.arbitrumNames, address)
+          ? { text: NAMED_THIS_WALLET }
+          : undefined
+      );
   }
   const votesOf = (a: Address) =>
     isAddressEqual(a, address)
@@ -206,7 +213,7 @@ export function PairingChoices({
           : (suggestions.powers?.get(a) ?? suggestions.fallback.get(a));
   // Addresses that named this wallet and aren't listed yet.
   const hiddenNamedBy = suggestions.namedBy.filter(
-    (a) => !sources.some((o) => isAddressEqual(o.address, a))
+    (a) => !options.some((o) => o.address && isAddressEqual(o.address, a))
   ).length;
 
   const existingDelegation = delegation.alreadyDelegated ? (
@@ -223,49 +230,25 @@ export function PairingChoices({
   ) : null;
 
   // A holder can pick its current voter, itself when it can sign, or a different wallet.
-  type VoterOption = {
-    address: Address | null;
-    label: ReactNode;
-    tags: { text: string; strong?: boolean }[];
-    sub?: ReactNode;
-  };
-  const voters: VoterOption[] = [];
-  const addVoter = (option: VoterOption) => {
-    const found = voters.find((o) =>
-      o.address === null || option.address === null
-        ? o.address === option.address
-        : isAddressEqual(o.address, option.address)
-    );
-    if (found) {
-      for (const tag of option.tags)
-        if (!found.tags.some((t) => t.text === tag.text)) found.tags.push(tag);
-      return;
-    }
-    voters.push(option);
-  };
   const holderSigns =
     arbitrumIsWallet &&
     draft.ownArbitrumCode.isSuccess &&
     signsWithOwnKey(draft.ownArbitrumCode.data);
   if (mode === "holder" && arbitrum) {
+    const currentVoter = claim.arbitrumNamesNow;
     if (holderSigns)
-      addVoter({
+      add(
         address,
-        label: "This wallet itself",
-        tags:
-          (!claim.arbitrumNamesNow ||
-            isAddressEqual(claim.arbitrumNamesNow, address)) &&
+        "This wallet itself",
+        (!currentVoter || isAddressEqual(currentVoter, address)) &&
           !draft.ownNamesOtherOnEthereum &&
           !claim.arbitrumClaimFailed
-            ? [current]
-            : [],
-        sub: "It votes on Ethereum from itself.",
-      });
-    else if (!claim.arbitrumNamesNow && draft.ownArbitrumCode.isSuccess)
-      addVoter({
-        address: null,
-        label: "None yet",
-        tags: claim.arbitrumClaimFailed ? [] : [current],
+          ? current
+          : undefined,
+        { sub: "It votes on Ethereum from itself." }
+      );
+    else if (!currentVoter && draft.ownArbitrumCode.isSuccess)
+      add(null, "None yet", claim.arbitrumClaimFailed ? undefined : current, {
         sub: "Its voting power isn't used on Ethereum.",
       });
     // A contract with code on Ethereum too can name its own address there.
@@ -275,49 +258,78 @@ export function PairingChoices({
       draft.ownEthereumCode.isSuccess &&
       !signsWithOwnKey(draft.ownEthereumCode.data)
     )
-      addVoter({ address, label: "This address on Ethereum", tags: [] });
-    if (claim.arbitrumNamesNow)
-      addVoter({
-        address: claim.arbitrumNamesNow,
-        label: (
-          <AddressName
-            address={claim.arbitrumNamesNow}
-            on="ethereum"
-            link={false}
-          />
-        ),
-        tags: [current],
-      });
+      add(address, "This address on Ethereum");
+    const voterName = (a: Address) => (
+      <AddressName address={a} on="ethereum" link={false} />
+    );
+    if (currentVoter) add(currentVoter, voterName(currentVoter), current);
     if (ethereum)
-      addVoter({
-        address: ethereum,
-        label:
-          ethereum === zeroAddress ? (
-            "None (removes it)"
-          ) : (
-            <AddressName address={ethereum} on="ethereum" link={false} />
-          ),
-        tags: [],
-      });
+      add(
+        ethereum,
+        ethereum === zeroAddress ? "None (removes it)" : voterName(ethereum)
+      );
   }
-  const selectVoter = (a: Address | null) => {
-    draft.setChoosing(null);
-    draft.setTyped("");
-    if (!arbitrum) return;
-    // The row already selected changes nothing, so a link's pair keeps its notice.
-    if (a ? !!ethereum && isAddressEqual(a, ethereum) : !ethereum) return;
-    // A wallet with its own key votes as itself. A contract naming its own address still has a step
-    // on each chain, so its pair is kept like any other.
-    if (a && holderSigns && isAddressEqual(a, address))
-      return draft.selectOwn();
-    draft.edit({ arbitrum, ethereum: a ?? "" });
-  };
-  const selectSource = (a: Address) => {
-    draft.setChoosing(null);
-    draft.setTyped("");
-    if (arbitrum && isAddressEqual(a, arbitrum)) return;
-    if (isAddressEqual(a, address)) return draft.selectOwn();
-    draft.edit({ arbitrum: a, ethereum: address });
+
+  const choices = (side: Side) => {
+    const source = side === "arbitrum";
+    const selected = source ? arbitrum : ethereum;
+    const choosing = draft.choosing === side;
+    const matches = (a: Address | null) =>
+      a ? !!selected && isAddressEqual(a, selected) : !selected;
+    function select(a: Address | null) {
+      draft.closeChoice();
+      // Selecting the existing row keeps a link's notice. A contract at
+      // the same address still needs both claims, unlike an EOA.
+      if (matches(a)) return;
+      if (a && isAddressEqual(a, address) && (source || holderSigns))
+        return draft.selectOwn();
+      if (source && a) draft.edit({ arbitrum: a, ethereum: address });
+      else if (arbitrum) draft.edit({ arbitrum, ethereum: a ?? "" });
+    }
+    return (
+      <ChoiceList
+        label={source ? "Voting power from" : "Voting wallet"}
+        testId={idFor(side)}
+        value={selected ?? ""}
+      >
+        {options.map(({ address: a, ...option }) => {
+          const active = !choosing && matches(a);
+          const other = a && !isAddressEqual(a, address);
+          const votes = source && a ? votesOf(a) : undefined;
+          return (
+            <Choice
+              {...option}
+              key={a ?? "none"}
+              data-testid={source ? "l1-reg-source" : "l1-reg-voter"}
+              data-arbitrum={source ? (a ?? "") : undefined}
+              data-ethereum={source ? undefined : (a ?? "")}
+              selected={active}
+              onSelect={() => select(a)}
+              chain={side}
+              amount={votes === undefined ? undefined : fmt(votes)}
+              disabled={actions.busy}
+              explorer={
+                a && other && (source || a !== zeroAddress)
+                  ? { address: a, on: side }
+                  : undefined
+              }
+            >
+              {source && active && other ? existingDelegation : null}
+            </Choice>
+          );
+        })}
+        <Choice
+          data-testid={idFor(side) + "-change"}
+          selected={choosing}
+          onSelect={() => draft.choose(side)}
+          chain={side}
+          label={"Another " + chainName(side) + " address…"}
+          disabled={actions.busy}
+        >
+          {choosing && chooser(side)}
+        </Choice>
+      </ChoiceList>
+    );
   };
 
   return (
@@ -336,62 +348,15 @@ export function PairingChoices({
                 title="Let another Ethereum wallet vote with the voting power picked below"
                 className="ml-auto text-xs text-muted-foreground underline"
                 onClick={draft.changeVoter}
-                disabled={!!actions.busy}
+                disabled={actions.busy}
               >
                 Change
               </button>
             </div>
           </ChoiceRow>
           <ChoiceRow label="Voting power from">
-            <ChoiceList
-              label="Voting power from"
-              testId="l1-reg-delegate"
-              value={arbitrum ?? ""}
-            >
-              {sources.map((o) => {
-                const selected =
-                  draft.choosing !== "arbitrum" &&
-                  !!arbitrum &&
-                  isAddressEqual(o.address, arbitrum);
-                const votes = votesOf(o.address);
-                return (
-                  <Choice
-                    key={o.address}
-                    data-testid="l1-reg-source"
-                    data-arbitrum={o.address}
-                    selected={selected}
-                    onSelect={() => selectSource(o.address)}
-                    chain="arbitrum"
-                    label={o.label}
-                    amount={votes === undefined ? undefined : fmt(votes)}
-                    tags={o.tags}
-                    sub={o.sub}
-                    warn={o.warn}
-                    disabled={!!actions.busy}
-                    explorer={
-                      isAddressEqual(o.address, address)
-                        ? undefined
-                        : { address: o.address, on: "arbitrum" }
-                    }
-                  >
-                    {selected && !isAddressEqual(o.address, address)
-                      ? existingDelegation
-                      : null}
-                  </Choice>
-                );
-              })}
-              <Choice
-                data-testid="l1-reg-delegate-change"
-                selected={draft.choosing === "arbitrum"}
-                onSelect={() => draft.choose("arbitrum")}
-                chain="arbitrum"
-                label="Another Arbitrum One address…"
-                disabled={!!actions.busy}
-              >
-                {draft.choosing === "arbitrum" && chooser("arbitrum")}
-              </Choice>
-            </ChoiceList>
-            {sources.some((o) =>
+            {choices("arbitrum")}
+            {options.some((o) =>
               o.tags.some((t) => t.text === NAMED_THIS_WALLET)
             ) && (
               <p
@@ -426,60 +391,25 @@ export function PairingChoices({
               <span className="ml-auto font-semibold">
                 {fmt(power.votingPower)}
               </span>
+              {registration.ethereumIsWallet && (
+                <button
+                  type="button"
+                  className="text-xs underline underline-offset-2"
+                  data-testid="l1-reg-change-source"
+                  disabled={actions.busy}
+                  onClick={() => registration.setChoosingSource(true)}
+                >
+                  Change voting power source
+                </button>
+              )}
             </div>
           </ChoiceRow>
-          <ChoiceRow label="Voting wallet">
-            <ChoiceList
-              label="Voting wallet"
-              testId="l1-reg-l1-voter"
-              value={ethereum ?? ""}
-            >
-              {voters.map((o) => {
-                const selected =
-                  draft.choosing !== "ethereum" &&
-                  (o.address === null
-                    ? !ethereum
-                    : !!ethereum && isAddressEqual(o.address, ethereum));
-                return (
-                  <Choice
-                    key={o.address ?? "none"}
-                    data-testid="l1-reg-voter"
-                    data-ethereum={o.address ?? ""}
-                    selected={selected}
-                    onSelect={() => selectVoter(o.address)}
-                    chain="ethereum"
-                    label={o.label}
-                    tags={o.tags}
-                    sub={o.sub}
-                    disabled={!!actions.busy}
-                    explorer={
-                      o.address === null ||
-                      o.address === zeroAddress ||
-                      isAddressEqual(o.address, address)
-                        ? undefined
-                        : { address: o.address, on: "ethereum" }
-                    }
-                  />
-                );
-              })}
-              <Choice
-                data-testid="l1-reg-l1-voter-change"
-                selected={draft.choosing === "ethereum"}
-                onSelect={() => draft.choose("ethereum")}
-                chain="ethereum"
-                label="Another Ethereum address…"
-                disabled={!!actions.busy}
-              >
-                {draft.choosing === "ethereum" && chooser("ethereum")}
-              </Choice>
-            </ChoiceList>
-          </ChoiceRow>
+          <ChoiceRow label="Voting wallet">{choices("ethereum")}</ChoiceRow>
         </>
       ) : (
         (["arbitrum", "ethereum"] as const).map((side) => {
           const value = side === "arbitrum" ? arbitrum : ethereum;
-          const testId =
-            side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
+          const testId = idFor(side);
           return (
             <ChoiceRow
               key={side}
@@ -511,7 +441,7 @@ export function PairingChoices({
                     data-testid={`${testId}-change`}
                     className={`${side === "ethereum" ? "ml-auto " : ""}text-xs text-muted-foreground underline`}
                     onClick={() => draft.choose(side)}
-                    disabled={!!actions.busy}
+                    disabled={actions.busy}
                   >
                     Change
                   </button>
