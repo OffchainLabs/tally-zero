@@ -1,4 +1,5 @@
 "use client";
+import { cn } from "@/lib/utils";
 
 import {
   type AddressFormat,
@@ -22,7 +23,7 @@ export function AddressFormatToggle({ className }: { className?: string }) {
       role="group"
       aria-label="Address format"
       data-testid="address-format-toggle"
-      className={`inline-flex items-center gap-2 text-xs ${className ?? ""}`}
+      className={cn("inline-flex items-center gap-2 text-xs", className ?? "")}
     >
       <span className="text-muted-foreground">Addresses</span>
       <span className="inline-flex rounded-md border p-0.5">
@@ -33,11 +34,12 @@ export function AddressFormatToggle({ className }: { className?: string }) {
             aria-pressed={format === o.value}
             data-testid={`address-format-${o.value}`}
             onClick={() => setAddressFormat(o.value)}
-            className={`rounded px-2 py-0.5 ${
+            className={cn(
+              "rounded px-2 py-0.5",
               format === o.value
                 ? "bg-primary/15 font-medium text-foreground"
                 : "text-muted-foreground hover:text-foreground"
-            }`}
+            )}
           >
             {o.label}
           </button>
