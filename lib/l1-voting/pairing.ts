@@ -10,7 +10,7 @@ import { type Address, type Hex, isAddressEqual, zeroAddress } from "viem";
  *   names it on Ethereum with the first vote.
  * - `paired`: each side names the other.
  * - `signing`: the Ethereum side names an Arbitrum EOA that names nobody on Arbitrum One. Votes
- *   from the Ethereum address count when the EOA signs for it on each proposal (the vote panel's
+ *   from the Ethereum address count when the EOA signs for it for a snapshot (the vote panel's
  *   signing link). Step 1 on Arbitrum One turns it into `paired`.
  * - `broken`: the Ethereum side names the Arbitrum address, but the Arbitrum address names another
  *   Ethereum address, or it is a contract that names none.
@@ -70,17 +70,33 @@ export function pairingFrom(input: {
   return { ...input, arbitrumSideOk, ethereumSideOk, status };
 }
 
-/**
- * Only a wallet undoing its own pair can skip already satisfied sides. That's a wallet that signs
- * with its own key: a contract paired with its own address takes both steps, like any pair.
- */
-export function registrationPlan(pair: Pairing | undefined, wallet: Address) {
+export type PairingMethod = "register" | "signature";
+
+/** A signature replaces only the Arbitrum claim, never the Ethereum claim.
+ * Validate the preference against the current pair, even when it came from a link. */
+export function registrationPlan(
+  pair: Pairing | undefined,
+  wallet: Address,
+  method?: PairingMethod
+) {
   const steps: {
     chain: "arbitrum" | "ethereum";
     state: "now" | "later" | "done";
   }[] = [];
   const removing = pair?.ethereum === zeroAddress;
   const removed = removing && !pair.arbitrumNames;
+  const canChooseMethod =
+    !!pair &&
+    pair.arbitrumSigns &&
+    !pair.arbitrumSideOk &&
+    !removing &&
+    pair.arbitrum !== zeroAddress &&
+    !isAddressEqual(pair.arbitrum, pair.ethereum);
+  const bySignature =
+    canChooseMethod &&
+    (method
+      ? method === "signature"
+      : pair.status === "signing" && isAddressEqual(pair.ethereum, wallet));
   const sameWallet =
     !!pair &&
     pair.arbitrumSigns &&
@@ -93,21 +109,25 @@ export function registrationPlan(pair: Pairing | undefined, wallet: Address) {
     const ethDone = sameWallet
       ? noneOr(pair.ethereumNames, wallet)
       : pair.ethereumSideOk;
-    if (!sameWallet || !arbDone)
+    if (!bySignature && (!sameWallet || !arbDone))
       steps.push({ chain: "arbitrum", state: arbDone ? "done" : "now" });
     if (!removing && (!sameWallet || !ethDone))
       steps.push({
         chain: "ethereum",
-        state: ethDone ? "done" : arbDone ? "now" : "later",
+        state: ethDone ? "done" : arbDone || bySignature ? "now" : "later",
       });
   }
   return {
     steps,
+    canChooseMethod,
+    bySignature,
     removed,
     sameWallet,
-    replaces: !!pair && !noneOr(pair.arbitrumNames, pair.ethereum),
+    replaces:
+      !!pair && !bySignature && !noneOr(pair.arbitrumNames, pair.ethereum),
     handover:
       !!pair &&
+      !bySignature &&
       !removing &&
       isAddressEqual(pair.arbitrum, wallet) &&
       !sameWallet,
@@ -116,14 +136,15 @@ export function registrationPlan(pair: Pairing | undefined, wallet: Address) {
 
 export const REGISTRATION_PATH = "/delegates/l1-registration";
 
-/** The registration page, opened on a given pair. */
-export function registrationHref(pair: {
-  arbitrum?: Address;
-  ethereum?: Address;
-}): string {
+/** Open a pair on the registration page, or on the prototype when sharing simulated addresses. */
+export function registrationHref(
+  pair: { arbitrum?: Address; ethereum?: Address; method?: PairingMethod },
+  path = REGISTRATION_PATH
+): string {
   const params = new URLSearchParams();
   if (pair.arbitrum) params.set("arbitrum", pair.arbitrum);
   if (pair.ethereum) params.set("ethereum", pair.ethereum);
+  if (pair.method) params.set("method", pair.method);
   const query = params.toString();
-  return query ? `${REGISTRATION_PATH}?${query}` : REGISTRATION_PATH;
+  return query ? `${path}?${query}` : path;
 }
