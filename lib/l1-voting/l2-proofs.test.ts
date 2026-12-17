@@ -110,6 +110,60 @@ describe("getCheckpointProofs", () => {
   });
 });
 
+describe("a getProof answer without the requested entries", () => {
+  // The JSON-RPC answer has one entry per requested key, each with its key
+  const answering = (storageProof: unknown[]) =>
+    ({
+      getStorageAt: async () => toHex(3, { size: 32 }),
+      getProof: async () => ({ accountProof: ["0xaa"], storageProof }),
+    }) as unknown as PublicClient;
+  const slot = mappingSlot(BigInt(7), ACCOUNT);
+  const keys = [
+    toHex(slot, { size: 32 }),
+    toHex(arraySlot(slot, BigInt(2)), { size: 32 }),
+  ] as const;
+  const value = BigInt(1000);
+  const lengthEntry = { key: keys[0], value: BigInt(3), proof: ["0x01"] };
+  const lastEntry = {
+    key: keys[1],
+    value: (value << BigInt(32)) | BigInt(42),
+    proof: ["0x02"],
+  };
+
+  it("is a failed read, not an empty slot or a zero checkpoint", async () => {
+    for (const read of [
+      () => getStorageProof(answering([]), TOKEN, slot, BigInt(1)),
+      () =>
+        getStorageProof(
+          answering([{ ...lastEntry, value: BigInt(9) }]),
+          TOKEN,
+          slot,
+          BigInt(1)
+        ),
+      () =>
+        getCheckpointProofs(answering([lengthEntry]), TOKEN, slot, BigInt(1)),
+    ]) {
+      await expect(read()).rejects.toThrow(/no entry for slot/);
+      await expect(read()).rejects.not.toBeInstanceOf(UnprovableError);
+    }
+  });
+
+  it("matches entries to the requested keys, not their order", async () => {
+    await expect(
+      getCheckpointProofs(
+        answering([lastEntry, lengthEntry]),
+        TOKEN,
+        slot,
+        BigInt(1)
+      )
+    ).resolves.toEqual({
+      value,
+      lengthProof: ["0x01"],
+      lastCheckpointProof: ["0x02"],
+    });
+  });
+});
+
 describe("getStorageProof", () => {
   it("returns a nonzero slot's value and proof", async () => {
     const claimed = BigInt(
