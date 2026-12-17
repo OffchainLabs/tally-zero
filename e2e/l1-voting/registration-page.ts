@@ -2,6 +2,13 @@ import { expect, type Page } from "@playwright/test";
 
 type SideTestId = "l1-reg-delegate" | "l1-reg-l1-voter";
 
+async function openAdvanced(page: Page) {
+  const advanced = page.getByTestId("l1-reg-advanced");
+  await expect(advanced).toBeVisible({ timeout: 120_000 });
+  if ((await advanced.getAttribute("aria-expanded")) === "false")
+    await advanced.click();
+}
+
 /**
  * Choose one side of the pair on the registration page the way a user does: open its input
  * ("Change", or "Another … address" at the end of a list), type the address, Continue.
@@ -11,6 +18,7 @@ export async function chooseSide(
   side: SideTestId,
   address: string
 ): Promise<void> {
+  await openAdvanced(page);
   const input = page.getByTestId(`${side}-input`);
   const change = page.getByTestId(`${side}-change`);
   // The page works out which side this wallet is on first (a Safe's owners load after it).
@@ -29,6 +37,7 @@ export async function pairWithNamer(
   page: Page,
   arbitrum: string
 ): Promise<void> {
+  await openAdvanced(page);
   const row = page.locator(
     `[data-testid="l1-reg-source"][data-arbitrum="${arbitrum}" i]`
   );

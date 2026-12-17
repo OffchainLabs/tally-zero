@@ -5,8 +5,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { isLocalChainsEnabled, l1VotingChainId } from "@/config/chains";
-import { knownDeployment } from "@/lib/l1-voting/deployment";
 import { REGISTRATION_PATH } from "@/lib/l1-voting/pairing";
+import { knownDeployment } from "@/lib/l1-voting/pins";
 import { cn } from "@lib/utils";
 
 interface SideMenuItem {

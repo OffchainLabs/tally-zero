@@ -1,6 +1,6 @@
 import { useAppKit } from "@reown/appkit/react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useContext } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type Address,
@@ -11,6 +11,7 @@ import {
   isAddress,
   isAddressEqual,
   parseAbi,
+  type PublicClient,
   type TransactionReceipt,
   WaitForTransactionReceiptTimeoutError,
   zeroAddress,
@@ -66,6 +67,43 @@ async function confirmRegistration(
     throw new Error("Transaction failed on chain");
 }
 
+/** A nonempty getOwners result is a display hint, never proof of who controls a wallet. */
+export function useSafeOwners(
+  client: PublicClient | undefined,
+  side: Side,
+  address: Address | null
+) {
+  return useQuery({
+    queryKey: ["l1-voting", "safe-owners", side, client?.uid, address],
+    queryFn: async () => {
+      const value = await client!
+        .readContract({
+          address: address!,
+          abi: SAFE_ABI,
+          functionName: "getOwners",
+        })
+        .catch((error: unknown) => {
+          // A contract without getOwners can revert or return no data. A failed
+          // network read stays an error so the user can retry it.
+          if (
+            error instanceof BaseError &&
+            error.walk(
+              (e) =>
+                e instanceof ExecutionRevertedError ||
+                e instanceof ContractFunctionZeroDataError
+            )
+          )
+            return [];
+          throw error;
+        });
+      return Array.isArray(value) ? (value as Address[]) : [];
+    },
+    enabled: !!client && !!address,
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
 export function useRegistration(deployment: PinnedDeployment) {
   const draft = usePairingDraft(deployment);
   const {
@@ -87,7 +125,31 @@ export function useRegistration(deployment: PinnedDeployment) {
     arbitrumCode,
   } = draft;
   const ethereumIsWallet = !!ethereum && isAddressEqual(ethereum, address);
-  const { open } = useAppKit();
+  const app = useAppKit();
+  const open = (side: Side) => {
+    const wallet = side === "arbitrum" ? arbitrum : ethereum;
+    if (draft.session) {
+      if (wallet) draft.session.connect(wallet, side);
+    } else void app.open();
+  };
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const ethereumOwners = useSafeOwners(
+    l1,
+    "ethereum",
+    ethereumIsWallet || !ethereum
+      ? draft.contractOnEthereum
+        ? address
+        : null
+      : ethereum !== zeroAddress
+        ? ethereum
+        : null
+  );
   const queryClient = useQueryClient();
 
   const ensureL1 = useEnsureChain(l1Id);
@@ -105,41 +167,16 @@ export function useRegistration(deployment: PinnedDeployment) {
     retry: false,
   });
 
-  // The Arbitrum One side's owners if it's a Safe (none for an EOA): that tells a Safe, which is
-  // connected from Safe{Wallet}, from a contract this page can't drive.
   const {
     data: owners,
     isLoading: ownersLoading,
     error: ownersError,
     refetch: refetchOwners,
-  } = useQuery({
-    queryKey: ["l1-voting", "safe-owners", arbitrum],
-    queryFn: async () => {
-      const value = await l2!
-        .readContract({
-          address: arbitrum!,
-          abi: SAFE_ABI,
-          functionName: "getOwners",
-        })
-        .catch((error: unknown) => {
-          // A revert or no data: the contract has no getOwners, so it isn't a Safe. A read that
-          // failed on the way stays an error.
-          if (
-            error instanceof BaseError &&
-            error.walk(
-              (e) =>
-                e instanceof ExecutionRevertedError ||
-                e instanceof ContractFunctionZeroDataError
-            )
-          )
-            return [];
-          throw error;
-        });
-      return Array.isArray(value) ? (value as Address[]) : [];
-    },
-    enabled: !!l2 && !!arbitrum && !signsWithOwnKey(arbitrumCode),
-    retry: false,
-  });
+  } = useSafeOwners(
+    l2,
+    "arbitrum",
+    !signsWithOwnKey(arbitrumCode) ? arbitrum : null
+  );
 
   // The ARB token on Arbitrum One, from the pin (checked against Ethereum when the page loaded).
   const token = deployment.l2Token;
@@ -159,30 +196,47 @@ export function useRegistration(deployment: PinnedDeployment) {
     votesNow(ethereumIsWallet ? address : null)
   );
   // The wallet's ARB and who it delegates it to: the part of its voting power it can move.
-  const { data: ownDelegation } = useQuery({
-    queryKey: ["l1-voting", "own-delegation", token, address],
+  const delegationAt = (who: Address, enabled: boolean) => ({
+    queryKey: ["l1-voting", "own-delegation", token, who],
     queryFn: async () => {
       const arb = { address: token, abi: TOKEN_DELEGATION_ABI } as const;
       const [balance, delegatesTo] = await Promise.all([
         l2!.readContract({
           ...arb,
           functionName: "balanceOf",
-          args: [address],
+          args: [who],
         }),
         l2!.readContract({
           ...arb,
           functionName: "delegates",
-          args: [address],
+          args: [who],
         }),
       ]);
       return { balance, delegatesTo };
     },
-    enabled: ethereumIsWallet && !!l2 && ownVotes !== undefined,
+    enabled: enabled && !!l2,
   });
+  const { data: ownDelegation } = useQuery(
+    delegationAt(address, ethereumIsWallet && ownVotes !== undefined)
+  );
+  // A Safe handoff can connect a different wallet on Ethereum. Keep the
+  // source's balance separate from the connected wallet's own delegation.
+  const { data: sourceDelegation } = useQuery(
+    delegationAt(
+      arbitrum ?? address,
+      !!owners?.length &&
+        votingPower !== undefined &&
+        (ethereumIsWallet || draft.arbitrumIsOwn)
+    )
+  );
+  const sourceHeld =
+    arbitrum && votingPower !== undefined
+      ? selfDelegatedVotes(votingPower, sourceDelegation, arbitrum)
+      : undefined;
   // What the pair's Ethereum side votes with on Ethereum today, before this pair: the Arbitrum One
   // address it names there, or itself when it names none (the vote panel falls back to the voter).
   // Another address counts only once it names the Ethereum side back on Arbitrum One, or signs for
-  // it on each proposal.
+  // it for the snapshot.
   const namesToday =
     pairing && ethereumIsWallet && ethereum !== zeroAddress
       ? (pairing.ethereumNames ?? ethereum)
@@ -245,11 +299,10 @@ export function useRegistration(deployment: PinnedDeployment) {
     combine: (results) => new Map(missing.map((a, i) => [a, results[i]?.data])),
   });
 
-  const onSettled = useCallback(() => {
+  const { states, busy, run } = useTxActions(() => {
     void refetchIndexed();
     void queryClient.invalidateQueries({ queryKey: ["l1-voting", "claim"] });
-  }, [refetchIndexed, queryClient]);
-  const { states, busy, run } = useTxActions(onSettled, pairKey);
+  }, pairKey);
 
   // An action keeps the pair through the wallet switch that usually follows.
   const pinCurrent = () => {
@@ -264,21 +317,21 @@ export function useRegistration(deployment: PinnedDeployment) {
     const client = onArbitrum ? l2! : l1!;
     const target = onArbitrum ? ethereum! : arbitrum!;
     return run(
-      onArbitrum ? "name-ethereum" : "name-arbitrum",
-      {
-        label: onArbitrum
-          ? "name your Ethereum address on Arbitrum One"
-          : "name your Arbitrum address on Ethereum",
-        chainName: onArbitrum ? "Arbitrum One" : "Ethereum",
-        chainId,
-      },
-      async (sent, queued) => {
+      side,
+      chainId,
+      onArbitrum
+        ? "name your Ethereum address on Arbitrum One"
+        : "name the voting power source on Ethereum",
+      async (sent) => {
         await (onArbitrum ? ensureL2 : ensureL1).ensure();
+        if (!active.current) return;
         // A Safe’s response is a queue hash. Only the chain read can mark its step done.
         const queues = onArbitrum
           ? !pairing!.arbitrumSigns
           : !signsWithOwnKey(await client.getCode({ address }));
+        if (!active.current) return;
         const hash = await writeContractAsync({
+          account: address,
           address: onArbitrum
             ? deployment.l2DelegateMapping
             : deployment.l1DelegateMapping,
@@ -288,9 +341,12 @@ export function useRegistration(deployment: PinnedDeployment) {
           chainId,
         });
         if (queues) {
-          queued();
-          toast.success("Sent to the Safe's queue");
-          return;
+          toast.success(
+            (onArbitrum ? owners : ethereumOwners.data)?.length
+              ? "Sent to the Safe's queue"
+              : "Submitted to the contract wallet"
+          );
+          return { walletHash: hash };
         }
         await confirmRegistration(client, hash, sent);
         toast.success(
@@ -304,11 +360,12 @@ export function useRegistration(deployment: PinnedDeployment) {
     );
   };
 
+  const [choosingSource, setChoosingSource] = useState(false);
   if (!pair) return { pair: null, draft } as const;
 
   const status = pairing?.status;
   const arbitrumIsWallet = draft.arbitrumIsOwn;
-  // "Not named back" and "Needs a signature per proposal" come from the Ethereum side's own claim,
+  // "Not named back" and the signature status come from the Ethereum side's own claim,
   // which any address can send. They show only when this wallet is that side; otherwise the pair is
   // half done.
   const badgeStatus =
@@ -325,7 +382,7 @@ export function useRegistration(deployment: PinnedDeployment) {
     draft.ownArbitrumCode.isSuccess &&
     !signsWithOwnKey(draft.ownArbitrumCode.data);
   const mode: "voter" | "holder" | "other" =
-    ethereumIsWallet && !contractHolder
+    ethereumIsWallet && (!contractHolder || choosingSource)
       ? "voter"
       : arbitrumIsWallet
         ? "holder"
@@ -387,6 +444,7 @@ export function useRegistration(deployment: PinnedDeployment) {
     badgeStatus,
     mode,
     inputOpen,
+    setChoosingSource,
     A,
     E,
     fmt,
@@ -399,8 +457,8 @@ export function useRegistration(deployment: PinnedDeployment) {
       pinCurrent,
       claimOn,
     },
-    safe: { owners, ownersLoading, ownersError, refetchOwners },
-    power: { votingPower, ownVotes, todayVotes },
+    safe: { ethereumOwners, owners, ownersLoading, ownersError, refetchOwners },
+    power: { votingPower, ownVotes, todayVotes, sourceHeld },
     todayInfo: {
       todayPairingError,
       refetchTodayPairing,

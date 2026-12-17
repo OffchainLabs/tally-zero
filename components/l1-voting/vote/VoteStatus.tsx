@@ -181,7 +181,7 @@ export function blockerCopy(
       if (namedSince)
         return {
           title: "Paired after this proposal's snapshot",
-          body: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} named ${voter} as its Ethereum address after this proposal's snapshot. The pairing counts from the next proposal, not this one.`,
+          body: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} named ${voter} as its Ethereum address after this proposal's snapshot. The pairing applies to later proposals, not this one.`,
         };
       const why = `${addressText(ctx.delegate, ctx.format)} is a contract, so it can't sign for ${voter}. On Arbitrum One it has to name ${voter} as its Ethereum address.`;
       return {
@@ -232,8 +232,7 @@ export type PairingNow = {
 /**
  * Before the snapshot locks, what this delegate and voter will need when voting opens. A contract
  * delegate can't sign, so its Arbitrum One claim has to name the voter in time for the snapshot;
- * the spec gives delegates 3 days from a proposal's creation. Past the snapshot block
- * (NOT_LOCKED), the snapshot's assertion is already fixed, so a pairing made now can't count.
+ * The first vote locks a checkpoint. Until then, advise allowing time for confirmation.
  */
 export function readinessCopy(
   pairing: PairingNow,
@@ -241,14 +240,26 @@ export function readinessCopy(
   code: "NOT_STARTED" | "NOT_LOCKED"
 ): { tone: "ok" | "warn"; text: string } {
   const voter = named(ctx.voter, ctx);
-  const tooLate =
-    "A pairing made now applies to later proposals, not this one.";
+  const beforeLock =
+    "The first vote locks the snapshot. A new pairing may not be confirmed in time.";
   // Read now, not at the snapshot: a claim made in the last few days may not count yet.
   if (pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, ctx.voter))
     return {
       tone: "ok",
-      text: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} names ${voter} as its Ethereum address now. This proposal's snapshot decides: a pairing takes ${PAIRING_WAIT} to count on Ethereum, so a newer one applies to later proposals.`,
+      text: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} names ${voter} as its Ethereum address now. The first vote locks the snapshot. A pairing usually takes ${PAIRING_WAIT} to count on Ethereum and must be included in that snapshot.`,
     };
+  if (pairing.arbitrumSigns && pairing.arbitrumNames) {
+    const other = addressText(pairing.arbitrumNames, ctx.format);
+    return {
+      tone: "warn",
+      text:
+        "On Arbitrum One this delegate names " +
+        other +
+        ". A signature can authorize " +
+        voter +
+        " instead only if confirmed first. Whichever wallet is confirmed first can use this power on every proposal sharing that snapshot.",
+    };
+  }
   if (pairing.arbitrumSigns && isAddressEqual(ctx.delegate, ctx.voter))
     return {
       tone: "ok",
@@ -257,10 +268,10 @@ export function readinessCopy(
   if (pairing.arbitrumSigns)
     return {
       tone: "ok",
-      text: `When voting opens, ${addressText(ctx.delegate, ctx.format)} signs a free message naming ${voter} for this proposal. ${
+      text: `When voting opens, ${addressText(ctx.delegate, ctx.format)} can sign a free message authorizing ${voter} for all proposals that share this snapshot. ${
         code === "NOT_LOCKED"
-          ? tooLate
-          : `Pairing the two addresses on Arbitrum One within ${PAIRING_WINDOW_DAYS} days of this proposal's creation makes that unnecessary.`
+          ? beforeLock
+          : `Pairing the two addresses on Arbitrum One within ${PAIRING_WINDOW_DAYS} days of this proposal's creation leaves time for confirmation before the first vote.`
       }`,
     };
   return {
@@ -271,8 +282,8 @@ export function readinessCopy(
         : ""
     }. ${
       code === "NOT_LOCKED"
-        ? tooLate
-        : `A pairing takes ${PAIRING_WAIT} to count on Ethereum (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed). Pair within ${PAIRING_WINDOW_DAYS} days of this proposal's creation, or this proposal won't count these votes.`
+        ? beforeLock
+        : `A pairing takes ${PAIRING_WAIT} to count on Ethereum (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed). Execute the Arbitrum One transaction within ${PAIRING_WINDOW_DAYS} days of this proposal's creation to allow time for confirmation.`
     }`,
   };
 }
@@ -302,8 +313,19 @@ export function Blocked({
   };
   const copy = blockerCopy(blocker, text);
   const early = blocker.code === "NOT_STARTED" || blocker.code === "NOT_LOCKED";
+  const ethereumOnly =
+    contractOnEthereum &&
+    pairing?.arbitrumSigns &&
+    isAddressEqual(ctx.delegate, ctx.voter);
   const readiness =
-    early && pairing ? readinessCopy(pairing, text, blocker.code) : null;
+    early && pairing
+      ? ethereumOnly
+        ? {
+            tone: "warn",
+            text: "This Ethereum contract cannot sign with a private key. Choose a voting power source on Arbitrum One that authorizes it for the snapshot.",
+          }
+        : readinessCopy(pairing, text, blocker.code)
+      : null;
   // A contract on Arbitrum One voting as itself is sent to a pair with itself only when it's a
   // contract on Ethereum too (a Safe on both chains). Else, opened with no pair, the page starts
   // from the connected contract and asks for the Ethereum side.
@@ -332,11 +354,16 @@ export function Blocked({
           }
         >
           <p>{readiness.text}</p>
-          {readiness.tone === "warn" && blocker.code === "NOT_STARTED" && (
-            <Button asChild size="sm" variant="outline">
-              <Link href={pairHref}>Pair on Arbitrum One</Link>
-            </Button>
-          )}
+          {readiness.tone === "warn" &&
+            (blocker.code === "NOT_STARTED" || contractOnEthereum) && (
+              <Button asChild size="sm" variant="outline">
+                <Link href={ethereumOnly ? REGISTRATION_PATH : pairHref}>
+                  {ethereumOnly
+                    ? "Choose a voting power source"
+                    : "Pair on Arbitrum One"}
+                </Link>
+              </Button>
+            )}
         </div>
       )}
       {copy.registration && (

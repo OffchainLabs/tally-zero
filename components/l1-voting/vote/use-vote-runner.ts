@@ -7,6 +7,7 @@ import {
   type Hex,
   isAddressEqual,
   type PublicClient,
+  recoverTypedDataAddress,
   WaitForTransactionReceiptTimeoutError,
 } from "viem";
 import { useSendTransaction, useSignTypedData, useWriteContract } from "wagmi";
@@ -27,6 +28,7 @@ import {
 import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 
+import { type PendingStep, readPending, savePending } from "./pending-step";
 import { blockerCopy } from "./VoteStatus";
 import {
   type ReadyVote,
@@ -71,14 +73,6 @@ class VoteBlockedError extends Error {
   }
 }
 
-/**
- * Transactions sent and not yet mined, keyed by chain, account, target and calldata (a vote by
- * chain, account, governor and proposal, whatever its choice). It lives outside the panel so that
- * a re-read after a slow receipt, or a panel mounted again, waits on the transaction already sent
- * instead of asking the wallet to send it again.
- */
-const unmined = new Map<string, { hash: Hex; data: Hex }>();
-
 /** "For", "Against" or "Abstain", from castVote calldata. */
 function choiceOf(data: Hex) {
   const { args } = decodeFunctionData({ abi: L1ArbitrumGovernorAbi, data });
@@ -105,6 +99,8 @@ type VoteRunOptions = {
   voterIsContract: boolean | undefined;
   authorizing: boolean;
   support: number;
+  refreshClaim: () => void;
+  verifyConsent: () => Promise<boolean>;
   read: (delegate: Address, voter: Address) => Promise<LaterVote>;
 };
 
@@ -120,9 +116,11 @@ export function useVoteRunner({
   voterIsContract,
   authorizing,
   support,
+  refreshClaim,
+  verifyConsent,
   read,
 }: VoteRunOptions) {
-  const { ensure } = useEnsureChain(chainId);
+  const { ensure, isWrongNetwork } = useEnsureChain(chainId);
   const { sendTransactionAsync } = useSendTransaction();
   const { signTypedDataAsync } = useSignTypedData();
   const { writeContractAsync } = useWriteContract();
@@ -135,13 +133,37 @@ export function useVoteRunner({
 
   const [authorized, setAuthorized] = useState(false);
 
-  // The step this panel sent to a contract wallet's queue, and the read it was built from. Keep
-  // reading until it runs; meanwhile Continue doesn't send it again, only "Send again" does.
-  const [queuedStep, setQueuedStep] = useState<{
-    kind: VoteStepKind;
-    from: ReadyVote | null;
-  } | null>(null);
-  const queued = queuedStep !== null;
+  // Votes are unique per proposal even if the source or choice changes.
+  const voteKey = [
+    "l1-vote",
+    chainId,
+    deployment?.governor,
+    proposalId,
+    address,
+  ]
+    .join(":")
+    .toLowerCase();
+  const pairKey = [voteKey, forDelegate, voter].join(":").toLowerCase();
+  const recover = () =>
+    forDelegate && voter
+      ? (!authorizing && readPending(voteKey)) || readPending(pairKey)
+      : null;
+  const [pending, setPending] = useState(recover);
+  const [queuedPlan, setQueuedPlan] = useState<ReadyVote | null>(null);
+  const queuedStep = pending?.queued
+    ? { kind: pending.kind, from: queuedPlan, support: pending.support }
+    : null;
+  const queued = !!queuedStep;
+  function remember(entry: PendingStep) {
+    savePending(entry.kind === "vote" ? voteKey : pairKey, entry);
+    setPending(entry);
+  }
+  function forget(entry: PendingStep) {
+    const key = entry.kind === "vote" ? voteKey : pairKey;
+    if (readPending(key)?.hash === entry.hash) savePending(key, null);
+    setPending(null);
+    setQueuedPlan(null);
+  }
   // Kept across runs for one chain, account, delegate and voter: the next run's first read can
   // still predate what the last run mined.
   const seen = useRef<{
@@ -165,12 +187,18 @@ export function useVoteRunner({
 
   // A step queued, and the rows shown, for one delegate and voter say nothing about another pair:
   // a new pair starts with none.
-  const runFor = forDelegate && voter ? `${forDelegate}:${voter}` : null;
+  const runFor = forDelegate && voter ? pairKey : null;
   const [runShownFor, setRunShownFor] = useState(runFor);
   if (runFor && runFor !== runShownFor) {
     setRunShownFor(runFor);
-    setQueuedStep(null);
-    setRows([]);
+    const restored = recover();
+    setPending(restored);
+    setQueuedPlan(null);
+    setRows(
+      restored?.queued ? [{ kind: restored.kind, status: "queued" }] : []
+    );
+    setAuthorized(false);
+    setVoteTx(null);
     setPlan(null);
   }
 
@@ -181,6 +209,8 @@ export function useVoteRunner({
     const delegate = forDelegate;
     // A contract wallet queues each step; the run sends one and then waits for the chain.
     const queues = !!voterIsContract;
+    if (queues && isWrongNetwork) return;
+    const choice = queuedStep?.kind === "vote" ? queuedStep.support : support;
     setRunning(true);
     setVoteTx(null);
     // The step being sent now, for a contract wallet's queue.
@@ -199,7 +229,7 @@ export function useVoteRunner({
           (a, b) => STEP_ORDER.indexOf(a.kind) - STEP_ORDER.indexOf(b.kind)
         );
       });
-    const scope = [chainId, address, delegate, voter].join(":").toLowerCase();
+    const scope = pairKey;
     if (seen.current?.scope !== scope)
       seen.current = { scope, minedAt: BigInt(0), mined: new Map() };
     const history = seen.current;
@@ -222,9 +252,8 @@ export function useVoteRunner({
         await new Promise((r) => setTimeout(r, STALE_READ_DELAY_MS));
       }
     };
-    // Send once per chain, account, target and calldata (or the given key), and wait for the
-    // receipt. After a wait that timed out the transaction may still be pending, so the hash is
-    // kept and waited on again. Returns the hash, and the calldata of the transaction waited on.
+    // Within this run only, reuse a mined step if the next read still predates it.
+    // Across runs, recover the pending wallet request before preparing any calldata.
     const sendOnce = async (
       tx: EncodedTx,
       send: () => Promise<Hex>,
@@ -233,42 +262,50 @@ export function useVoteRunner({
     ) => {
       const done = mined.get(key);
       if (done) return done;
+      if (!sending || sending.kind === "sign") throw new RunCancelledError();
+      const kind = sending.kind;
       if (queues) {
-        // Continue never sends a step that waits in the queue; "Send again" sends only that one.
-        const waiting = !!queuedStep && queuedStep.kind === sending?.kind;
-        if (waiting !== resend) throw new QueuedInWalletError(false);
-        // A Safe answers with its own safeTxHash: nothing to wait on here.
+        const existing = recover();
+        const waiting = !!existing?.queued && existing.kind === kind;
+        if (
+          existing &&
+          (!existing.queued ||
+            (existing.kind === "vote" && existing.support !== choice))
+        ) {
+          setPending(existing);
+          throw new QueuedInWalletError(false);
+        }
+        if (
+          waiting !== resend ||
+          (queuedStep?.kind === "vote" && kind !== "vote")
+        )
+          throw new QueuedInWalletError(false);
         live();
-        await send();
+        const hash = await send();
+        remember({ kind, hash, queued: true, support: choice });
         throw new QueuedInWalletError(true);
       }
-      const pending = unmined.get(key);
-      const data = pending?.data ?? tx.data;
-      let hash = pending?.hash;
-      if (!hash) {
-        live();
-        hash = await send();
-        unmined.set(key, { hash, data });
-      }
+      live();
+      const hash = await send();
+      const entry = { kind, hash, queued: false, support: choice };
+      remember(entry);
       onSent(hash);
       live();
-      try {
-        const receipt = await waitForSentTx(l1, hash, (block) => {
-          unmined.delete(key);
-          if (block > history.minedAt) history.minedAt = block;
-          live();
-        });
-        if (receipt.status !== "success")
-          throw new Error("The transaction failed on Ethereum.");
-        const minedTx = { hash: receipt.transactionHash, data };
-        mined.set(key, minedTx);
-        return minedTx;
-      } catch (error) {
-        if (!(error instanceof WaitForTransactionReceiptTimeoutError))
-          unmined.delete(key);
-        throw error;
-      }
+      const receipt = await wait(entry);
+      const minedTx = { hash: receipt.transactionHash, data: tx.data };
+      mined.set(key, minedTx);
+      return minedTx;
     };
+    async function wait(entry: PendingStep) {
+      const receipt = await waitForSentTx(l1!, entry.hash, (block) => {
+        forget(entry);
+        if (block > history.minedAt) history.minedAt = block;
+        live();
+      });
+      if (receipt.status !== "success")
+        throw new Error("The transaction failed on Ethereum.");
+      return receipt;
+    }
     // The choice of the vote sent or waited on, once the run gets to the vote.
     let voteChoice: string | null = null;
     // The delegate's signed claim, for the assertion it was signed over.
@@ -333,6 +370,41 @@ export function useVoteRunner({
     };
 
     try {
+      // Resolve a previous transaction before building any new signature or prompt.
+      const previous = recover();
+      if (previous && !previous.queued) {
+        const earlier = SUPPORT.find(
+          (s) => s.value === previous.support
+        )!.label;
+        if (previous.kind === "vote") {
+          voteChoice = earlier;
+          if (previous.support !== support)
+            toast.info(
+              "Your " +
+                earlier +
+                " vote is still pending on Ethereum. Waiting for it instead of sending another.",
+              { id: "l1-vote" }
+            );
+        }
+        setRow(previous.kind, "confirming", previous.hash);
+        const receipt = await wait(previous);
+        if (previous.kind === "vote") {
+          const observed = await fresh();
+          if (
+            observed.status !== "blocked" ||
+            observed.blocker.code !== "ALREADY_VOTED"
+          )
+            throw new VoteBlockedError(
+              "The transaction was mined, but the governor has not confirmed this vote yet. Check the transaction before trying again."
+            );
+          if (previous.support === support) setVoteTx(receipt.transactionHash);
+          toast.success("Your " + earlier + " vote is recorded on Ethereum", {
+            id: "l1-vote",
+          });
+          return;
+        }
+      }
+      live();
       await ensure();
       let v = await fresh();
       if (v.status === "ready") {
@@ -350,6 +422,12 @@ export function useVoteRunner({
               connected: address,
             }).body
           );
+        if (!authorizing && v.l1Claim?.replaces) {
+          refreshClaim();
+          throw new VoteBlockedError(
+            "The Ethereum voting power source changed. Review the updated pairing before voting. Change it on the registration page."
+          );
+        }
         if (round >= MAX_ROUNDS)
           throw new Error(
             "Ethereum still lists a step as missing after it was mined. Try again in a minute."
@@ -361,18 +439,31 @@ export function useVoteRunner({
             throw new VoteBlockedError(
               `${shortenAddress(delegate)} has to sign for ${shortenAddress(voter)} on this proposal. Send ${shortenAddress(delegate)} the signing link from this panel.`
             );
+          if (authorizing && !(await verifyConsent()))
+            throw new VoteBlockedError(
+              "The current pairing changed or could not be checked. Review it before signing."
+            );
           setRow("sign", "wallet");
           live();
           // Built here from the pinned mirror, the locked assertion and the voting address.
+          const claim = claimTypedData(
+            deployment.l1ChainId,
+            deployment.stateMirror,
+            v.assertionHash,
+            voter
+          );
           const value = await signTypedDataAsync({
-            ...claimTypedData(
-              deployment.l1ChainId,
-              deployment.stateMirror,
-              v.assertionHash,
-              voter
-            ),
+            ...claim,
             account: address,
           });
+          const recovered = await recoverTypedDataAddress({
+            ...claim,
+            signature: value,
+          }).catch(() => null);
+          if (!recovered || !isAddressEqual(recovered, address))
+            throw new VoteBlockedError(
+              "This signature does not match the delegate’s own key. A smart wallet must register on Arbitrum One before voting."
+            );
           signed.current = { assertionHash: v.assertionHash, value };
           setRow("sign", "done");
           live();
@@ -407,7 +498,7 @@ export function useVoteRunner({
       }
 
       // The pinned governor, this page's proposal, the voter's choice.
-      const args = [BigInt(proposalId), support] as const;
+      const args = [BigInt(proposalId), choice] as const;
       const castVote = {
         to: deployment.governor,
         data: encodeFunctionData({
@@ -416,18 +507,7 @@ export function useVoteRunner({
           args,
         }),
       };
-      // One vote per proposal: after a wait that timed out, a click with another choice waits on
-      // the vote already sent instead of sending a second one.
-      const voteKey = [chainId, address, deployment.governor, proposalId]
-        .join(":")
-        .toLowerCase();
-      const pendingVote = unmined.get(voteKey);
-      voteChoice = choiceOf(pendingVote?.data ?? castVote.data);
-      if (pendingVote && pendingVote.data !== castVote.data)
-        toast.info(
-          `Your ${voteChoice} vote is still pending on Ethereum. Waiting for it instead of sending another.`,
-          { id: "l1-vote" }
-        );
+      voteChoice = choiceOf(castVote.data);
       sending = { kind: "vote", from: v.status === "ready" ? v : null };
       setRow("vote", "wallet");
       const sent = await sendOnce(
@@ -469,7 +549,7 @@ export function useVoteRunner({
               : r
           )
         );
-        if (error.sent) setQueuedStep(sending);
+        if (error.sent) setQueuedPlan(sending?.from ?? null);
         else
           toast.info(
             resend
@@ -513,6 +593,11 @@ export function useVoteRunner({
     authorized,
     queuedStep,
     queued,
+    wrongContractNetwork: !!voterIsContract && !!isWrongNetwork,
+    pending: !pending?.queued ? pending : null,
+    forgetPending: () => {
+      if (pending && !running) forget(pending);
+    },
     runVote,
     cancelAuthorization,
   };

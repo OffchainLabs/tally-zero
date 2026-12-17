@@ -39,6 +39,7 @@ import {
   snapshotLockExplanation,
 } from "@/lib/l1-proposal";
 import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
+import { readErrorText } from "@/lib/l1-voting/read-error";
 import {
   DEPLOYMENT_CHECK_FAILED,
   DeploymentCheckError,
@@ -110,7 +111,7 @@ export function L1ProposalPage({
       <div className="space-y-3">
         <ProposalPageError
           title="Failed to load proposal"
-          message={`Couldn't check the L1 voting contracts on Ethereum: ${deploymentError.message}`}
+          message={`Couldn't check the L1 voting contracts on Ethereum: ${readErrorText(deploymentError)}`}
         />
         <Button variant="outline" onClick={() => void refetchDeployment()}>
           Try again
@@ -177,6 +178,10 @@ function L1ProposalPageBody({
   );
   // No check runs without a pinned deployment.
   const checking = !!deployment && verification.isPending;
+  // The range advice below reads the full message; what the page prints is the short form.
+  const verifyError = verification.isError
+    ? readErrorText(verification.error)
+    : null;
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
   // vote panel uses the indexer only to suggest delegates, so a delegate can vote while it is down.
@@ -186,7 +191,7 @@ function L1ProposalPageBody({
     indexerError: error,
     onChain,
     verified: verification.data?.proposal,
-    verifyError: verification.isError ? verification.error.message : null,
+    verifyError,
   });
   if (!view) {
     if (isLoading || (deployment && verification.isPending))
@@ -194,6 +199,22 @@ function L1ProposalPageBody({
     if (error)
       return (
         <ProposalPageError title="Failed to load proposal" message={error} />
+      );
+    // Only a scan that found no event means not found; a failed read can be tried again.
+    if (
+      verification.isError &&
+      !(verification.error instanceof ProposalNotFoundError)
+    )
+      return (
+        <div className="space-y-3">
+          <ProposalPageError
+            title="Failed to load proposal"
+            message={`Couldn't read this proposal from Ethereum: ${verifyError}`}
+          />
+          <Button variant="outline" onClick={() => void verification.refetch()}>
+            Try again
+          </Button>
+        </div>
       );
     return (
       <ProposalPageError
@@ -288,8 +309,7 @@ function L1ProposalPageBody({
               data-testid="l1-proposal-unverified"
               className="text-sm text-destructive"
             >
-              Could not confirm this proposal on Ethereum:{" "}
-              {verification.error.message}
+              Could not confirm this proposal on Ethereum: {verifyError}
               {isDevMode && isLogRangeCap(verification.error) ? (
                 <span className="block text-muted-foreground">
                   If your Ethereum RPC limits log ranges, lower the L1 block
@@ -297,6 +317,15 @@ function L1ProposalPageBody({
                 </span>
               ) : null}
             </p>
+          ) : null}
+          {/* A failed check stays failed for the session, and voting with it, until checked again. */}
+          {verification.isError ? (
+            <Button
+              variant="outline"
+              onClick={() => void verification.refetch()}
+            >
+              Try again
+            </Button>
           ) : null}
         </div>
       </div>
@@ -328,7 +357,10 @@ function L1ProposalPageBody({
           >
             <TabsList className="w-full justify-start">
               <TabsTrigger value="description">Description</TabsTrigger>
-              <TabsTrigger value="actions">Actions</TabsTrigger>
+              {/* The actions are read by the Ethereum check, which needs a pinned deployment. */}
+              {deployment ? (
+                <TabsTrigger value="actions">Actions</TabsTrigger>
+              ) : null}
               <TabsTrigger value="stages">Lifecycle</TabsTrigger>
               <TabsTrigger value="voters">Voters</TabsTrigger>
             </TabsList>
@@ -349,9 +381,7 @@ function L1ProposalPageBody({
               <div className="glass-subtle backdrop-blur rounded-lg p-4">
                 <L1ProposalActions
                   actions={verification.data?.actions ?? null}
-                  error={
-                    verification.isError ? verification.error.message : null
-                  }
+                  error={verifyError}
                 />
               </div>
             </TabsContent>

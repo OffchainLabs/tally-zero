@@ -20,8 +20,8 @@ vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: mocks.useL1VotingDeployment,
 }));
 
-vi.mock("@/lib/l1-voting/deployment", async (importActual) => ({
-  ...(await importActual<typeof import("@/lib/l1-voting/deployment")>()),
+vi.mock("@/lib/l1-voting/pins", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/l1-voting/pins")>()),
   knownDeployment: mocks.knownDeployment,
 }));
 

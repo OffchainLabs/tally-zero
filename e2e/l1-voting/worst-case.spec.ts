@@ -16,6 +16,11 @@
  */
 import { type Page, expect, test } from "@playwright/test";
 
+import { createPublicClient, getAddress, http } from "viem";
+
+import { L1ArbitrumGovernorAbi } from "../../data/abis/L1ArbitrumGovernorAbi";
+import { L2StateMirrorAbi } from "../../data/abis/L2StateMirrorAbi";
+import { resolveDeployment } from "../../lib/l1-voting/deployment";
 import { DEV_WALLETS } from "../fixtures/wallets";
 import { recordedPage, saveVideos } from "./recording";
 import { pairWithNamer } from "./registration-page";
@@ -26,6 +31,7 @@ import {
   INDEXER,
   INDEXER_REPO,
   L1_CHAIN,
+  L1_RPC,
   scenario,
   scenarioState,
   setIndexerL1Rpc,
@@ -200,11 +206,31 @@ test("6. the first vote is cast by script with Arbitrum down, and locks the snap
     return row.snapshotLocked && votes.length >= 1 ? { row, votes } : null;
   });
   expect(p.votes[0].delegate).toBe(DEV_WALLETS.second.address.toLowerCase());
-  // Locked to the stalled assertion: voting carried on with the last confirmed state.
-  const plan = await api(
-    `/api/l1-voting/vote-plan/${id}?delegate=${TEST_SAFE}&l1Voter=${safeVoter.address}`
-  );
-  expect(plan.assertionHash).toBe(state.stalledAssertion);
+  // Check the lock independently of the indexer, at a single Ethereum block.
+  if (!L1_RPC) throw new Error("Set ARBITRUM_TESTNODE_L1_RPC_URL");
+  const l1 = createPublicClient({ transport: http(L1_RPC) });
+  const governor = getAddress(deployment.governor);
+  const { stateMirror } = await resolveDeployment(l1, governor);
+  const blockNumber = await l1.getBlockNumber();
+  const proposal = {
+    address: governor,
+    abi: L1ArbitrumGovernorAbi,
+    args: [BigInt(id)],
+    blockNumber,
+  } as const;
+  const [locked, snapshot] = await Promise.all([
+    l1.readContract({ ...proposal, functionName: "proposalSnapshotLocked" }),
+    l1.readContract({ ...proposal, functionName: "proposalSnapshot" }),
+  ]);
+  expect(locked).toBe(true);
+  const assertionHash = await l1.readContract({
+    address: stateMirror,
+    abi: L2StateMirrorAbi,
+    functionName: "getAssertionHashAt",
+    args: [snapshot],
+    blockNumber,
+  });
+  expect(assertionHash).toBe(state.stalledAssertion);
   const page = await recordedPage(browser, null, proposalPath(id));
   await page.getByRole("tab", { name: "Voters" }).click({ timeout: 120_000 });
   await expect(page.getByTestId("l1-proposal-voters")).toContainText(

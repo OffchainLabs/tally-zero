@@ -205,8 +205,8 @@ const getProof = vi.fn(
       return {
         accountProof: [],
         storageProof: [
-          { value: chain.checkpoints, proof: ["0x01"] },
-          { value: chain.lastCheckpoint, proof: ["0x02"] },
+          { key: storageKeys[0], value: chain.checkpoints, proof: ["0x01"] },
+          { key: storageKeys[1], value: chain.lastCheckpoint, proof: ["0x02"] },
         ],
       };
     }
@@ -219,6 +219,7 @@ const getProof = vi.fn(
         accountProof: [],
         storageProof: [
           {
+            key: storageKeys[0],
             value: chain.l2Claim ? BigInt(chain.l2Claim) : BigInt(0),
             proof: ["0x03"],
           },
@@ -313,6 +314,29 @@ describe("readLaterVote: when voting can't go ahead", () => {
     chain.deadline = BigInt(99);
     expect(await read()).toMatchObject({
       blocker: { code: "CLOSED", state: ENDED_UNLOCKED },
+    });
+  });
+
+  it("keeps a state() error on a locked proposal a failed read, not an ended vote", async () => {
+    // The lock proved quorum()'s inputs, so the governor's state() does not revert for it. viem
+    // files an RPC's -32603 internal error as this same revert error.
+    Object.assign(chain, { stateReverts: true, locked: true });
+    await expect(read(DELEGATE, VOTER)).rejects.toBeInstanceOf(
+      ContractFunctionRevertedError
+    );
+    chain.deadline = BigInt(99);
+    await expect(read(DELEGATE, VOTER)).rejects.toBeInstanceOf(
+      ContractFunctionRevertedError
+    );
+  });
+
+  it("keeps a proof answer without the requested entries a failed Arbitrum read", async () => {
+    getProof.mockImplementationOnce(async () => ({
+      accountProof: [],
+      storageProof: [],
+    }));
+    expect(await read()).toMatchObject({
+      blocker: { code: "L2_UNREADABLE", l2Block: L2_BLOCK },
     });
   });
 
@@ -508,12 +532,10 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
     });
   });
 
-  it("still blocks when the claim as it stands now can't be read", async () => {
+  it("reports a failed read when the claim as it stands now can't be read", async () => {
     chain.delegateCode = "0x6080";
     chain.l2ClaimNow = undefined;
-    expect(await read(DELEGATE, VOTER)).toMatchObject({
-      blocker: { code: "NEEDS_L2_CLAIM", claimedNow: null },
-    });
+    await expect(read(DELEGATE, VOTER)).rejects.toThrow("fetch failed");
   });
 
   it("reports what is already proven for this snapshot", async () => {
