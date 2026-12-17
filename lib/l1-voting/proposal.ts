@@ -7,13 +7,17 @@
 
 import {
   type Address,
+  type ByteArray,
+  decodeAbiParameters,
   decodeFunctionData,
   encodeAbiParameters,
   type Hex,
+  hexToBytes,
   keccak256,
   parseAbi,
+  parseAbiParameters,
   type PublicClient,
-  toBytes,
+  stringToBytes,
 } from "viem";
 
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
@@ -47,12 +51,21 @@ export async function scanBack<T>(
   const one = BigInt(1);
   const span = chunk < one ? one : chunk;
   const floor = range.floor < zero ? zero : range.floor;
-  for (let to = range.head; to >= floor; ) {
-    const from = to - (span - one) > floor ? to - (span - one) : floor;
-    const found = (await query(from, to)).at(-1);
-    if (found !== undefined) return found;
-    if (from === floor) return undefined;
-    to = from - one;
+  // Limit concurrent eth_getLogs requests and always prefer the newest window.
+  // A failure in an older speculative window must not hide a newer match.
+  let to = range.head;
+  while (to >= floor) {
+    const batch: Promise<readonly T[]>[] = [];
+    while (to >= floor && batch.length < 2) {
+      const from = to - (span - one) > floor ? to - (span - one) : floor;
+      batch.push(query(from, to));
+      to = from - one;
+    }
+    for (const result of await Promise.allSettled(batch)) {
+      if (result.status === "rejected") throw result.reason;
+      const found = result.value.at(-1);
+      if (found !== undefined) return found;
+    }
   }
   return undefined;
 }
@@ -74,13 +87,18 @@ export class ProposalNotFoundError extends Error {
   }
 }
 
-/** OpenZeppelin Governor.hashProposal. */
+/**
+ * OpenZeppelin Governor.hashProposal. A string description is hashed as its UTF-8 bytes, also
+ * when it looks like hex; bytes are hashed as given.
+ */
 export function hashProposal(
   targets: readonly Address[],
   values: readonly bigint[],
   calldatas: readonly Hex[],
-  description: string
+  description: string | ByteArray
 ): bigint {
+  const descriptionBytes =
+    typeof description === "string" ? stringToBytes(description) : description;
   return BigInt(
     keccak256(
       encodeAbiParameters(
@@ -90,11 +108,18 @@ export function hashProposal(
           { type: "bytes[]" },
           { type: "bytes32" },
         ],
-        [targets, values, calldatas, keccak256(toBytes(description))]
+        [targets, values, calldatas, keccak256(descriptionBytes)]
       )
     )
   );
 }
+
+// ProposalCreated's data (no field is indexed) with the description read as bytes. The governor
+// hashes the description's bytes, and viem's string decode replaces bytes that are not UTF-8 and
+// drops leading zero bytes.
+const PROPOSAL_CREATED_DATA = parseAbiParameters(
+  "uint256, address, address[], uint256[], string[], bytes[], uint256, uint256, bytes"
+);
 
 /**
  * Whether the governor has a proposal with this id: its snapshot block is 0 for an unknown one.
@@ -177,8 +202,38 @@ export async function verifyProposal(
       deployment.governor,
       hintAboveHead
     );
+  // If the indexer had no usable hint, the governor's original voting schedule
+  // often gives the exact creation block. Settings or deadlines may have
+  // changed, so a miss still falls back to the bounded log scan.
+  let derived;
+  if (!hinted) {
+    const governor = {
+      address: deployment.governor,
+      abi: L1ArbitrumGovernorAbi,
+    } as const;
+    const estimate = await Promise.all([
+      l1.readContract({
+        ...governor,
+        functionName: "proposalDeadline",
+        args: [proposalId],
+      }),
+      l1.readContract({ ...governor, functionName: "votingPeriod" }),
+      l1.readContract({ ...governor, functionName: "votingDelay" }),
+    ])
+      .then(([deadline, period, delay]) => deadline - period - delay)
+      .catch(() => null);
+    if (
+      estimate !== null &&
+      estimate !== hint &&
+      estimate >= deployment.governorDeployBlock &&
+      estimate <= head
+    ) {
+      derived = (await created(estimate, estimate)).at(-1);
+    }
+  }
   const log =
     hinted ??
+    derived ??
     (await scanBack(
       { head, floor: deployment.governorDeployBlock },
       scan.chunk,
@@ -199,7 +254,16 @@ export async function verifyProposal(
     startBlock,
     endBlock,
   } = log.args;
-  const recomputed = hashProposal(targets, values, calldatas, description);
+  const descriptionBytes = decodeAbiParameters(
+    PROPOSAL_CREATED_DATA,
+    log.data
+  )[8];
+  const recomputed = hashProposal(
+    targets,
+    values,
+    calldatas,
+    hexToBytes(descriptionBytes)
+  );
   if (recomputed !== proposalId)
     throw new Error(
       `ProposalCreated for ${proposalId} hashes to ${recomputed}: the RPC's log is not genuine`
