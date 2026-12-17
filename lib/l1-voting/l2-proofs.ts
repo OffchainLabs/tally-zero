@@ -33,8 +33,9 @@ export function arraySlot(slot: bigint, index: bigint): bigint {
 }
 
 /**
- * The value can't be proven because it is zero: the mirror's trie verifies inclusion only, so an
- * empty slot (no voting power, no claim) is not provable. Any other failure is the RPC's.
+ * The value is zero, so no proof is built. The mirror's trie verifies inclusion only, so an empty
+ * slot (no checkpoints, no claim) is not provable. A last checkpoint worth zero is provable, but it
+ * carries no voting power. Any other failure is the RPC's.
  */
 export class UnprovableError extends Error {
   constructor(message: string) {
@@ -44,6 +45,26 @@ export class UnprovableError extends Error {
 }
 
 const slotHex = (slot: bigint) => toHex(slot, { size: 32 });
+
+/**
+ * The answer's entry for `slot`, matched by key. An answer without one is a failed read (a plain
+ * Error), not an empty slot.
+ */
+function entryFor(
+  storageProof: readonly { key: Hex; value: bigint; proof: Hex[] }[],
+  slot: bigint,
+  address: Address,
+  blockNumber: bigint
+) {
+  const entry = storageProof.find(
+    (e) => typeof e.key === "string" && BigInt(e.key) === slot
+  );
+  if (!entry)
+    throw new Error(
+      `the Arbitrum RPC's proof of ${address} at block ${blockNumber} has no entry for slot ${slotHex(slot)}`
+    );
+  return entry;
+}
 
 /** An account proof (no storage keys), for a contract's storage root. */
 export async function getAccountProof(
@@ -67,8 +88,8 @@ export async function getStorageProof(
     storageKeys: [slotHex(slot)],
     blockNumber,
   });
-  const entry = proof.storageProof[0];
-  if (!entry || entry.value === BigInt(0))
+  const entry = entryFor(proof.storageProof, slot, address, blockNumber);
+  if (entry.value === BigInt(0))
     throw new UnprovableError(
       `slot ${slotHex(slot)} of ${address} is empty at Arbitrum block ${blockNumber}`
     );
@@ -78,8 +99,9 @@ export async function getStorageProof(
 /**
  * Proofs of an OpenZeppelin checkpoints array's length slot and its last element, as
  * L2StateMirror._proveLastCheckpoint takes them, with the last checkpoint's value (the high 224
- * bits; the low 32 are its block). Throws UnprovableError when the array is empty or the value is
- * zero, which the mirror treats as unproven.
+ * bits; the low 32 are its block). Throws UnprovableError when the array is empty, which the mirror
+ * can't prove, or when the value is zero. The mirror can store a proven zero (readLaterVote handles
+ * one that is already on chain), but there is nothing to vote with, so no proof is built for it.
  */
 export async function getCheckpointProofs(
   l2: PublicClient,
@@ -104,9 +126,15 @@ export async function getCheckpointProofs(
     storageKeys: [slotHex(arraySlotKey), slotHex(last)],
     blockNumber,
   });
-  const [lengthEntry, lastEntry] = proof.storageProof;
-  const value = (lastEntry?.value ?? BigInt(0)) >> BigInt(32);
-  if (!lengthEntry || !lastEntry || value === BigInt(0))
+  const lengthEntry = entryFor(
+    proof.storageProof,
+    arraySlotKey,
+    address,
+    blockNumber
+  );
+  const lastEntry = entryFor(proof.storageProof, last, address, blockNumber);
+  const value = lastEntry.value >> BigInt(32);
+  if (value === BigInt(0))
     throw new UnprovableError(
       `the last checkpoint at slot ${slotHex(last)} of ${address} is zero at Arbitrum block ${blockNumber}`
     );

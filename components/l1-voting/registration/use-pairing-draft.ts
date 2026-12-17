@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import {
+  type Address,
+  getAddress,
+  isAddress,
+  isAddressEqual,
+  zeroAddress,
+} from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 
 import { l1VotingChainId, l2ChainId } from "@/config/chains";
@@ -11,10 +17,21 @@ import {
   useClaim,
   useL1Pairing,
 } from "@/hooks/use-l1-pairing";
-import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
+import {
+  type PairingMethod,
+  registrationHref,
+  registrationPlan,
+  signsWithOwnKey,
+} from "@/lib/l1-voting/pairing";
 import { type PinnedDeployment } from "@/lib/l1-voting/trust";
 
-type Pair = { arbitrum: string; ethereum: string };
+export type Pair = {
+  arbitrum: string;
+  ethereum: string;
+  method?: PairingMethod;
+};
+const validMethod = (value: unknown) =>
+  value === "register" || value === "signature" ? value : undefined;
 /** A pair kept in the session. `fromLink`: it came from a link and hasn't been edited since. */
 type Draft = Pair & { fromLink?: true };
 
@@ -29,52 +46,71 @@ export const NAMED_THIS_WALLET = "Names this wallet on Arbitrum One";
 const asAddress = (value: string | null | undefined): Address | null =>
   value && isAddress(value) ? getAddress(value) : null;
 // The pair being set up survives a wallet switch: pairing always needs both wallets.
-function loadDraft(): Draft | null {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT);
-    const parsed = raw ? (JSON.parse(raw) as Partial<Draft>) : null;
-    // Each side is empty (still to fill in) or an address; anything else is a stale or edited
-    // entry, and the page falls back to the wallet's own pair.
-    const side = (value: unknown) =>
-      typeof value === "string" && (value === "" || isAddress(value));
-    return parsed && side(parsed.arbitrum) && side(parsed.ethereum)
-      ? {
-          arbitrum: parsed.arbitrum!,
-          ethereum: parsed.ethereum!,
-          ...(parsed.fromLink === true && { fromLink: true }),
-        }
-      : null;
-  } catch {
-    return null;
+type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export const PairingSession = createContext<{
+  storage: DraftStorage;
+  connect: (address: Address, side: Side) => void;
+} | null>(null);
+
+function draftStore(storage?: DraftStorage) {
+  function loadDraft(): Draft | null {
+    try {
+      const raw = (storage ?? sessionStorage).getItem(
+        STORAGE_KEYS.L1_PAIRING_DRAFT
+      );
+      const parsed = raw ? (JSON.parse(raw) as Partial<Draft>) : null;
+      // Each side is empty (still to fill in) or an address; anything else is a stale or edited
+      // entry, and the page falls back to the wallet's own pair.
+      const side = (value: unknown) =>
+        typeof value === "string" && (value === "" || isAddress(value));
+      return parsed && side(parsed.arbitrum) && side(parsed.ethereum)
+        ? {
+            arbitrum: parsed.arbitrum!,
+            ethereum: parsed.ethereum!,
+            method: validMethod(parsed.method),
+            ...(parsed.fromLink === true && { fromLink: true }),
+          }
+        : null;
+    } catch {
+      return null;
+    }
   }
-}
-function saveDraft(pair: Pair, fromLink = false) {
-  const draft: Draft = {
-    arbitrum: pair.arbitrum,
-    ethereum: pair.ethereum,
-    ...(fromLink && { fromLink: true }),
-  };
-  try {
-    sessionStorage.setItem(
-      STORAGE_KEYS.L1_PAIRING_DRAFT,
-      JSON.stringify(draft)
-    );
-  } catch {
-    // Private mode or storage full: the pair just isn't remembered.
+  function saveDraft(pair: Pair, fromLink = false) {
+    const draft: Draft = {
+      arbitrum: pair.arbitrum,
+      ethereum: pair.ethereum,
+      method: pair.method,
+      ...(fromLink && { fromLink: true }),
+    };
+    try {
+      (storage ?? sessionStorage).setItem(
+        STORAGE_KEYS.L1_PAIRING_DRAFT,
+        JSON.stringify(draft)
+      );
+    } catch {
+      // Private mode or storage full: the pair just isn't remembered.
+    }
   }
-}
-function clearDraft() {
-  try {
-    sessionStorage.removeItem(STORAGE_KEYS.L1_PAIRING_DRAFT);
-  } catch {
-    // Nothing to clear.
+  function clearDraft() {
+    try {
+      (storage ?? sessionStorage).removeItem(STORAGE_KEYS.L1_PAIRING_DRAFT);
+    } catch {
+      // Nothing to clear.
+    }
   }
+
+  return { loadDraft, saveDraft, clearDraft };
 }
 
 export type Side = "arbitrum" | "ethereum";
 
 /** Read the wallet's own claims and keep the chosen pair across the switch to the second wallet. */
 export function usePairingDraft(deployment: PinnedDeployment) {
+  const session = useContext(PairingSession);
+  const { loadDraft, saveDraft, clearDraft } = useMemo(
+    () => draftStore(session?.storage),
+    [session?.storage]
+  );
   const { address: connected } = useAccount();
   const address = connected!;
 
@@ -107,6 +143,7 @@ export function usePairingDraft(deployment: PinnedDeployment) {
       ? {
           arbitrum: arbitrumParam ?? address,
           ethereum: ethereumParam ?? address,
+          method: validMethod(params.get("method")),
         }
       : null;
   });
@@ -142,12 +179,15 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   // the effect below, and a pair already paired has cleared the draft by then.
   useEffect(() => {
     if (linkPair) saveDraft(linkPair, true);
-  }, [linkPair]);
+  }, [linkPair, saveDraft]);
   useEffect(() => {
-    if (!linkPair) return;
+    // linkPair survives the navigation. Replacing an already clean URL would trigger it again.
+    if (!linkPair || (!params.has("arbitrum") && !params.has("ethereum")))
+      return;
     const rest = new URLSearchParams(params.toString());
     rest.delete("arbitrum");
     rest.delete("ethereum");
+    if (linkPair.method) rest.delete("method");
     const query = rest.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, {
       scroll: false,
@@ -161,7 +201,11 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   const defaultPair = useMemo((): Pair | null => {
     // A failed read is unknown, not "no claim": defaulting to {wallet, wallet} would show a paired
     // delegate a fresh "same" pair.
-    if (!settled || ownEthereumSide.isError || ownArbitrumSide.isError)
+    if (
+      !settled ||
+      ownEthereumSide.data === undefined ||
+      ownArbitrumSide.data === undefined
+    )
       return null;
     const onEthereum = ownEthereumSide.data;
     const onArbitrum = ownArbitrumSide.data;
@@ -175,8 +219,6 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     return { arbitrum: address, ethereum: address };
   }, [
     settled,
-    ownEthereumSide.isError,
-    ownArbitrumSide.isError,
     ownEthereumSide.data,
     ownArbitrumSide.data,
     ownArbitrumCode.isError,
@@ -185,31 +227,37 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   ]);
   const restored = draftHasWallet ? draft : null;
   const chosenPair = userPair ?? restored ?? defaultPair;
-  // For a wallet with its own key, the wallet on both sides means "votes with its own voting
-  // power". A contract on Arbitrum One pairs with itself only where its address has code on
-  // Ethereum too, by naming itself on both chains. With no code there, its Ethereum side is still
-  // to choose. A failed read is unknown, and the pair stays as chosen.
+  // The same address is the usual path for an EOA. A contract deployed on
+  // just one chain needs a counterpart on the other chain, including when
+  // the proposed pair came from a link. A failed code read is inconclusive.
   const bothWallet =
     !!chosenPair &&
     [chosenPair.arbitrum, chosenPair.ethereum].every(
       (side) => isAddress(side) && isAddressEqual(side, address)
     );
-  const contractOnArbitrum =
-    !ownArbitrumCode.isError && !signsWithOwnKey(ownArbitrumCode.data);
-  const pair: Pair | null = !bothWallet
-    ? chosenPair
-    : ownArbitrumCode.isPending ||
-        (contractOnArbitrum && ownEthereumCode.isPending)
-      ? null
-      : contractOnArbitrum &&
-          ownEthereumCode.isSuccess &&
-          signsWithOwnKey(ownEthereumCode.data)
-        ? { arbitrum: address, ethereum: "" }
-        : chosenPair;
+  const codeKnown = ownArbitrumCode.isSuccess && ownEthereumCode.isSuccess;
+  const contractOnArbitrum = !signsWithOwnKey(ownArbitrumCode.data);
+  const contractOnEthereum = !signsWithOwnKey(ownEthereumCode.data);
+  const ethereumOnly = codeKnown && contractOnEthereum && !contractOnArbitrum;
+  let pair = chosenPair;
+  if (bothWallet) {
+    if (
+      ownArbitrumCode.data === undefined ||
+      ownEthereumCode.data === undefined
+    )
+      pair = null;
+    else if (ethereumOnly) pair = { arbitrum: "", ethereum: address };
+    else if (codeKnown && contractOnArbitrum && !contractOnEthereum)
+      pair = { arbitrum: address, ethereum: "" };
+  }
 
   const edit = (next: Pair) => {
-    setUserPair(next);
-    saveDraft(next);
+    // An authorization choice applies only to the two addresses it was made for.
+    const updated = next.method
+      ? { arbitrum: next.arbitrum, ethereum: next.ethereum }
+      : next;
+    setUserPair(updated);
+    saveDraft(updated);
     setLinked(null);
   };
   // Keeps the pair on screen as it is, for the wallet switch an action usually leads to. Nothing
@@ -224,15 +272,18 @@ export function usePairingDraft(deployment: PinnedDeployment) {
         )
     );
   };
+  const closeChoice = () => {
+    setChoosing(null);
+    setTyped("");
+  };
   // Voting with its own voting power needs no other wallet, so there's no pair to carry across a
   // wallet switch.
-  const selectOwn = () => {
+  const resetPair = (next: Pair | null) => {
     clearDraft();
     setDraft(null);
     setLinked(null);
-    setUserPair({ arbitrum: address, ethereum: address });
-    setChoosing(null);
-    setTyped("");
+    setUserPair(next);
+    closeChoice();
   };
   const choose = (side: Side, next?: Pair) => {
     if (next) edit(next);
@@ -259,8 +310,29 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   });
 
   const pairKey = `${arbitrum}-${ethereum}`;
+  const plan = registrationPlan(pairing, address, pair?.method);
+  // The other wallet can have a different default for the same pair.
+  const method = !pairing
+    ? pair?.method
+    : plan.canChooseMethod
+      ? plan.bySignature
+        ? "signature"
+        : "register"
+      : undefined;
+  // While editing, the old address is still in the draft. Zero means removal, not a wallet.
+  const shareHref =
+    !choosing &&
+    arbitrum &&
+    ethereum &&
+    arbitrum !== zeroAddress &&
+    ethereum !== zeroAddress
+      ? registrationHref({ arbitrum, ethereum, method }, pathname)
+      : null;
+  const selectMethod = (method: PairingMethod) => {
+    if (pair && plan.canChooseMethod) pin({ ...pair, method });
+  };
   // A new destination or a different claim to overwrite needs fresh consent.
-  const consentKey = `${pairKey}-${pairing?.arbitrumNames}`;
+  const consentKey = `${pairKey}-${pairing?.arbitrumNames}-${plan.bySignature}`;
   const [confirmation, setConfirmation] = useState({
     consentKey,
     replace: false,
@@ -276,7 +348,7 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   const pairedNow = pairing?.status === "paired";
   useEffect(() => {
     if (pairedNow) clearDraft();
-  }, [pairedNow]);
+  }, [pairedNow, clearDraft]);
   // A pair the page worked out from this wallet's claims goes into the session too, while a step is
   // left: the next step is often the other side's, and switching to that wallet (with "Switch
   // wallet" or in the wallet itself) remounts the page, which then opens on this pair.
@@ -292,8 +364,9 @@ export function usePairingDraft(deployment: PinnedDeployment) {
       pairing.status === "signing" ||
       pairing.status === "broken");
   useEffect(() => {
-    if (derivedLeft && arbitrum && ethereum) saveDraft({ arbitrum, ethereum });
-  }, [derivedLeft, arbitrum, ethereum]);
+    if (derivedLeft && arbitrum && ethereum)
+      saveDraft({ arbitrum, ethereum, method });
+  }, [derivedLeft, arbitrum, ethereum, method, saveDraft]);
 
   // What the wallet names on Ethereum: an EOA naming another address there doesn't vote from
   // itself, whatever it names on Arbitrum One.
@@ -304,20 +377,9 @@ export function usePairingDraft(deployment: PinnedDeployment) {
   // vote with the wallet's voting power too, until the wallet names itself instead.
   const ownArbitrumNames = ownArbitrumSide.data;
   const ownNamesOtherOnArbitrum =
-    ownArbitrumNames &&
-    !isAddressEqual(ownArbitrumNames, address) &&
-    signsWithOwnKey(ownArbitrumCode.data)
+    ownArbitrumNames && !isAddressEqual(ownArbitrumNames, address)
       ? ownArbitrumNames
       : null;
-
-  const dropLinkedPair = () => {
-    clearDraft();
-    setDraft(null);
-    setLinked(null);
-    setUserPair(null);
-    setChoosing(null);
-    setTyped("");
-  };
 
   const changeVoter = () => {
     const changed = {
@@ -340,8 +402,7 @@ export function usePairingDraft(deployment: PinnedDeployment) {
       setLinked(restorable.draft?.fromLink ? restorable.draft : null);
       setBeforeChange(null);
     }
-    setChoosing(null);
-    setTyped("");
+    closeChoice();
   };
   return {
     arbitrumIsOwn,
@@ -354,20 +415,35 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     ownArbitrumSide,
     ownArbitrumCode,
     ownEthereumCode,
+    ethereumOnly,
+    mismatch:
+      bothWallet && codeKnown && contractOnArbitrum !== contractOnEthereum,
+    contractOnEthereum,
+    session,
+    readsFailed: !!(
+      pairingError ||
+      ownEthereumSide.error ||
+      ownArbitrumSide.error ||
+      ownEthereumCode.error ||
+      ownArbitrumCode.error
+    ),
     linked,
     namedByShown,
     setNamedByShown,
     choosing,
-    setChoosing,
+    closeChoice,
     typed,
     setTyped,
     pair,
     edit,
     pin,
-    selectOwn,
+    selectOwn: () => resetPair({ arbitrum: address, ethereum: address }),
     choose,
     arbitrum,
     ethereum,
+    shareHref,
+    plan,
+    selectMethod,
     pairKey,
     confirmation,
     setConfirmation,
@@ -378,9 +454,10 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     arbitrumClaim,
     arbitrumCode,
     ownEthereumNames,
+    ownArbitrumNames,
     ownNamesOtherOnEthereum,
     ownNamesOtherOnArbitrum,
-    dropLinkedPair,
+    dropLinkedPair: () => resetPair(null),
     userPair,
     changeVoter,
     cancelChoice,
