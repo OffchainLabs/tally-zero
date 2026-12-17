@@ -8,6 +8,7 @@ import { useProfileName } from "@/hooks/use-profile-name";
 import { useAddressFormat } from "@/lib/address-format";
 import { getAddressExplorerUrl } from "@/lib/explorer-utils";
 import { shortenAddress } from "@/lib/format-utils";
+import { cn } from "@/lib/utils";
 
 /**
  * The explorer page for an address on the chain it's about: Etherscan for an Ethereum address,
@@ -60,60 +61,52 @@ export function AddressName({
   const format = useAddressFormat();
   const shown = full || format === "full" ? address : shortenAddress(address);
   const isConnected = !!connected && isAddressEqual(connected, address);
-  const href = addressExplorerHref(address, on);
-  const label = name && (
-    <span
-      className="text-muted-foreground"
-      title={NAME_FROM[name.from].hint}
-      data-address-label={name.from}
-    >
-      {" "}
-      ({name.name}, {NAME_FROM[name.from].text})
-    </span>
-  );
-  if (!link)
-    return isConnected ? (
-      <span
-        title={address}
-        data-connected-wallet=""
-        className="inline-flex items-center rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 align-middle text-xs font-medium text-primary"
-      >
-        Connected wallet
-      </span>
-    ) : (
-      <span className="break-all">
-        <span className="font-mono text-[0.9em]" title={address}>
-          {shown}
-        </span>
-        {label}
-      </span>
-    );
+  // A choice's label is already interactive. Only link standalone addresses.
+  const Tag = link ? "a" : "span";
+  const props = link
+    ? {
+        href: addressExplorerHref(address, on),
+        target: "_blank",
+        rel: "noopener noreferrer",
+      }
+    : {};
   if (isConnected)
     return (
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
+      <Tag
+        {...props}
         title={address}
         data-connected-wallet=""
-        className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 align-middle text-xs font-medium text-primary hover:bg-primary/20"
+        className={cn(
+          "inline-flex items-center rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 align-middle text-xs font-medium text-primary",
+          link && "gap-1 hover:bg-primary/20"
+        )}
       >
         Connected wallet
-        <ExternalLink className="h-3 w-3" aria-hidden />
-      </a>
+        {link && <ExternalLink className="h-3 w-3" aria-hidden />}
+      </Tag>
     );
   return (
     <span className="break-all">
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
+      <Tag
+        {...props}
         title={address}
-        className="font-mono text-[0.9em] underline underline-offset-2"
+        className={cn(
+          "font-mono text-[0.9em]",
+          link && "underline underline-offset-2"
+        )}
       >
         {shown}
-      </a>
-      {label}
+      </Tag>
+      {name && (
+        <span
+          className="text-muted-foreground"
+          title={NAME_FROM[name.from].hint}
+          data-address-label={name.from}
+        >
+          {" "}
+          ({name.name}, {NAME_FROM[name.from].text})
+        </span>
+      )}
     </span>
   );
 }

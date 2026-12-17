@@ -94,7 +94,10 @@ export function useL1Pairing({
   const error = complete ? (arb.error ?? eth.error ?? code.error) : null;
   return {
     data:
-      complete && arb.isSuccess && eth.isSuccess && code.isSuccess
+      complete &&
+      arb.data !== undefined &&
+      eth.data !== undefined &&
+      code.data !== undefined
         ? pairingFrom({
             arbitrum,
             ethereum,
@@ -134,7 +137,11 @@ export function useSuggestedDelegates(
   const delegates = useMemo(() => {
     const seen = new Set<Address>();
     if (voter) {
-      for (const { l1Address, l2Delegate } of registrations ?? []) {
+      // The indexer's body is cast, not checked: a body that is not an array, or an entry that
+      // is not an object, suggests no one
+      for (const record of Array.isArray(registrations) ? registrations : []) {
+        if (!record || typeof record !== "object") continue;
+        const { l1Address, l2Delegate } = record;
         if (!isAddress(l1Address) || !isAddress(l2Delegate)) continue;
         if (
           isAddressEqual(l1Address, voter) &&
