@@ -1,12 +1,11 @@
 import { Check } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { type ReactNode, useState } from "react";
 import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
 
-import { Button } from "@/components/ui/Button";
 import { useAddressFormat } from "@/lib/address-format";
 import { registrationHref } from "@/lib/l1-voting/pairing";
+import { CopyLink } from "../CopyLink";
 
 import {
   Addr,
@@ -20,10 +19,7 @@ import {
 const SIGN_FOR_PARAM = "l1SignFor";
 const SIGN_DELEGATE_PARAM = "l1Delegate";
 
-function readSignLink(
-  search: string
-): { voter: Address; delegate: Address } | null {
-  const query = new URLSearchParams(search);
+function readSignLink(query: URLSearchParams) {
   const voter = query.get(SIGN_FOR_PARAM);
   const delegate = query.get(SIGN_DELEGATE_PARAM);
   return voter && delegate && isAddress(voter) && isAddress(delegate)
@@ -58,16 +54,6 @@ export function NeedsDelegateSignature({
   namedSince: boolean;
 }) {
   const delegate = addressText(ctx.delegate, useAddressFormat());
-  const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        signLinkHref(window.location, ctx.delegate, ctx.voter)
-      );
-      toast.success(`Link copied. Send it to ${delegate}.`);
-    } catch {
-      toast.error("Couldn't copy the link");
-    }
-  };
   return (
     <div
       data-testid="l1-vote-needs-delegate"
@@ -80,15 +66,17 @@ export function NeedsDelegateSignature({
         {namedSince ? (
           <>
             {delegate} named this address on Arbitrum One too late for this
-            proposal&apos;s snapshot, so for this one it signs a free message
-            instead. Here is how:
+            proposal&apos;s snapshot, so it can authorize this address by
+            signing a free message.
           </>
         ) : (
           <>
-            {delegate} hasn&apos;t named this address on Arbitrum One, so for
-            this proposal it signs a free message instead. Here is how:
+            {delegate} hasn&apos;t named this address on Arbitrum One. It can
+            authorize this address by signing a free message.
           </>
-        )}
+        )}{" "}
+        The signature covers every proposal that uses this Arbitrum One
+        snapshot.
       </p>
       <SigningLinkSteps
         me="voter"
@@ -97,14 +85,10 @@ export function NeedsDelegateSignature({
         at={1}
         paired={namedSince}
         copy={
-          <Button
-            type="button"
-            size="sm"
-            data-testid="l1-vote-copy-sign-link"
-            onClick={() => void copyLink()}
-          >
-            Copy link for {short(ctx.delegate)}
-          </Button>
+          <CopyLink
+            href={() => signLinkHref(window.location, ctx.delegate, ctx.voter)}
+            signer={{ label: delegate, short: short(ctx.delegate) }}
+          />
         }
       />
     </div>
@@ -152,18 +136,20 @@ export function SigningLinkSteps({
     me === "delegate" ? (
       <>
         You sign a free message and submit the proofs below: 1 signature and 1
-        Ethereum transaction. Once you have, only{" "}
+        Ethereum transaction. Only the first authorization confirmed for this
+        snapshot counts. If your signature is confirmed first, only{" "}
         <Addr value={voter} on="ethereum" full /> can vote with this voting
         power on this proposal, and on any other proposal that reads the same
-        Arbitrum One snapshot. That can&apos;t be undone.
+        Arbitrum One snapshot. That can&apos;t be undone. Anyone can submit the
+        signature and it has no expiry.
         {namesNow && (
           <span
             data-testid="l1-vote-sign-overrides"
             className="mt-2 block rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-foreground"
           >
             On Arbitrum One you name <Addr value={namesNow} on="ethereum" /> as
-            your Ethereum address now. Signing lets{" "}
-            <Addr value={voter} on="ethereum" full /> vote instead of{" "}
+            your Ethereum address now. If your signature is confirmed first, it
+            lets <Addr value={voter} on="ethereum" full /> vote instead of{" "}
             <Addr value={namesNow} on="ethereum" /> on this proposal, and on any
             other proposal that reads the same Arbitrum One snapshot.
           </span>
@@ -233,7 +219,11 @@ export function SigningLinkSteps({
             : `${addressText(delegate, format)} names ${addressText(voter, format)}`}{" "}
           on Arbitrum One. That takes {PAIRING_WAIT} to count on Ethereum.{" "}
           <Link
-            href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+            href={registrationHref({
+              arbitrum: delegate,
+              ethereum: voter,
+              method: "register",
+            })}
             className="underline"
           >
             Pair on Arbitrum One
@@ -244,19 +234,13 @@ export function SigningLinkSteps({
   );
 }
 
-const noSubscription = () => () => {};
-
-export function useSigningLink(address: Address | undefined) {
-  // A delegate opened a voter's signing link (see signLinkHref): as that delegate, this panel
-  // signs and proves for the voter instead of voting. Cancelling dismisses the link.
-  const search = useSyncExternalStore(
-    noSubscription,
-    () => window.location.search,
-    () => ""
-  );
-  const signLink = useMemo(() => readSignLink(search), [search]);
+/** Only the named delegate can authorize a different voter on this link. */
+export function useSigningLink(
+  address: Address | undefined,
+  params: URLSearchParams
+) {
   const [signLinkDismissed, setSignLinkDismissed] = useState(false);
-  const activeSignLink = signLinkDismissed ? null : signLink;
+  const activeSignLink = signLinkDismissed ? null : readSignLink(params);
   const authorizeFor: Address | null =
     activeSignLink &&
     address &&
@@ -265,19 +249,9 @@ export function useSigningLink(address: Address | undefined) {
       ? activeSignLink.voter
       : null;
 
-  // The delegate ticked that the link's voter is its own Ethereum wallet, or one it confirmed with
-  // the owner. Signing waits for it; a link for another voter starts unticked.
-  const [checkedVoter, setCheckedVoter] = useState<Address | null>(null);
-  const voterChecked =
-    !!authorizeFor &&
-    !!checkedVoter &&
-    isAddressEqual(checkedVoter, authorizeFor);
-
   return {
     activeSignLink,
     authorizeFor,
-    voterChecked,
-    setCheckedVoter,
     dismissSignLink: () => setSignLinkDismissed(true),
   };
 }
