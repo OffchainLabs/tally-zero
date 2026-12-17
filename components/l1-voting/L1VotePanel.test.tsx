@@ -57,6 +57,7 @@ const VOTER = addr(0xa1);
 const OTHER_ACCOUNT = addr(0xb2);
 const DELEGATE = addr(0xd1);
 const ASSERTION = keccak256(toHex("assertion")) as Hex;
+const CONTRACT_CODE = "0x6080604052" as Hex;
 const PROPOSAL_ID = "7";
 const POWER = BigInt(1000) * BigInt(10) ** BigInt(18);
 
@@ -76,6 +77,8 @@ const mocks = vi.hoisted(() => ({
   account: { address: undefined as string | undefined, isConnected: false },
   sendTransactionAsync: vi.fn(),
   signTypedDataAsync: vi.fn(),
+  recover: vi.fn(),
+  wrongNetwork: false,
   writeContractAsync: vi.fn(),
   waitForTransactionReceipt: vi.fn(),
   readContract: vi.fn(),
@@ -90,6 +93,8 @@ const mocks = vi.hoisted(() => ({
   /** Arbitrum One multicall: the suggested addresses' voting power. */
   l2Multicall: vi.fn(),
   openSettings: vi.fn(),
+  /** Asks the wallet to switch to Ethereum; resolves once it is there. */
+  ensure: vi.fn(async () => {}),
   l2Rpc: "https://arb.example",
   /** The chain the Arbitrum One RPC says it serves. */
   l2ChainId: 42161,
@@ -107,7 +112,10 @@ vi.mock("@reown/appkit/react", () => ({
   useAppKit: () => ({ open: vi.fn() }),
 }));
 vi.mock("@/hooks/use-ensure-chain", () => ({
-  useEnsureChain: () => ({ ensure: async () => {} }),
+  useEnsureChain: () => ({
+    ensure: mocks.ensure,
+    isWrongNetwork: mocks.wrongNetwork,
+  }),
 }));
 vi.mock("@/hooks/use-rpc-settings", () => ({
   useRpcSettings: () => ({ l2Rpc: mocks.l2Rpc, isHydrated: true }),
@@ -131,6 +139,7 @@ vi.mock("@/lib/l1-voting/api", () => ({
 }));
 vi.mock("viem", async (importActual) => ({
   ...(await importActual<typeof import("viem")>()),
+  recoverTypedDataAddress: mocks.recover,
   createPublicClient: () => ({
     uid: mocks.l2Rpc,
     getChainId: async () => mocks.l2ChainId,
@@ -257,7 +266,65 @@ function nextHash(to: Address, data: Hex): Hex {
   return hash;
 }
 
+type VoteInput = { delegate: Address; l1Voter: Address };
+
+function proveVotes(voter: Address) {
+  Object.assign(voterState(voter), { votesProven: true, registered: true });
+}
+
+function arbitrumContract(address: Address) {
+  mocks.l2Code.mockImplementation(async (a: Address) =>
+    isAddressEqual(a, address) ? CONTRACT_CODE : "0x"
+  );
+}
+
+function openSigningLink(voter: Address, delegate: Address) {
+  const query = new URLSearchParams({ l1SignFor: voter, l1Delegate: delegate });
+  window.history.replaceState(null, "", "/proposal/7?" + query);
+}
+
+function signingStepStates() {
+  return [...voteElement("signing-steps").querySelectorAll("li")].map((li) =>
+    li.getAttribute("data-state")
+  );
+}
+
 // ---- Rendering ----
+
+async function contractCalls(kind: string) {
+  const id = "l1-vote-step-calls-" + kind;
+  const button = await screen.findByTestId(id);
+  fireEvent.click(button);
+  const calls = (await screen.findByTestId(id + "-content")).textContent!;
+  fireEvent.click(button);
+  return calls;
+}
+
+async function renderAndVote() {
+  renderPanel();
+  await voteWhenReady();
+}
+
+function expectToast(
+  kind: "error" | "info" | "success",
+  message: string | RegExp
+) {
+  return waitFor(() =>
+    expect(mocks.toast[kind]).toHaveBeenCalledWith(
+      typeof message === "string" ? message : expect.stringMatching(message),
+      expect.anything()
+    )
+  );
+}
+
+function expectVoteRead(delegate: Address, l1Voter: Address) {
+  return waitFor(() =>
+    expect(mocks.readLaterVote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ delegate, l1Voter })
+    )
+  );
+}
 
 async function expectLastVoteRead(delegate: Address, l1Voter: Address = VOTER) {
   await waitFor(() =>
@@ -316,6 +383,9 @@ const sends = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionStorage.clear();
+  mocks.wrongNetwork = false;
+  mocks.recover.mockImplementation(async () => mocks.account.address);
   window.history.replaceState(null, "", "/");
   for (const key of Object.keys(mocks.env)) delete mocks.env[key];
   mocks.registrations.mockResolvedValue([]);
@@ -337,10 +407,8 @@ beforeEach(() => {
     BigInt(2500) * BigInt(10) ** BigInt(18)
   );
   mocks.readLaterVote.mockImplementation(
-    async (
-      _deps: unknown,
-      input: { delegate: Address; l1Voter: Address; proposalId: bigint }
-    ) => readVote(input.delegate, input.l1Voter)
+    async (_deps: unknown, input: VoteInput) =>
+      readVote(input.delegate, input.l1Voter)
   );
   mocks.sendTransactionAsync.mockImplementation(async ({ to, data }) =>
     nextHash(to, data)
@@ -366,7 +434,7 @@ afterEach(cleanup);
 describe("ready to vote", () => {
   it("says who votes, with what power, and every step of the spec before anything is sent", async () => {
     renderPanel();
-    expect(await findVoteText("power")).toBe("1,000 ARB");
+    expect(await findVoteText("power")).toBe("1K ARB");
     const route = voteElement("as-route");
     expect(route.getAttribute("data-same")).toBe("true");
     // Each row names its chain with the chain's logo.
@@ -386,7 +454,7 @@ describe("ready to vote", () => {
       )
     ).toEqual([VOTER, VOTER]);
     expect(route.textContent).toMatch(
-      /^Voting walletEthereumConnected walletVoting power fromArbitrum OneConnected wallet·1,000 ARBChangeCounted at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses$/i
+      /^Voting walletEthereumConnected walletVoting power fromArbitrum OneConnected wallet·1K ARBChangeCounted at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses$/i
     );
     const steps = [...voteElement("steps").querySelectorAll("li")].map((li) => [
       li.getAttribute("data-kind"),
@@ -448,18 +516,10 @@ describe("ready to vote", () => {
   it("signs, proves, claims and votes the chosen way at the pinned governor", async () => {
     mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
     renderPanel();
-    const details = async (kind: string) => {
-      const id = "l1-vote-step-calls-" + kind;
-      const button = await screen.findByTestId(id);
-      fireEvent.click(button);
-      const calls = (await screen.findByTestId(id + "-content")).textContent!;
-      fireEvent.click(button);
-      return calls;
-    };
     const displayedProofs =
-      (await details("votes")) + (await details("address"));
-    const displayedClaim = await details("claim");
-    const displayedVote = await details("vote");
+      (await contractCalls("votes")) + (await contractCalls("address"));
+    const displayedClaim = await contractCalls("claim");
+    const displayedVote = await contractCalls("vote");
     fireEvent.click(await findVoteElement("support-against"));
     await voteWhenReady();
     expect(await findVoteText("done")).toMatch(/Your Against vote is recorded/);
@@ -508,12 +568,37 @@ describe("ready to vote", () => {
     });
   });
 
+  it("asks the wallet to switch to Ethereum before it signs or sends", async () => {
+    await renderAndVote();
+    await findVoteElement("done");
+    expect(mocks.ensure).toHaveBeenCalledTimes(1);
+    const [switched] = mocks.ensure.mock.invocationCallOrder;
+    for (const call of [
+      mocks.signTypedDataAsync,
+      mocks.sendTransactionAsync,
+      mocks.writeContractAsync,
+    ])
+      expect(switched).toBeLessThan(call.mock.invocationCallOrder[0]!);
+  });
+
+  it("sends nothing, and shows no error, when the voter declines the switch to Ethereum", async () => {
+    mocks.ensure.mockRejectedValueOnce(
+      Object.assign(new Error("User rejected the request."), { code: 4001 })
+    );
+    await renderAndVote();
+    await waitFor(() => expect(mocks.ensure).toHaveBeenCalledTimes(1));
+    // The run is over: the button offers the vote again.
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(mocks.signTypedDataAsync).not.toHaveBeenCalled();
+    expect(mocks.sendTransactionAsync).not.toHaveBeenCalled();
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(mocks.toast.info).not.toHaveBeenCalled();
+  });
+
   it("only asks for the vote once everything else is on chain", async () => {
-    Object.assign(voterState(VOTER), {
-      votesProven: true,
-      registered: true,
-      claimedOnL1: VOTER,
-    });
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
     renderPanel();
     await waitFor(() => expect(voteText("count")).toBe("1 transaction"));
     await voteWhenReady();
@@ -525,12 +610,11 @@ describe("ready to vote", () => {
 
   it("doesn't send a step the last run mined when the next run's first read predates it", async () => {
     // The pairing mines, then the voter rejects the vote prompt.
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
     mocks.writeContractAsync.mockRejectedValueOnce(
       Object.assign(new Error("User rejected the request."), { code: 4001 })
     );
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await waitFor(() =>
       expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1)
     );
@@ -539,10 +623,7 @@ describe("ready to vote", () => {
     const pairedAt = chain.head;
     let lagUntil = 0;
     mocks.readLaterVote.mockImplementation(
-      async (
-        _deps: unknown,
-        input: { delegate: Address; l1Voter: Address }
-      ) => {
+      async (_deps: unknown, input: VoteInput) => {
         const vote = readVote(input.delegate, input.l1Voter);
         return Date.now() < lagUntil && vote.status === "ready"
           ? { ...vote, head: pairedAt - BigInt(1), l1Claim: { replaces: null } }
@@ -560,13 +641,10 @@ describe("ready to vote", () => {
 
   it("tries a read again when it fails right after a step mined", async () => {
     // The first read after the pairing mines fails: the node doesn't have that block yet.
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
     let failed = false;
     mocks.readLaterVote.mockImplementation(
-      async (
-        _deps: unknown,
-        input: { delegate: Address; l1Voter: Address }
-      ) => {
+      async (_deps: unknown, input: VoteInput) => {
         if (sends().length > 0 && !failed) {
           failed = true;
           throw new Error("header not found");
@@ -574,8 +652,7 @@ describe("ready to vote", () => {
         return readVote(input.delegate, input.l1Voter);
       }
     );
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await screen.findByTestId("l1-vote-done", {}, { timeout: 5_000 });
     expect(failed).toBe(true);
     expect(sends().map((s) => s.to)).toEqual([deployment.l1DelegateMapping]);
@@ -588,13 +665,6 @@ describe("the contract calls behind each step", () => {
     mocks.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO = "true";
   });
 
-  const calls = async (kind: string) => {
-    const id = "l1-vote-step-calls-" + kind;
-    fireEvent.click(await screen.findByTestId(id));
-    const text = (await screen.findByTestId(id + "-content")).textContent;
-    fireEvent.click(screen.getByTestId(id));
-    return text;
-  };
   const status = (kind: string) =>
     voteElement("steps")
       .querySelector(`li[data-kind="${kind}"]`)
@@ -609,27 +679,30 @@ describe("the contract calls behind each step", () => {
       voterState(VOTER).votesProven = true;
       return nextHash(to, data);
     });
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await findVoteElement("queued");
     await waitFor(() => expect(status("votes")).toBe("before"));
     expect(status("address")).toBe("queued");
     const bundle =
       "These calls are sent as one Multicall3.aggregate3 transaction. If any call fails, none of them apply.";
-    expect(await calls("votes")).toBe("L2StateMirror.proveVotes" + bundle);
-    expect(await calls("address")).toBe(
+    expect(await contractCalls("votes")).toBe(
+      "L2StateMirror.proveVotes" + bundle
+    );
+    expect(await contractCalls("address")).toBe(
       "L2StateMirror.proveL1Address" + bundle
     );
   });
 
   it("marks the calls of a proof already on chain as sent before", async () => {
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
     renderPanel();
     await waitFor(() => expect(status("votes")).toBe("before"));
     const before =
       "Already on chain for this proposal's snapshot, sent by you or anyone else. Sending it again would revert (AlreadyProven).";
-    expect(await calls("votes")).toBe("L2StateMirror.proveVotes" + before);
-    expect(await calls("address")).toBe(
+    expect(await contractCalls("votes")).toBe(
+      "L2StateMirror.proveVotes" + before
+    );
+    expect(await contractCalls("address")).toBe(
       "L2StateMirror.claimL1AddressBySig or L2StateMirror.proveL1Address" +
         before
     );
@@ -652,10 +725,7 @@ describe("the contract calls behind each step", () => {
       voterState(VOTER).signs = false;
       if (root)
         mocks.readLaterVote.mockImplementation(
-          async (
-            _deps: unknown,
-            input: { delegate: Address; l1Voter: Address }
-          ) => {
+          async (_deps: unknown, input: VoteInput) => {
             const vote = readVote(input.delegate, input.l1Voter);
             if (vote.status !== "ready") return vote;
             const [votes, address] = vote.proofCalls;
@@ -673,8 +743,10 @@ describe("the contract calls behind each step", () => {
           }
         );
       renderPanel();
-      expect(await calls("votes")).toBe("L2StateMirror.proveVotes" + note);
-      expect(await calls("address")).toBe(
+      expect(await contractCalls("votes")).toBe(
+        "L2StateMirror.proveVotes" + note
+      );
+      expect(await contractCalls("address")).toBe(
         (root ? "L2StateMirror.proveDelegateMappingStorageRoot" : "") +
           "L2StateMirror.proveL1Address" +
           note
@@ -691,7 +763,7 @@ describe("which delegate", () => {
     renderPanel();
     await findVoteElement("power");
     expect(voteText("as-route")).toMatch(
-      /^Voting walletEthereumConnected walletVoting power fromArbitrum One0x0000\.\.\.00d1·1,000 ARBChange pairingCounted at/i
+      /^Voting walletEthereumConnected walletVoting power fromArbitrum One0x0000\.\.\.00d1·1K ARBChange pairingCounted at/i
     );
     // The Ethereum voter links to Etherscan, the Arbitrum One delegate to Arbiscan.
     expect(
@@ -712,12 +784,7 @@ describe("which delegate", () => {
     expect(mocks.registrations).not.toHaveBeenCalled();
     await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(DELEGATE));
     expect(queryVoteElement("link-broken")).toBeNull();
-    await waitFor(() =>
-      expect(mocks.readLaterVote).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ delegate: DELEGATE, l1Voter: VOTER })
-      )
-    );
+    await expectVoteRead(DELEGATE, VOTER);
   });
 
   it("doesn't guess the delegate when this address's Ethereum claim can't be read", async () => {
@@ -730,12 +797,7 @@ describe("which delegate", () => {
 
     mocks.readContract.mockResolvedValue(DELEGATE);
     fireEvent.click(screen.getByText("Try again"));
-    await waitFor(() =>
-      expect(mocks.readLaterVote).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ delegate: DELEGATE, l1Voter: VOTER })
-      )
-    );
+    await expectVoteRead(DELEGATE, VOTER);
   });
 
   it("reads a new RPC's pairing immediately for the same wallets", async () => {
@@ -753,7 +815,7 @@ describe("which delegate", () => {
 
   it("votes for a delegate the voter types", async () => {
     // The delegate's proofs for this address are on chain: the pairing and the vote are left.
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
     renderPanel();
     await enterDelegate(DELEGATE);
     await expectLastVoteRead(DELEGATE);
@@ -774,6 +836,32 @@ describe("which delegate", () => {
       args: [BigInt(PROPOSAL_ID), 1],
       account: VOTER,
     });
+  });
+
+  it("keeps the picked delegate when the Change box closes over a mistyped address", async () => {
+    proveVotes(VOTER);
+    renderPanel();
+    await enterDelegate(DELEGATE);
+    fireEvent.click(voteElement("change"));
+    await expectLastVoteRead(DELEGATE);
+    // Reopened, one character deleted, then closed with the box still holding that.
+    fireEvent.click(voteElement("change"));
+    fireEvent.change(voteElement("delegate-input"), {
+      target: { value: DELEGATE.slice(0, 41) },
+    });
+    expect(queryVoteElement("delegate-invalid")).not.toBeNull();
+    fireEvent.click(voteElement("change"));
+    await waitFor(() =>
+      expect(voteText("as-route")).toMatch(
+        /Voting power fromArbitrum One0x0000\.\.\.00d1/i
+      )
+    );
+    await voteWhenReady();
+    // The Ethereum pairing names the picked delegate, not this address.
+    await waitFor(() => expect(sends()).toHaveLength(1));
+    expect(
+      decodeFunctionData({ abi: DelegateMappingAbi, data: sends()[0]!.data })
+    ).toEqual({ functionName: "claim", args: [DELEGATE] });
   });
 
   it("flags a link the delegate no longer names on Arbitrum One, and sends the voter to fix it", async () => {
@@ -882,8 +970,8 @@ describe("which delegate", () => {
     expect(
       screen.getAllByTestId("l1-vote-suggested-power").map((p) => p.textContent)
     ).toEqual([
-      "Voting power on Arbitrum One: 3,000 ARB now",
-      "Voting power on Arbitrum One: 1,000 ARB now",
+      "Voting power on Arbitrum One: 3K ARB now",
+      "Voting power on Arbitrum One: 1K ARB now",
       "Voting power on Arbitrum One: 0 ARB now",
     ]);
     fireEvent.click(voteElement("suggested-more"));
@@ -897,8 +985,7 @@ describe("which delegate", () => {
 
   it("still votes when the indexer can't list registrations", async () => {
     mocks.registrations.mockRejectedValue(new Error("indexer down"));
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     expect(await findVoteText("done")).toMatch(/Your For vote is recorded/);
     expect(queryVoteElement("suggested")).toBeNull();
     expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
@@ -944,51 +1031,6 @@ describe("which delegate", () => {
       "Enter a full address: 0x followed by 40 hex characters."
     );
     expect((voteElement("submit") as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("starts over for a new account: its own delegate, no old vote", async () => {
-    const view = renderPanel();
-    await voteWhenReady();
-    await findVoteElement("done");
-
-    mocks.readLaterVote.mockClear();
-    connect(OTHER_ACCOUNT);
-    view.rerenderPanel();
-
-    await waitFor(() => expect(mocks.readLaterVote).toHaveBeenCalled());
-    for (const [, input] of mocks.readLaterVote.mock.calls) {
-      expect(input.l1Voter).toBe(OTHER_ACCOUNT);
-      expect(input.delegate).toBe(OTHER_ACCOUNT);
-    }
-    expect(queryVoteElement("done")).toBeNull();
-  });
-});
-
-describe("when Arbitrum One can't be read", () => {
-  beforeEach(() => {
-    chain.blocker = {
-      code: "L2_UNREADABLE",
-      l2Block: BigInt(5000),
-      detail: "missing trie node",
-    };
-  });
-
-  it("says the site's node couldn't serve the snapshot block, with no settings to open", async () => {
-    renderPanel();
-    expect(await findVoteText("blocked")).toBe(
-      "Couldn't read Arbitrum OneYour vote is proven against Arbitrum One state at block 5,000, which needs an archive node. The Arbitrum One node this site uses couldn't serve it (missing trie node). This panel keeps trying."
-    );
-    expect(screen.queryByText("Open RPC settings")).toBeNull();
-  });
-
-  it("offers the RPC settings in dev mode, where the sheet renders", async () => {
-    window.history.replaceState(null, "", "/proposal/7?devmode=true");
-    renderPanel();
-    expect(await findVoteText("blocked")).toMatch(
-      /Your Arbitrum RPC couldn't serve it \(missing trie node\)\.Open RPC settings$/
-    );
-    fireEvent.click(screen.getByText("Open RPC settings"));
-    expect(mocks.openSettings).toHaveBeenCalledWith("rpc");
   });
 });
 
@@ -1056,12 +1098,7 @@ describe("with voting disabled", () => {
 });
 
 describe("a voter on its own signing link", () => {
-  const openOwnLink = () =>
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${VOTER}&l1Delegate=${DELEGATE}`
-    );
+  const openOwnLink = () => openSigningLink(VOTER, DELEGATE);
 
   it("says to send the link while its delegate still has to sign", async () => {
     openOwnLink();
@@ -1073,7 +1110,7 @@ describe("a voter on its own signing link", () => {
   });
 
   it("stops saying so once the delegate has signed, and after the vote", async () => {
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
     openOwnLink();
     renderPanel();
     await findVoteElement("submit");
@@ -1085,13 +1122,7 @@ describe("a voter on its own signing link", () => {
 });
 
 describe("a delegate on a voter's signing link", () => {
-  beforeEach(() =>
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    )
-  );
+  beforeEach(() => openSigningLink(OTHER_ACCOUNT, VOTER));
 
   it("asks the delegate, as you, to name the voter for future proposals", async () => {
     renderPanel();
@@ -1139,9 +1170,7 @@ describe("a delegate on a voter's signing link", () => {
 
 describe("a contract (a Safe) on Arbitrum One whose vote read has no answer", () => {
   beforeEach(() => {
-    mocks.l2Code.mockImplementation(async (a: Address) =>
-      isAddressEqual(a, VOTER) ? "0x6080604052" : "0x"
-    );
+    arbitrumContract(VOTER);
     mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
   });
 
@@ -1174,19 +1203,17 @@ describe("before the first vote", () => {
   it.each([
     [
       { code: "NOT_STARTED", snapshotBlock: BigInt(200) },
-      "0x0000...00D1 is a contract, so it can't sign. On Arbitrum One it has to name this address as its Ethereum address. A pairing takes about 7 days to count on Ethereum (up to 14 if confirmation is delayed). Pair within 3 days of this proposal's creation, or this proposal won't count these votes.Pair on Arbitrum One",
+      "0x0000...00D1 is a contract, so it can't sign. On Arbitrum One it has to name this address as its Ethereum address. A pairing takes about 7 days to count on Ethereum (up to 14 if confirmation is delayed). Execute the Arbitrum One transaction within 3 days of this proposal's creation to allow time for confirmation.Pair on Arbitrum One",
     ],
     [
       { code: "NOT_LOCKED" },
-      "0x0000...00D1 is a contract, so it can't sign. On Arbitrum One it has to name this address as its Ethereum address. A pairing made now applies to later proposals, not this one.",
+      "0x0000...00D1 is a contract, so it can't sign. On Arbitrum One it has to name this address as its Ethereum address. The first vote locks the snapshot. A new pairing may not be confirmed in time.",
     ],
   ] as [LaterVoteBlocker, string][])(
     "%o: asks a contract delegate to pair only while that can count for this proposal",
     async (blocker, text) => {
       chain.blocker = blocker;
-      mocks.l2Code.mockImplementation(async (a: Address) =>
-        isAddressEqual(a, DELEGATE) ? "0x6080604052" : "0x"
-      );
+      arbitrumContract(DELEGATE);
       renderPanel();
       await enterDelegate(DELEGATE);
       await waitFor(() => expect(voteText("readiness")).toBe(text));
@@ -1197,11 +1224,11 @@ describe("before the first vote", () => {
   it.each([
     [
       { code: "NOT_STARTED", snapshotBlock: BigInt(200) },
-      "When voting opens, 0x0000...00D1 signs a free message naming this address for this proposal. Pairing the two addresses on Arbitrum One within 3 days of this proposal's creation makes that unnecessary.",
+      "When voting opens, 0x0000...00D1 can sign a free message authorizing this address for all proposals that share this snapshot. Pairing the two addresses on Arbitrum One within 3 days of this proposal's creation leaves time for confirmation before the first vote.",
     ],
     [
       { code: "NOT_LOCKED" },
-      "When voting opens, 0x0000...00D1 signs a free message naming this address for this proposal. A pairing made now applies to later proposals, not this one.",
+      "When voting opens, 0x0000...00D1 can sign a free message authorizing this address for all proposals that share this snapshot. The first vote locks the snapshot. A new pairing may not be confirmed in time.",
     ],
   ] as [LaterVoteBlocker, string][])(
     "%o: says when pairing can spare an EOA delegate the signature",
@@ -1232,9 +1259,7 @@ describe("before the first vote", () => {
 
   it("asks a Safe on Arbitrum One that names no Ethereum wallet to name one", async () => {
     chain.blocker = { code: "NOT_STARTED", snapshotBlock: BigInt(200) };
-    mocks.l2Code.mockImplementation(async (a: Address) =>
-      isAddressEqual(a, VOTER) ? "0x6080604052" : "0x"
-    );
+    arbitrumContract(VOTER);
     renderPanel();
     const notice = await findVoteElement("arbitrum-contract");
     expect(voteText("as-route")).toMatch(
@@ -1268,9 +1293,7 @@ describe("with full addresses", () => {
 
   it("prints the readiness line's addresses in full", async () => {
     chain.blocker = { code: "NOT_STARTED", snapshotBlock: BigInt(200) };
-    mocks.l2Code.mockImplementation(async (a: Address) =>
-      isAddressEqual(a, DELEGATE) ? "0x6080604052" : "0x"
-    );
+    arbitrumContract(DELEGATE);
     mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
     renderPanel();
     await enterDelegate(DELEGATE);
@@ -1309,7 +1332,7 @@ describe("with full addresses", () => {
   });
 
   it("prints the steps' addresses in full", async () => {
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
     renderPanel();
     await enterDelegate(DELEGATE);
     fireEvent.click(screen.getByTestId("address-format-full"));
@@ -1330,11 +1353,7 @@ describe("with full addresses", () => {
   });
 
   it("names a signing link's voter in full above the steps", async () => {
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    );
+    openSigningLink(OTHER_ACCOUNT, VOTER);
     renderPanel();
     await findVoteElement("authorize-as");
     fireEvent.click(screen.getByTestId("address-format-full"));
@@ -1408,9 +1427,7 @@ describe("when voting can't go ahead", () => {
 
   it("sends a voter whose delegate hasn't named it on Arbitrum One to registration", async () => {
     chain.blocker = needsClaim();
-    mocks.l2Code.mockImplementation(async (a: Address) =>
-      isAddressEqual(a, DELEGATE) ? CONTRACT_CODE : "0x"
-    );
+    arbitrumContract(DELEGATE);
     renderPanel();
     await enterDelegate(DELEGATE);
     const link = (await screen.findByText(
@@ -1423,7 +1440,7 @@ describe("when voting can't go ahead", () => {
       /by this proposal's snapshot counts for it\. A pairing takes about 7 days to count on Ethereum, so one made now applies to later proposals\./
     );
     // The delegate's power stands, but no pairing made now lets any wallet use it here.
-    expect(voteText("power")).toBe("1,000 ARB");
+    expect(voteText("power")).toBe("1K ARB");
     expect(voteText("power-at")).toMatch(
       /^Voting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. No Ethereum wallet can vote with it on this proposal\.$/
     );
@@ -1431,13 +1448,11 @@ describe("when voting can't go ahead", () => {
 
   it("names the wallet a contract delegate named at the snapshot as the only one that can use its power", async () => {
     chain.blocker = needsClaim(OTHER_ACCOUNT);
-    mocks.l2Code.mockImplementation(async (a: Address) =>
-      isAddressEqual(a, DELEGATE) ? CONTRACT_CODE : "0x"
-    );
+    arbitrumContract(DELEGATE);
     renderPanel();
     await enterDelegate(DELEGATE);
     await screen.findByText("Finish pairing");
-    expect(voteText("power")).toBe("1,000 ARB");
+    expect(voteText("power")).toBe("1K ARB");
     expect(voteText("power-at")).toMatch(
       /^Voting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. Only 0x0000\.\.\.00b2 can vote with it on this proposal\.$/
     );
@@ -1489,14 +1504,8 @@ describe("when voting can't go ahead", () => {
       chain.blocker = { code: "CLOSED", state: "Defeated" };
       return receipt;
     });
-    renderPanel();
-    await voteWhenReady();
-    await waitFor(() =>
-      expect(mocks.toast.error).toHaveBeenCalledWith(
-        "This proposal was defeated.",
-        expect.anything()
-      )
-    );
+    await renderAndVote();
+    await expectToast("error", "This proposal was defeated.");
     expect(sends()).toHaveLength(1);
     expect(mocks.writeContractAsync).not.toHaveBeenCalled();
   });
@@ -1507,8 +1516,6 @@ describe("when voting can't go ahead", () => {
     expect(mocks.readLaterVote).not.toHaveBeenCalled();
   });
 });
-
-const CONTRACT_CODE = "0x6080604052" as Hex;
 
 describe("an EOA delegate voting from another Ethereum address", () => {
   it("tells the voter the delegate has to sign, and sends nothing", async () => {
@@ -1521,9 +1528,9 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       /0x0000\.\.\.00d1 has to sign for this address/i
     );
     expect(queryVoteElement("submit")).toBeNull();
-    expect(voteText("power")).toBe("1,000 ARB");
+    expect(voteText("power")).toBe("1K ARB");
     expect(voteText("as-route")).toMatch(
-      /Voting power fromArbitrum One0x0000\.\.\.00d1·1,000 ARB/i
+      /Voting power fromArbitrum One0x0000\.\.\.00d1·1K ARB/i
     );
     // The flow, in order, with the voter's step first.
     const steps = [...voteElement("signing-steps").querySelectorAll("li")];
@@ -1549,10 +1556,10 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     // this address's claim links them, so the notice says the EOA's signature is still needed.
     const signingNotice = await findVoteText("link-signing");
     expect(signingNotice).toMatch(
-      /^Votes count only on proposals 0x0000\.\.\.00d1 signs forThis address names 0x0000\.\.\.00d1 on Ethereum, but 0x0000\.\.\.00d1 hasn't named it on Arbitrum One\./i
+      /^0x0000\.\.\.00d1 may need to sign for each new snapshotThis address names 0x0000\.\.\.00d1 on Ethereum, but 0x0000\.\.\.00d1 hasn't named it on Arbitrum One\./i
     );
     expect(signingNotice).toMatch(
-      /That takes about 7 days to count on Ethereum\./
+      /One signature covers all proposals.*takes about 7 days to count on Ethereum\./
     );
     expect(queryVoteElement("link-broken")).toBeNull();
     // The delegate signs first, from a link the voter sends it.
@@ -1571,6 +1578,36 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(mocks.sendTransactionAsync).not.toHaveBeenCalled();
   });
 
+  it("shows the signing link to copy by hand when the clipboard refuses", async () => {
+    mocks.readContract.mockResolvedValue(DELEGATE);
+    renderPanel();
+    const notice = await findVoteElement("needs-delegate");
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+      configurable: true,
+    });
+    fireEvent.click(voteElement("copy-sign-link"));
+    const field = await waitFor(() => {
+      const input = notice.querySelector("input");
+      expect(input).not.toBeNull();
+      return input!;
+    });
+    const link = new URL(field.value);
+    expect(link.searchParams.get("l1SignFor")).toBe(VOTER);
+    expect(link.searchParams.get("l1Delegate")).toBe(DELEGATE);
+    expect(field.readOnly).toBe(true);
+    // Focused and selected, ready to copy.
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([
+      0,
+      field.value.length,
+    ]);
+    expect(notice.textContent).toContain(
+      "Couldn't access the clipboard. Copy this signing link manually and send it to 0x0000...00D1."
+    );
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
   it("keeps reading while it waits for the delegate, and moves on once it has signed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -1578,7 +1615,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       renderPanel();
       await findVoteElement("needs-delegate");
       // The delegate signs and proves for this address elsewhere.
-      Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+      proveVotes(VOTER);
       await act(() => vi.advanceTimersByTimeAsync(16_000));
       await waitFor(() =>
         expect(queryVoteElement("needs-delegate")).toBeNull()
@@ -1603,7 +1640,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       expect(
         [...notice.querySelectorAll("p")].map((p) => p.textContent)
       ).toContain(
-        "0x0000...00D1 named this address on Arbitrum One too late for this proposal's snapshot, so for this one it signs a free message instead. Here is how:"
+        "0x0000...00D1 named this address on Arbitrum One too late for this proposal's snapshot, so it can authorize this address by signing a free message. The signature covers every proposal that uses this Arbitrum One snapshot."
       )
     );
     expect(notice.textContent).not.toMatch(/hasn't named this address/);
@@ -1613,7 +1650,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(voteElement("copy-sign-link")).toBeTruthy();
   });
 
-  it("says votes from an address the EOA delegate doesn't name count only on proposals it signs for", async () => {
+  it("explains how a signature authorizes an address for a shared snapshot", async () => {
     mocks.readContract.mockResolvedValue(DELEGATE);
     mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
     renderPanel();
@@ -1622,7 +1659,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       /^0x0000\.\.\.00d1 doesn't name this address on Arbitrum OneOn Ethereum this address names 0x0000\.\.\.00d1, but on Arbitrum One 0x0000\.\.\.00d1 names 0x\S+ as its Ethereum address\./i
     );
     expect(notice).toMatch(
-      /Until 0x0000\.\.\.00d1 names this address on Arbitrum One, votes from it count only on proposals 0x0000\.\.\.00d1 signs for\./i
+      /0x0000\.\.\.00d1 can sign to authorize this address for a new snapshot\. The signature covers all proposals sharing that snapshot\./i
     );
     expect(notice).not.toMatch(/paired with|broken/i);
   });
@@ -1632,17 +1669,13 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       mine(hash, OTHER_ACCOUNT)
     );
     // VOTER is the EOA delegate here, opening the link OTHER_ACCOUNT sent it.
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    );
+    openSigningLink(OTHER_ACCOUNT, VOTER);
     renderPanel();
 
     const authorizeAs = await findVoteElement("authorize-as");
     await waitFor(() =>
       expect(authorizeAs.textContent).toMatch(
-        /Let 0x00000000000000000000000000000000000000b2 vote with your voting power \(1,000 ARB\) on this proposal/
+        /Let 0x00000000000000000000000000000000000000b2 vote with your voting power \(1K ARB\) on this proposal/
       )
     );
     const signingSteps = [
@@ -1659,7 +1692,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     );
     expect(authorizeAs.textContent).not.toMatch(/sent you/);
     expect(signingSteps[1]!.textContent).toMatch(
-      /Once you have, only 0x00000000000000000000000000000000000000b2 can vote with this voting power on this proposal, and on any other proposal that reads the same Arbitrum One snapshot\. That can't be undone\./
+      /If your signature is confirmed first, only 0x00000000000000000000000000000000000000b2 can vote with this voting power on this proposal, and on any other proposal that reads the same Arbitrum One snapshot\. That can't be undone\./
     );
     expect(signingSteps[2]!.textContent).toMatch(
       /^30x0000\.\.\.00b2 opens this proposal from this link, pairs/i
@@ -1678,10 +1711,8 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     expect(queryVoteElement("support-for")).toBeNull();
     // With no header on this screen, this line is the only power figure.
     const power = voteElement("power");
-    expect(power.textContent).toBe("1,000 ARB");
-    expect(power.parentElement!.textContent).toBe(
-      "Your voting power: 1,000 ARB"
-    );
+    expect(power.textContent).toBe("1K ARB");
+    expect(power.parentElement!.textContent).toBe("Your voting power: 1K ARB");
     expect(voteText("power-at")).toMatch(
       /^Counted at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses$/
     );
@@ -1699,7 +1730,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
 
     await voteWhenReady();
     expect(await findVoteText("authorized")).toMatch(
-      /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
+      /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1K ARB\) on this proposal\./
     );
     expect(queryVoteElement("authorize-check")).toBeNull();
     // Opened without the link, the voter's panel doesn't know this delegate.
@@ -1707,11 +1738,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       /Tell 0x0000\.\.\.00b2 to open this proposal from this same signing link: its panel then shows step 3, pairing \(once\) and voting, ready to go\./
     );
     // Step 3 is the voter's: it is due, not done.
-    expect(
-      [...voteElement("signing-steps").querySelectorAll("li")].map((li) =>
-        li.getAttribute("data-state")
-      )
-    ).toEqual(["done", "done", "now"]);
+    expect(signingStepStates()).toEqual(["done", "done", "now"]);
     expect(queryVoteElement("power")).toBeNull();
     // Signed by the connected delegate, naming the other address.
     expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
@@ -1735,24 +1762,13 @@ describe("an EOA delegate voting from another Ethereum address", () => {
   });
 
   it("shows the delegate's part as done after a reload, from the chain", async () => {
-    Object.assign(voterState(OTHER_ACCOUNT), {
-      votesProven: true,
-      registered: true,
-    });
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    );
+    proveVotes(OTHER_ACCOUNT);
+    openSigningLink(OTHER_ACCOUNT, VOTER);
     renderPanel();
     expect(await findVoteText("authorized")).toMatch(
-      /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1,000 ARB\) on this proposal\./
+      /Done\. 0x0000\.\.\.00b2 can now vote with your voting power \(1K ARB\) on this proposal\./
     );
-    expect(
-      [...voteElement("signing-steps").querySelectorAll("li")].map((li) =>
-        li.getAttribute("data-state")
-      )
-    ).toEqual(["done", "done", "now"]);
+    expect(signingStepStates()).toEqual(["done", "done", "now"]);
     expect(queryVoteElement("submit")).toBeNull();
     // The done message names the power; the power line above it is gone.
     expect(queryVoteElement("power")).toBeNull();
@@ -1762,20 +1778,12 @@ describe("an EOA delegate voting from another Ethereum address", () => {
     voterState(OTHER_ACCOUNT).voted = true;
     // It names another Ethereum address now, which would warn before signing.
     mocks.l2Claimed.mockResolvedValue(addr(0xe1));
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    );
+    openSigningLink(OTHER_ACCOUNT, VOTER);
     renderPanel();
     expect(await findVoteText("blocked")).toMatch(/^Already voted/);
     await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(VOTER));
     await act(async () => {});
-    expect(
-      [...voteElement("signing-steps").querySelectorAll("li")].map((li) =>
-        li.getAttribute("data-state")
-      )
-    ).toEqual(["done", "done", "done"]);
+    expect(signingStepStates()).toEqual(["done", "done", "done"]);
     expect(queryVoteElement("sign-overrides")).toBeNull();
     expect(queryVoteElement("authorize-check")).toBeNull();
     expect(queryVoteElement("submit")).toBeNull();
@@ -1783,12 +1791,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
 
   describe("when the delegate names another Ethereum address on Arbitrum One now", () => {
     const NAMED = addr(0xe1);
-    const openLink = () =>
-      window.history.replaceState(
-        null,
-        "",
-        `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-      );
+    const openLink = () => openSigningLink(OTHER_ACCOUNT, VOTER);
     // The pairing read has answered once the step list shows the button.
     const settled = async () => {
       await waitFor(() => expect(mocks.l2Claimed).toHaveBeenCalledWith(VOTER));
@@ -1802,7 +1805,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
       renderPanel();
       const warning = await findVoteElement("sign-overrides");
       expect(warning.textContent).toBe(
-        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. Signing lets 0x00000000000000000000000000000000000000b2 vote instead of 0x0000...00e1 on this proposal, and on any other proposal that reads the same Arbitrum One snapshot."
+        "On Arbitrum One you name 0x0000...00e1 as your Ethereum address now. If your signature is confirmed first, it lets 0x00000000000000000000000000000000000000b2 vote instead of 0x0000...00e1 on this proposal, and on any other proposal that reads the same Arbitrum One snapshot."
       );
       expect(
         [...warning.querySelectorAll("a")].map((a) => a.getAttribute("title"))
@@ -1827,10 +1830,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
 
     it("shows no warning once the delegate's part is on chain", async () => {
       mocks.l2Claimed.mockResolvedValue(NAMED);
-      Object.assign(voterState(OTHER_ACCOUNT), {
-        votesProven: true,
-        registered: true,
-      });
+      proveVotes(OTHER_ACCOUNT);
       openLink();
       renderPanel();
       await findVoteElement("authorized");
@@ -1841,19 +1841,10 @@ describe("an EOA delegate voting from another Ethereum address", () => {
 
   it("signs for its own Arbitrum One votes even when paired on Ethereum with another delegate", async () => {
     mocks.readContract.mockResolvedValue(DELEGATE);
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    );
+    openSigningLink(OTHER_ACCOUNT, VOTER);
     renderPanel();
     await findVoteElement("authorize-as");
-    await waitFor(() =>
-      expect(mocks.readLaterVote).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ delegate: VOTER, l1Voter: OTHER_ACCOUNT })
-      )
-    );
+    await expectVoteRead(VOTER, OTHER_ACCOUNT);
     expect(
       mocks.readLaterVote.mock.calls.every(([, i]) => i.delegate === VOTER)
     ).toBe(true);
@@ -1861,12 +1852,8 @@ describe("an EOA delegate voting from another Ethereum address", () => {
 
   it("keeps the link's delegate for a voter that opens its own link before pairing on Ethereum", async () => {
     // The delegate has signed and proven for VOTER; VOTER names nobody on Ethereum yet.
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${VOTER}&l1Delegate=${DELEGATE}`
-    );
+    proveVotes(VOTER);
+    openSigningLink(VOTER, DELEGATE);
     renderPanel();
     // The connected wallet votes, with the link's delegate's voting power.
     const route = within(await findVoteElement("as")).getByTestId(
@@ -1904,11 +1891,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
   });
 
   it("says whose signing link it is when another wallet opens it", async () => {
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${DELEGATE}`
-    );
+    openSigningLink(OTHER_ACCOUNT, DELEGATE);
     renderPanel();
     expect(await findVoteText("sign-link-other")).toMatch(
       /Connect 0x0000\.\.\.00d1 to sign/i
@@ -1919,11 +1902,7 @@ describe("an EOA delegate voting from another Ethereum address", () => {
   });
 
   it("cancels signing for another address and votes as itself", async () => {
-    window.history.replaceState(
-      null,
-      "",
-      `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-    );
+    openSigningLink(OTHER_ACCOUNT, VOTER);
     renderPanel();
     fireEvent.click(await findVoteElement("authorize-cancel"));
     expect(queryVoteElement("authorize-as")).toBeNull();
@@ -1945,14 +1924,14 @@ describe("before the snapshot locks", () => {
       CONTRACT_CODE,
       VOTER,
       "ok",
-      /^On Arbitrum One, 0x0000\.\.\.00d1 names this address as its Ethereum address now\. This proposal's snapshot decides: a pairing takes about 7 days to count on Ethereum, so a newer one applies to later proposals\.$/i,
+      /^On Arbitrum One, 0x0000\.\.\.00d1 names this address as its Ethereum address now\. The first vote locks the snapshot. A pairing usually takes about 7 days to count on Ethereum and must be included in that snapshot\.$/i,
     ],
     [
       "a contract that hasn't named it",
       CONTRACT_CODE,
       null,
       "warn",
-      /is a contract, so it can't sign\. On Arbitrum One it has to name this address as its Ethereum address\. A pairing made now applies to later proposals, not this one\.$/,
+      /is a contract, so it can't sign\. On Arbitrum One it has to name this address as its Ethereum address\. The first vote locks the snapshot. A new pairing may not be confirmed in time\.$/,
     ],
     [
       "a contract that names another address",
@@ -1993,9 +1972,9 @@ describe("before the snapshot locks", () => {
           : { code };
       renderPanel();
       const preview = await findVoteElement("power-now");
-      expect(preview.textContent).toBe("2,500 ARB now");
+      expect(preview.textContent).toBe("2.5K ARB now");
       expect(voteText("as-route")).toMatch(
-        /Voting power fromArbitrum OneConnected wallet·2,500 ARB now/i
+        /Voting power fromArbitrum OneConnected wallet·2.5K ARB now/i
       );
       expect(voteText("power-now-note")).toMatch(
         /This number can change before you vote\. This proposal counts voting power at an Arbitrum One block from about 7 days before its snapshot\. The first vote fixes that block, and this panel then shows the power that counts\./
@@ -2011,9 +1990,7 @@ describe("before the snapshot locks", () => {
 
 describe("an address that is a contract (a Safe) on Arbitrum One", () => {
   beforeEach(() => {
-    mocks.l2Code.mockImplementation(async (a: Address) =>
-      isAddressEqual(a, VOTER) ? CONTRACT_CODE : "0x"
-    );
+    arbitrumContract(VOTER);
   });
 
   it("doesn't offer its own votes: the wallet it names votes for it", async () => {
@@ -2024,7 +2001,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     // The same rows as any voter: the wallet it names votes, with the Safe's votes and power.
     await findVoteElement("power");
     expect(voteText("as-route")).toMatch(
-      /^Voting walletEthereum0x0000\.\.\.00b2Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
+      /^Voting walletEthereum0x0000\.\.\.00b2Voting power fromArbitrum OneConnected wallet·1K ARBChange pairingCounted at Arbitrum One block 5,000/i
     );
     expect(notice.textContent).toMatch(
       /Connect 0x0000\.\.\.00b2 to voteA contract wallet like a Safe exists only on Arbitrum One, so its votes are cast from the Ethereum wallet it names\. A change takes about 7 days to count\.$/i
@@ -2059,7 +2036,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     const notice = await findVoteElement("arbitrum-contract");
     await findVoteElement("power");
     expect(voteText("as-route")).toMatch(
-      /^Voting walletEthereumNone in time for this proposal's snapshotVoting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingVoting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. No Ethereum wallet can vote with it on this proposal\.$/i
+      /^Voting walletEthereumNone in time for this proposal's snapshotVoting power fromArbitrum OneConnected wallet·1K ARBChange pairingVoting power at Arbitrum One block 5,000( \(.+\))?, the block this proposal's snapshot uses\. No Ethereum wallet can vote with it on this proposal\.$/i
     );
     expect(notice.textContent).toMatch(
       /No Ethereum wallet was paired in time for this proposal's snapshotA contract wallet like a Safe exists only on Arbitrum One, so it votes through an Ethereum wallet it names there\.It names 0x0000\.\.\.00b2 now\. That pairing came too late for this proposal's snapshot, so it applies to later proposals, not this one\.$/
@@ -2076,7 +2053,7 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
     await findVoteElement("power");
     const route = voteElement("as-route");
     expect(route.textContent).toMatch(
-      /^Voting walletEthereum0x0000\.\.\.00d1Voting power fromArbitrum OneConnected wallet·1,000 ARBChange pairingCounted at Arbitrum One block 5,000/i
+      /^Voting walletEthereum0x0000\.\.\.00d1Voting power fromArbitrum OneConnected wallet·1K ARBChange pairingCounted at Arbitrum One block 5,000/i
     );
     expect(route.querySelector("a[target=_blank]")!.getAttribute("href")).toBe(
       `https://etherscan.io/address/${DELEGATE}`
@@ -2259,12 +2236,14 @@ describe("an address that is a contract (a Safe) on Arbitrum One", () => {
 });
 
 describe("a pairing made after the snapshot", () => {
-  it("says it counts from the next proposal, with no pairing link", async () => {
+  it("says it applies to later proposals, with no pairing link", async () => {
     chain.blocker = needsClaim(null, VOTER);
     renderPanel();
     const shown = await findVoteElement("blocked");
     expect(shown.textContent).toMatch(/Paired after this proposal's snapshot/);
-    expect(shown.textContent).toMatch(/counts from the next proposal/);
+    expect(shown.textContent).toMatch(
+      /The pairing applies to later proposals, not this one\.$/
+    );
     expect(screen.queryByText("Finish pairing")).toBeNull();
   });
 });
@@ -2276,8 +2255,7 @@ describe("a contract wallet (Safe) on Ethereum", () => {
 
   async function queueFirstStep() {
     voterState(VOTER).signs = false;
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await findVoteElement("queued");
   }
 
@@ -2297,12 +2275,7 @@ describe("a contract wallet (Safe) on Ethereum", () => {
 
     // Continue before the owners execute it: nothing is sent again.
     await voteWhenReady();
-    await waitFor(() =>
-      expect(mocks.toast.info).toHaveBeenCalledWith(
-        expect.stringMatching(/hasn't run yet/),
-        expect.anything()
-      )
-    );
+    await expectToast("info", /hasn't run yet/);
     expect(sends()).toHaveLength(1);
     expect(rows()).toMatchObject({ votes: "queued", address: "queued" });
 
@@ -2375,7 +2348,7 @@ describe("a contract wallet (Safe) on Ethereum", () => {
   });
 
   it("keeps the vote button disabled until it knows whether this address is a contract", async () => {
-    Object.assign(voterState(VOTER), { signs: false });
+    voterState(VOTER).signs = false;
     let settle!: (code: Hex) => void;
     mocks.l1Code.mockReturnValue(new Promise<Hex>((r) => (settle = r)));
     renderPanel();
@@ -2390,7 +2363,7 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     renderPanel();
     const notice = await findVoteElement("contract-cant-sign");
     expect(notice.textContent).toMatch(/contract on Ethereum/);
-    expect(voteText("power")).toBe("1,000 ARB");
+    expect(voteText("power")).toBe("1K ARB");
     expect(notice.textContent).toMatch(
       /A pairing takes about 7 days to count on Ethereum, so it applies to later proposals, not this one\./
     );
@@ -2417,7 +2390,7 @@ describe("a contract wallet (Safe) on Ethereum", () => {
         .map((c) => c.args?.[1]);
 
     it("starts the new delegate's steps afresh, and the vote button sends its proofs", async () => {
-      Object.assign(voterState(VOTER), { signs: false });
+      voterState(VOTER).signs = false;
       renderPanel();
       fireEvent.click(await findVoteElement("change"));
       fireEvent.change(voteElement("delegate-input"), {
@@ -2458,15 +2431,10 @@ describe("a contract wallet (Safe) on Ethereum", () => {
 
     it("starts over when a delegate cancels a signing link it queued proofs for", async () => {
       // VOTER is a Safe on Ethereum, and the delegate in OTHER_ACCOUNT's link.
-      Object.assign(voterState(OTHER_ACCOUNT), { signs: false });
-      Object.assign(voterState(VOTER), { signs: false });
-      window.history.replaceState(
-        null,
-        "",
-        `/proposal/7?l1SignFor=${OTHER_ACCOUNT}&l1Delegate=${VOTER}`
-      );
-      renderPanel();
-      await voteWhenReady();
+      voterState(OTHER_ACCOUNT).signs = false;
+      voterState(VOTER).signs = false;
+      openSigningLink(OTHER_ACCOUNT, VOTER);
+      await renderAndVote();
       await findVoteElement("queued");
       expect(sends()).toHaveLength(1);
 
@@ -2479,7 +2447,7 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     });
 
     it("starts over for another connected wallet", async () => {
-      Object.assign(voterState(VOTER), { signs: false });
+      voterState(VOTER).signs = false;
       const view = renderPanel();
       await voteWhenReady();
       await findVoteElement("queued");
@@ -2493,6 +2461,53 @@ describe("a contract wallet (Safe) on Ethereum", () => {
   });
 });
 
+describe("when Arbitrum One can't be read", () => {
+  beforeEach(() => {
+    chain.blocker = {
+      code: "L2_UNREADABLE",
+      l2Block: BigInt(5000),
+      detail: "missing trie node",
+    };
+  });
+
+  it("says the site's node couldn't serve the snapshot block, with no settings to open", async () => {
+    renderPanel();
+    expect(await findVoteText("blocked")).toBe(
+      "Couldn't read Arbitrum OneYour vote is proven against Arbitrum One state at block 5,000, which needs an archive node. The Arbitrum One node this site uses couldn't serve it (missing trie node). This panel keeps trying."
+    );
+    expect(screen.queryByText("Open RPC settings")).toBeNull();
+  });
+
+  it("offers the RPC settings in dev mode, where the sheet renders", async () => {
+    window.history.replaceState(null, "", "/proposal/7?devmode=true");
+    renderPanel();
+    expect(await findVoteText("blocked")).toMatch(
+      /Your Arbitrum RPC couldn't serve it \(missing trie node\)\.Open RPC settings$/
+    );
+    fireEvent.click(screen.getByText("Open RPC settings"));
+    expect(mocks.openSettings).toHaveBeenCalledWith("rpc");
+  });
+});
+
+describe("changing the connected account", () => {
+  it("starts over for a new account: its own delegate, no old vote", async () => {
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("done");
+
+    mocks.readLaterVote.mockClear();
+    connect(OTHER_ACCOUNT);
+    view.rerenderPanel();
+
+    await waitFor(() => expect(mocks.readLaterVote).toHaveBeenCalled());
+    for (const [, input] of mocks.readLaterVote.mock.calls) {
+      expect(input.l1Voter).toBe(OTHER_ACCOUNT);
+      expect(input.delegate).toBe(OTHER_ACCOUNT);
+    }
+    expect(queryVoteElement("done")).toBeNull();
+  });
+});
+
 describe("run lifetime and repeated sends", () => {
   function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -2502,15 +2517,14 @@ describe("run lifetime and repeated sends", () => {
 
   beforeEach(() => {
     // Only the L1 claim is left before the vote.
-    Object.assign(voterState(VOTER), { votesProven: true, registered: true });
+    proveVotes(VOTER);
   });
 
   it("waits again on the same hash after a receipt wait times out", async () => {
     mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
       throw new WaitForTransactionReceiptTimeoutError({ hash });
     });
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
     await voteWhenReady();
     await findVoteElement("done");
@@ -2524,26 +2538,18 @@ describe("run lifetime and repeated sends", () => {
   });
 
   it("waits on a vote whose wait timed out, not a second vote, after the choice changes", async () => {
-    Object.assign(voterState(VOTER), { claimedOnL1: VOTER });
+    voterState(VOTER).claimedOnL1 = VOTER;
     mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
       throw new WaitForTransactionReceiptTimeoutError({ hash });
     });
-    renderPanel();
-    await voteWhenReady();
-    await waitFor(() =>
-      expect(mocks.toast.error).toHaveBeenCalledWith(
-        "Your For vote is still pending on Ethereum. Voting again waits for it instead of sending another.",
-        expect.anything()
-      )
+    await renderAndVote();
+    await expectToast(
+      "error",
+      "Your For vote is still pending on Ethereum. Voting again waits for it instead of sending another."
     );
     fireEvent.click(voteElement("support-against"));
     await voteWhenReady();
-    await waitFor(() =>
-      expect(mocks.toast.success).toHaveBeenCalledWith(
-        "Your For vote is recorded on Ethereum",
-        expect.anything()
-      )
-    );
+    await expectToast("success", "Your For vote is recorded on Ethereum");
     expect(mocks.toast.info).toHaveBeenCalledWith(
       "Your For vote is still pending on Ethereum. Waiting for it instead of sending another.",
       expect.anything()
@@ -2592,8 +2598,7 @@ describe("run lifetime and repeated sends", () => {
     const inFlight = mocks.waitForTransactionReceipt.mock.calls[0][0].hash;
     first.unmount();
 
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await findVoteElement("done");
     expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
     expect(mocks.waitForTransactionReceipt.mock.calls[1][0].hash).toBe(
@@ -2607,10 +2612,7 @@ describe("run lifetime and repeated sends", () => {
       // The RPC lags one block behind the claim's receipt, once.
       let lagged = false;
       mocks.readLaterVote.mockImplementation(
-        async (
-          _deps: unknown,
-          input: { delegate: Address; l1Voter: Address }
-        ) => {
+        async (_deps: unknown, input: VoteInput) => {
           const vote = readVote(input.delegate, input.l1Voter);
           if (sends().length > 0 && !lagged) {
             lagged = true;
@@ -2623,8 +2625,7 @@ describe("run lifetime and repeated sends", () => {
           return vote;
         }
       );
-      renderPanel();
-      await voteWhenReady();
+      await renderAndVote();
       await waitFor(() => expect(lagged).toBe(true));
       // The run waits 2 s before it reads again, instead of going on from the lagging read.
       await act(() => vi.advanceTimersByTimeAsync(1_500));
@@ -2643,10 +2644,7 @@ describe("run lifetime and repeated sends", () => {
     let before: LaterVote | null = null;
     let lagging = 4;
     mocks.readLaterVote.mockImplementation(
-      async (
-        _deps: unknown,
-        input: { delegate: Address; l1Voter: Address }
-      ) => {
+      async (_deps: unknown, input: VoteInput) => {
         const vote = readVote(input.delegate, input.l1Voter);
         if (sends().length === 0) before = vote;
         else if (lagging > 0 && before) {
@@ -2656,8 +2654,7 @@ describe("run lifetime and repeated sends", () => {
         return vote;
       }
     );
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await screen.findByTestId("l1-vote-done", {}, { timeout: 15_000 });
     const data = sends().map((s) => s.data);
     expect(new Set(data).size).toBe(data.length);
@@ -2696,14 +2693,8 @@ describe("run lifetime and repeated sends", () => {
 
   it("doesn't call a vote cancelled in the wallet recorded", async () => {
     replaceVote("cancelled", keccak256(toHex("cancel")));
-    renderPanel();
-    await voteWhenReady();
-    await waitFor(() =>
-      expect(mocks.toast.error).toHaveBeenCalledWith(
-        "The transaction was cancelled in your wallet.",
-        expect.anything()
-      )
-    );
+    await renderAndVote();
+    await expectToast("error", "The transaction was cancelled in your wallet.");
     expect(queryVoteElement("done")).toBeNull();
     expect(mocks.toast.success).not.toHaveBeenCalled();
   });
@@ -2711,21 +2702,19 @@ describe("run lifetime and repeated sends", () => {
   it("follows a vote the wallet sped up to its new hash", async () => {
     const sped = keccak256(toHex("sped up"));
     replaceVote("repriced", sped);
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     const done = await findVoteElement("done");
     expect(done.innerHTML).toContain(sped);
   });
 
   it("goes on when a step fails because another account already did it", async () => {
-    Object.assign(voterState(VOTER), { votesProven: false });
+    voterState(VOTER).votesProven = false;
     // The proof transaction reverts: someone proved the same votes first.
     mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
       mine(hash);
       return { status: "reverted" as const, blockNumber: chain.head };
     });
-    renderPanel();
-    await voteWhenReady();
+    await renderAndVote();
     await findVoteElement("done");
     expect(sends().map((s) => s.to)).toEqual([
       deployment.stateMirror,
@@ -2749,8 +2738,7 @@ describe("run lifetime and repeated sends", () => {
         chain.head += BigInt(1);
         return { status: "reverted" as const, blockNumber: chain.head };
       });
-      renderPanel();
-      await voteWhenReady();
+      await renderAndVote();
       await findVoteElement("done");
       expect(sends().map((s) => s.to)).toEqual([
         deployment.multicall3,
@@ -2765,14 +2753,8 @@ describe("run lifetime and repeated sends", () => {
         chain.head += BigInt(1);
         return { status: "reverted" as const, blockNumber: chain.head };
       });
-      renderPanel();
-      await voteWhenReady();
-      await waitFor(() =>
-        expect(mocks.toast.error).toHaveBeenCalledWith(
-          "The transaction failed on Ethereum.",
-          expect.anything()
-        )
-      );
+      await renderAndVote();
+      await expectToast("error", "The transaction failed on Ethereum.");
       expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
       expect(mocks.writeContractAsync).not.toHaveBeenCalled();
     });
@@ -2784,8 +2766,7 @@ describe("run lifetime and repeated sends", () => {
           throw new WaitForTransactionReceiptTimeoutError({ hash });
         }
       );
-      renderPanel();
-      await voteWhenReady();
+      await renderAndVote();
       await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
       expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
       expect(mocks.writeContractAsync).not.toHaveBeenCalled();
@@ -2872,4 +2853,130 @@ describe("the page's content check", () => {
     expect(queryVoteElement("submit")).toBeNull();
     expect(mocks.readLaterVote).not.toHaveBeenCalled();
   });
+});
+
+describe("reviewing a vote before wallet prompts", () => {
+  it("never overwrites an Ethereum claim that changed after the preview", async () => {
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    mocks.readContract.mockResolvedValue(VOTER);
+    renderPanel();
+    await findVoteElement("submit");
+    voterState(VOTER).claimedOnL1 = DELEGATE;
+    mocks.readContract.mockResolvedValue(DELEGATE);
+    await voteWhenReady();
+    await expectToast("error", /source changed/);
+    expect(sends()).toHaveLength(0);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    expect(voterState(VOTER).claimedOnL1).toBe(DELEGATE);
+  });
+
+  it("does not promise a self signature from a contract only deployed on Ethereum", async () => {
+    chain.blocker = { code: "NOT_STARTED", snapshotBlock: BigInt(200) };
+    mocks.l1Code.mockResolvedValue("0x6080");
+    renderPanel();
+    await waitFor(() =>
+      expect(voteText("readiness")).toMatch(/Choose a voting power source/)
+    );
+    expect(voteText("readiness")).not.toMatch(/Ready:/);
+  });
+
+  it("reconnects a contract on Ethereum instead of requesting a chain switch", async () => {
+    mocks.l1Code.mockResolvedValue("0x6080");
+    mocks.wrongNetwork = true;
+    voterState(VOTER).signs = false;
+    renderPanel();
+    await findVoteElement("connect-ethereum");
+    expect(queryVoteElement("submit")).toBeNull();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+
+  it("refuses to relay a signature that does not recover the delegate", async () => {
+    mocks.recover.mockResolvedValueOnce(OTHER_ACCOUNT);
+    await renderAndVote();
+    await expectToast("error", /own key/);
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("requires a current pairing and fresh consent for a changed override", async () => {
+    openSigningLink(OTHER_ACCOUNT, VOTER);
+    mocks.l2Claimed.mockRejectedValue(new Error("RPC unavailable"));
+    renderPanel();
+    await findVoteElement("pairing-error");
+    expect(queryVoteElement("submit")).toBeNull();
+    mocks.l2Claimed.mockResolvedValue(zeroAddress);
+    fireEvent.click(screen.getByText("Try again"));
+    await findVoteElement("submit");
+    mocks.l2Claimed.mockResolvedValue(DELEGATE);
+    await voteWhenReady();
+    await findVoteElement("sign-overrides");
+    expect((voteElement("authorize-confirm") as HTMLInputElement).checked).toBe(
+      false
+    );
+    expect(mocks.signTypedDataAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe("recovering a pending wallet step", () => {
+  const timeout = () =>
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+  it("waits on signed proofs after a remount before asking for another signature", async () => {
+    timeout();
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("pending");
+    view.unmount();
+    await renderAndVote();
+    await findVoteElement("done");
+    expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.waitForTransactionReceipt.mock.calls[1][0].hash).toEqual(
+      mocks.waitForTransactionReceipt.mock.calls[0][0].hash
+    );
+  });
+  it("recovers a pending vote after a reload and offers explicit cancellation recovery", async () => {
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    timeout();
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("pending");
+    view.unmount();
+    renderPanel();
+    expect(await findVoteText("pending")).toMatch(/For vote/);
+    expect(voteText("submit")).toEqual("Check transaction");
+    fireEvent.click(screen.getByText(/I verified it was cancelled/));
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(2);
+  });
+  it("keeps a queued Safe vote and its choice through a remount", async () => {
+    mocks.l1Code.mockResolvedValue("0x6080");
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    const view = renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await findVoteElement("queued");
+    view.unmount();
+    renderPanel();
+    await findVoteElement("queued");
+    expect(voteElement("support-against").getAttribute("aria-checked")).toBe(
+      "true"
+    );
+    await voteWhenReady();
+    await waitFor(() => expect(mocks.toast.info).toHaveBeenCalled());
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("identifies both parties before the signing delegate connects", async () => {
+  connect(undefined);
+  openSigningLink(OTHER_ACCOUNT, VOTER);
+  renderPanel();
+  const panel = await findVoteText("panel");
+  expect(panel).toContain("Connect the Arbitrum One delegate");
+  expect(panel).toContain(VOTER);
+  expect(panel).toContain(OTHER_ACCOUNT);
 });

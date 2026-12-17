@@ -1,104 +1,69 @@
 "use client";
 
 import { ReloadIcon } from "@radix-ui/react-icons";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import type { Hex } from "viem";
 
+import { type Chain, chainName } from "@/components/l1-voting/ChainLogo";
 import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button, type ButtonProps } from "@/components/ui/Button";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { SAFE_WALLET } from "@/lib/l1-voting/safe";
 import { cn } from "@/lib/utils";
 
-export type TxPhase = "wallet" | "confirming" | "done" | "queued";
-export interface TxState {
-  phase: TxPhase;
+interface TxState {
+  phase: "wallet" | "confirming" | "done" | "queued";
   chainName: string;
   chainId: number;
   hash?: Hex;
+  walletHash?: Hex;
 }
 
-export type RunTx = (
-  id: string,
-  opts: { label: string; chainName: string; chainId: number },
-  body: (sent: (hash: Hex) => void, queued: () => void) => Promise<void>
-) => Promise<void>;
+type Claims = Partial<Record<Chain, TxState>>;
 
-/**
- * Wallet actions with visible progress: "wallet" while the wallet prompt is open, "confirming"
- * once a transaction is sent, "done" with its hash. A signature-only action goes straight from
- * "wallet" to "done". A contract wallet (a Safe) answers with its own queue's hash, not a
- * transaction: the action ends "queued", with no hash, until its signers execute it in their own
- * app. Errors toast, except a rejected prompt. Each action is recorded under the key it ran for
- * (the pair on screen), and `states` holds only the current key's; `busy` counts every key, since
- * a wallet prompt is open whichever pair it belongs to.
- */
-export function useTxActions(onSettled: () => void, key: string) {
-  const [states, setStates] = useState<Record<string, TxState>>({});
-  const busy =
-    Object.entries(states).find(
-      ([, s]) => s.phase !== "done" && s.phase !== "queued"
-    )?.[0] ?? null;
-
-  const run = useCallback<RunTx>(
-    async (id, { label, chainName, chainId }, body) => {
-      const set = (state: TxState | null) =>
-        setStates((all) => {
-          const { [id]: _, ...rest } = all;
-          return state ? { ...rest, [id]: state } : rest;
-        });
-      set({ phase: "wallet", chainName, chainId });
-      let hash: Hex | undefined;
-      let inQueue = false;
-      try {
-        await body(
-          (sent) => {
-            hash = sent;
-            set({ phase: "confirming", chainName, chainId, hash: sent });
-          },
-          () => {
-            inQueue = true;
-          }
-        );
-        set(
-          inQueue
-            ? { phase: "queued", chainName, chainId }
-            : { phase: "done", chainName, chainId, hash }
-        );
-      } catch (error) {
-        set(null);
-        if (!isUserRejectedError(error))
-          toast.error(getErrorMessage(error, label), { id: "l1-registration" });
-      } finally {
-        onSettled();
-      }
-    },
-    [onSettled]
+/** Wallet prompts block both chains. A queued Safe waits for execution,
+ * and only the original pair should ever display its queue or receipt. */
+export function useTxActions(onSettled: () => void, pairKey: string) {
+  const [byPair, setByPair] = useState<Record<string, Claims>>({});
+  const busy = Object.values(byPair).some((pair) =>
+    Object.values(pair).some(
+      (tx) => tx?.phase === "wallet" || tx?.phase === "confirming"
+    )
   );
 
-  const scoped = useMemo(() => scopeTx(run, states, key), [run, states, key]);
-  return { states: scoped.states, busy, run: scoped.run };
-}
-
-/**
- * Narrows actions to one key, such as one Safe transaction hash: `run` records each action under
- * it, and `states` holds only the actions recorded under it.
- */
-export function scopeTx(
-  run: RunTx,
-  states: Record<string, TxState>,
-  key: string
-): { run: RunTx; states: Record<string, TxState> } {
-  const prefix = `${key}:`;
-  return {
-    run: (id, opts, body) => run(prefix + id, opts, body),
-    states: Object.fromEntries(
-      Object.entries(states)
-        .filter(([id]) => id.startsWith(prefix))
-        .map(([id, state]) => [id.slice(prefix.length), state])
-    ),
-  };
+  async function run(
+    side: Chain,
+    chainId: number,
+    label: string,
+    submit: (sent: (hash: Hex) => void) => Promise<{ walletHash: Hex } | void>
+  ) {
+    function set(state?: TxState) {
+      setByPair((all) => ({
+        ...all,
+        [pairKey]: { ...all[pairKey], [side]: state },
+      }));
+    }
+    const chain = { chainName: chainName(side), chainId };
+    set({ ...chain, phase: "wallet" });
+    try {
+      let hash: Hex | undefined;
+      const queued = await submit((sent) => {
+        hash = sent;
+        set({ ...chain, phase: "confirming", hash });
+      });
+      if (queued) set({ ...chain, phase: "queued", ...queued });
+      else if (hash) set({ ...chain, phase: "done", hash });
+      else set(); // The form unmounted before it could send.
+    } catch (error) {
+      set();
+      if (!isUserRejectedError(error))
+        toast.error(getErrorMessage(error, label), { id: "l1-registration" });
+    } finally {
+      onSettled();
+    }
+  }
+  return { states: byPair[pairKey] ?? {}, busy, run };
 }
 
 /**
@@ -133,24 +98,43 @@ export function TxButton({
             props.className
           )}
           variant={queued ? "outline" : props.variant}
-          disabled={disabled || pending}
+          disabled={disabled || pending || state?.phase === "done"}
         >
           {pending && <ReloadIcon className="mr-2 h-4 w-4 animate-spin" />}
-          {state?.phase === "wallet"
-            ? "Confirm in your wallet…"
-            : state?.phase === "confirming"
-              ? `Confirming on ${state.chainName}…`
-              : queued
-                ? "Send to the queue again"
-                : idle}
+          {state?.phase === "done"
+            ? "Confirmed. Waiting for the updated pairing…"
+            : state?.phase === "wallet"
+              ? "Confirm in your wallet…"
+              : state?.phase === "confirming"
+                ? `Confirming on ${state.chainName}…`
+                : queued
+                  ? queueHref
+                    ? "Send to the queue again"
+                    : "Send to the wallet again"
+                  : idle}
         </Button>
         {note && <span className="text-xs text-muted-foreground">{note}</span>}
       </div>
       {queued && (
         <p className="text-xs text-muted-foreground" data-testid="tx-queued">
-          In the Safe&apos;s queue. Its signers check and sign it in{" "}
-          {SAFE_WALLET}, then one of them executes it. This step shows as done
-          once it runs on {state.chainName}. If they rejected it, send it again.
+          {queueHref ? (
+            <>
+              In the Safe&apos;s queue. Its signers check and sign it in{" "}
+              {SAFE_WALLET}, then one of them executes it. This step shows as
+              done once it runs on {state.chainName}. If they rejected it, send
+              it again.
+            </>
+          ) : (
+            <>
+              Submitted to your contract wallet. Check its status there before
+              sending again.
+            </>
+          )}
+          {!queueHref && state.walletHash && (
+            <span className="block break-all">
+              Wallet reference {state.walletHash}
+            </span>
+          )}
           {queueHref && (
             <>
               {" "}

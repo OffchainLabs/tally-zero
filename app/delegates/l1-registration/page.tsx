@@ -22,11 +22,10 @@ export default function L1RegistrationPage() {
           Your Voting Power on Ethereum
         </h1>
         <p className="text-muted-foreground">
-          Most proposals are voted on Arbitrum One and don&apos;t need this.
-          Proposals voted on Ethereum count Arbitrum One voting power. By
-          default your wallet votes there with its own. Here you can vote with
-          another address&apos;s voting power, such as a Safe&apos;s, or let
-          another Ethereum wallet vote with yours.
+          Ethereum proposals use your Arbitrum One voting power. If you use the
+          same personal wallet on both networks, you can skip registration on
+          Arbitrum One. For Safes, connect the Safe itself to pair it with the
+          Safe on the other network. For other pairings, open Advanced.
         </p>
       </div>
       {/* Reads ?arbitrum= and ?ethereum= from links like the vote panel's. */}
