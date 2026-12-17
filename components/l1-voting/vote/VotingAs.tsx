@@ -6,7 +6,6 @@ import { type ReactNode, useState } from "react";
 import {
   type Address,
   type PublicClient,
-  formatUnits,
   isAddress,
   isAddressEqual,
 } from "viem";
@@ -18,6 +17,7 @@ import {
 } from "@/components/l1-voting/ChainLogo";
 import { AddressName } from "@/components/l1-voting/registration/AddressName";
 import { Button } from "@/components/ui/Button";
+import { formatVotingPower as arb } from "@/lib/format-utils";
 import { REGISTRATION_PATH, registrationHref } from "@/lib/l1-voting/pairing";
 import { ARBITRUM_CONFIRMATION_DAYS } from "@/lib/l1-voting/timing";
 
@@ -301,7 +301,7 @@ export function VotingAs({
   power,
   linked,
   brokenLink,
-  signsPerProposal,
+  signsPerSnapshot,
   open,
   disabled,
   input,
@@ -319,15 +319,14 @@ export function VotingAs({
   linked: boolean;
   /**
    * Linked on Ethereum, but on Arbitrum One the delegate doesn't name this address. An EOA
-   * delegate (`signs`) can still sign for it on each proposal.
+   * delegate (`signs`) can still authorize it for a snapshot.
    */
   brokenLink: { names: Address | null; signs: boolean } | null;
   /**
-   * Linked on Ethereum to an EOA delegate that names nobody on Arbitrum One: votes count on the
-   * proposals it signs for (the signing link). Only this address's claim says so; the delegate
-   * hasn't agreed to anything.
+   * Only the Ethereum side has claimed the EOA. The delegate can authorize
+   * this wallet via the signing link for each new snapshot.
    */
-  signsPerProposal: boolean;
+  signsPerSnapshot: boolean;
   /** The "Change" box is open. */
   open: boolean;
   disabled: boolean;
@@ -360,7 +359,7 @@ export function VotingAs({
         action={
           linked ? (
             !brokenLink &&
-            !signsPerProposal && (
+            !signsPerSnapshot && (
               <Link
                 href={registrationHref({ arbitrum: delegate, ethereum: voter })}
                 data-testid="l1-vote-change-delegate"
@@ -408,9 +407,9 @@ export function VotingAs({
             .{" "}
             {brokenLink.signs ? (
               <>
-                Until <Addr value={delegate} on="arbitrum" /> names this address
-                on Arbitrum One, votes from it count only on proposals{" "}
-                <Addr value={delegate} on="arbitrum" /> signs for.
+                <Addr value={delegate} on="arbitrum" /> can sign to authorize
+                this address for a new snapshot. The signature covers all
+                proposals sharing that snapshot.
               </>
             ) : (
               <>
@@ -432,24 +431,29 @@ export function VotingAs({
         </div>
       )}
 
-      {linked && signsPerProposal && (
+      {linked && signsPerSnapshot && (
         <div
           data-testid="l1-vote-link-signing"
           className="space-y-1 rounded-md border bg-muted/30 px-3 py-2 text-xs"
         >
           <p className="text-sm font-medium">
-            Votes count only on proposals{" "}
-            <Addr value={delegate} on="arbitrum" /> signs for
+            <Addr value={delegate} on="arbitrum" /> may need to sign for each
+            new snapshot
           </p>
           <p className="text-muted-foreground">
             This address names <Addr value={delegate} on="arbitrum" /> on
             Ethereum, but <Addr value={delegate} on="arbitrum" /> hasn&apos;t
-            named it on Arbitrum One. On each proposal, send it a signing link
-            from this panel. Once it signs, you can vote. To stop needing that,{" "}
-            <Addr value={delegate} on="arbitrum" /> names this address on
-            Arbitrum One. That takes {PAIRING_WAIT} to count on Ethereum.{" "}
+            named it on Arbitrum One. When prompted, send it a signing link from
+            this panel. One signature covers all proposals that use the same
+            Arbitrum One snapshot. Registering this address on Arbitrum One
+            avoids future signatures and takes {PAIRING_WAIT} to count on
+            Ethereum.{" "}
             <Link
-              href={registrationHref({ arbitrum: delegate, ethereum: voter })}
+              href={registrationHref({
+                arbitrum: delegate,
+                ethereum: voter,
+                method: "register",
+              })}
               className="underline"
             >
               Pair on Arbitrum One
@@ -535,8 +539,6 @@ function ChainTag({ chain }: { chain: Chain }) {
     </span>
   );
 }
-
-const arb = (wei: bigint) => Number(formatUnits(wei, 18)).toLocaleString();
 
 type SnapshotPowerValue = {
   votingPower: bigint;
