@@ -115,6 +115,20 @@ describe("checkDeployment", () => {
     expect(await checkDeployment(chain(), pin)).toEqual([]);
   });
 
+  it("rejects a scan floor above deployment and a noncanonical Multicall3 pin", async () => {
+    const problems = await checkDeployment(chain(), {
+      ...pin,
+      governorDeployBlock: BigInt(123),
+      multicall3: addr(0x99),
+    });
+    expect(problems).toContain(
+      "governor already deployed before governorDeployBlock"
+    );
+    expect(problems).toContain(
+      "multicall3 differs from the canonical deployment"
+    );
+  });
+
   it("names each address the chain disagrees with", async () => {
     const problems = await checkDeployment(chain(), {
       ...pin,
