@@ -78,6 +78,16 @@ function actionCopy(
     : addressText(ctx.delegate, ctx.format);
   const voter = named(ctx.voter, ctx);
   const together = plan && !plan.votesProven && proofPlan(plan).length > 1;
+  // Signing as itself while its Arbitrum One claim names another wallet: that wallet's proof can
+  // take the snapshot first.
+  const race =
+    !!plan?.signer &&
+    isAddressEqual(ctx.delegate, ctx.voter) &&
+    isAddressEqual(ctx.delegate, ctx.connected) &&
+    !!ctx.namesNow &&
+    !isAddressEqual(ctx.namesNow, ctx.voter)
+      ? `. This address names ${addressText(ctx.namesNow, ctx.format)} on Arbitrum One. The signature authorizes this address only if it is recorded on Ethereum first. Only the first authorization recorded on Ethereum for a snapshot counts.`
+      : "";
   switch (kind) {
     case "votes":
       return {
@@ -93,9 +103,9 @@ function actionCopy(
           ? "Prove that this address votes with its own votes"
           : `Prove that ${voter} votes for ${delegate}`,
         cost: plan?.signer
-          ? together
-            ? "Sign a free message, then sent with step 1"
-            : "Sign a free message, then 1 transaction"
+          ? (together
+              ? "Sign a free message, then sent with step 1"
+              : "Sign a free message, then 1 transaction") + race
           : together
             ? "From its Arbitrum One pairing, sent with step 1"
             : "From its Arbitrum One pairing, 1 transaction",
@@ -108,7 +118,7 @@ function actionCopy(
           ? `Re-pair this address on Ethereum from ${addressText(replaces, ctx.format)} to ${addressText(ctx.delegate, ctx.format)}`
           : isAddressEqual(ctx.delegate, ctx.voter)
             ? "Pair this address with the same address on Arbitrum One"
-            : `Pair this address with your Arbitrum One address ${addressText(ctx.delegate, ctx.format)}`,
+            : `Pair this address on Ethereum with the Arbitrum One address ${addressText(ctx.delegate, ctx.format)}`,
         cost: "1 transaction, one time",
         before: "Already paired on Ethereum",
       };
@@ -234,6 +244,7 @@ export function Ready({
   queued,
   queuedPlan,
   onResend,
+  onForget,
   support,
   queuedVote,
   waitingForTx,
@@ -261,6 +272,8 @@ export function Ready({
   queuedPlan: ReadyVote | null;
   /** Sends the queued step again, for when its owners rejected it. */
   onResend?: () => void;
+  /** Drops the queued step, for when its owners rejected it or won't execute it. */
+  onForget?: () => void;
   support: number;
   queuedVote: boolean;
   waitingForTx: boolean;
@@ -397,6 +410,29 @@ export function Ready({
             Send again
           </Button>
         </div>
+      )}
+
+      {onForget && !running && (
+        <details className="text-sm text-muted-foreground">
+          <summary className="cursor-pointer">
+            Rejected, or won&apos;t be executed?
+          </summary>
+          <div className="space-y-2 pt-2">
+            <p>
+              Check your wallet&apos;s queue first. While the transaction is
+              there, its owners can still execute it.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="l1-vote-forget-queued"
+              onClick={onForget}
+            >
+              Its owners rejected it or won&apos;t execute it
+            </Button>
+          </div>
+        </details>
       )}
 
       <div className="flex flex-wrap items-center gap-3">

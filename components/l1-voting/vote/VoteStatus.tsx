@@ -1,5 +1,6 @@
 import { Check, Loader2 } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { type Address, isAddressEqual } from "viem";
 
 import { Button } from "@/components/ui/Button";
@@ -16,6 +17,7 @@ import {
   ARBITRUM_CONFIRMATION_WORST_DAYS,
   PAIRING_WINDOW_DAYS,
 } from "@/lib/l1-voting/timing";
+import { cn } from "@/lib/utils";
 import { addressExplorerHref } from "../registration/AddressName";
 
 /**
@@ -42,7 +44,10 @@ export function Addr({
       target="_blank"
       rel="noopener noreferrer"
       title={value}
-      className={`font-mono underline underline-offset-2${full ? " break-all" : ""}`}
+      className={cn(
+        "font-mono underline underline-offset-2",
+        full && "break-all"
+      )}
     >
       {full ? value : shortenAddress(value)}
     </a>
@@ -61,21 +66,21 @@ export function StepMarker({
     "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold";
   if (state === "done")
     return (
-      <span className={`${base} bg-green-600 text-white`} aria-label="Done">
+      <span className={cn(base, "bg-green-600 text-white")} aria-label="Done">
         <Check className="h-3.5 w-3.5" strokeWidth={3} />
       </span>
     );
   if (state === "active")
     return (
       <span
-        className={`${base} bg-primary text-primary-foreground`}
+        className={cn(base, "bg-primary text-primary-foreground")}
         aria-label="In progress"
       >
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
       </span>
     );
   return (
-    <span className={`${base} bg-muted text-muted-foreground`} aria-hidden>
+    <span className={cn(base, "bg-muted text-muted-foreground")} aria-hidden>
       {n}
     </span>
   );
@@ -89,6 +94,8 @@ export type CopyCtx = {
   voter: Address;
   /** The connected wallet. */
   connected: Address;
+  /** The Ethereum address the delegate names on Arbitrum One now, once read. */
+  namesNow?: Address | null;
   /** How addresses print in the text: the page's address format. Short when not given. */
   format?: AddressFormat;
   /**
@@ -250,14 +257,12 @@ export function readinessCopy(
     };
   if (pairing.arbitrumSigns && pairing.arbitrumNames) {
     const other = addressText(pairing.arbitrumNames, ctx.format);
+    const delegate = isAddressEqual(ctx.delegate, ctx.connected)
+      ? "This address"
+      : addressText(ctx.delegate, ctx.format);
     return {
       tone: "warn",
-      text:
-        "On Arbitrum One this delegate names " +
-        other +
-        ". A signature can authorize " +
-        voter +
-        " instead only if confirmed first. Whichever wallet is confirmed first can use this power on every proposal sharing that snapshot.",
+      text: `${delegate} names ${other} on Arbitrum One. Its signature can authorize ${voter} instead only if it is recorded on Ethereum first. Only the first authorization recorded on Ethereum for a snapshot counts, for every proposal sharing that snapshot.`,
     };
   }
   if (pairing.arbitrumSigns && isAddressEqual(ctx.delegate, ctx.voter))
@@ -293,6 +298,7 @@ export function Blocked({
   ctx,
   pairing,
   contractOnEthereum,
+  readFailure,
   onOpenRpcSettings,
 }: {
   blocker: LaterVoteBlocker;
@@ -300,6 +306,8 @@ export function Blocked({
   pairing: PairingNow | null;
   /** The connected address reads as a contract on Ethereum (not pending, not failed). */
   contractOnEthereum: boolean;
+  /** A failed read the readiness line needs, shown before the first vote. */
+  readFailure?: ReactNode;
   /**
    * Opens the RPC settings sheet. Given only where the sheet renders (dev mode); without it the
    * copy names the site's node and offers no button.
@@ -366,6 +374,7 @@ export function Blocked({
             )}
         </div>
       )}
+      {early && readFailure}
       {copy.registration && (
         <Button asChild variant="outline">
           <Link href={pairHref}>Finish pairing</Link>
