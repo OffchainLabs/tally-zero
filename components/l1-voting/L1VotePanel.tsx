@@ -40,12 +40,14 @@ import { readErrorText } from "@/lib/l1-voting/read-error";
 import type { PinnedDeployment } from "@/lib/l1-voting/trust";
 import { ReadFailure } from "./ReadFailure";
 
+import { ArbitrumContractSelf } from "./vote/ArbitrumContractSelf";
 import {
   NeedsDelegateSignature,
   SigningLinkSteps,
   useSigningLink,
 } from "./vote/SigningLink";
 import { useVoteRunner } from "./vote/use-vote-runner";
+import { useVotingPower } from "./vote/use-voting-power";
 import {
   Addr,
   Blocked,
@@ -55,13 +57,8 @@ import {
   type PairingNow,
 } from "./vote/VoteStatus";
 import { Ready, SUPPORT } from "./vote/VoteSteps";
-import {
-  ArbitrumContractSelf,
-  PowerAmount,
-  PowerDetail,
-  useVotingPower,
-  VotingAs,
-} from "./vote/VotingAs";
+import { VotingAs } from "./vote/VotingAs";
+import { PowerAmount, PowerDetail } from "./vote/VotingPower";
 
 /**
  * Vote on an L1 voting proposal, after its first vote. The first voter's script locks the
