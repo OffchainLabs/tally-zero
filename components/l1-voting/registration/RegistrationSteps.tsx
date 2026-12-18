@@ -52,14 +52,18 @@ export function registrationSteps(registration: Registration) {
   const consent =
     (!replaces || draft.confirmation.replace) &&
     (!handover || draft.confirmation.handover);
-  // A contract wallet (a Safe, from Safe{Wallet}) is connected on one chain at a time, so a contract
-  // paired with its own address sends each step from a session on that step's chain.
+  // A contract wallet (a Safe, from Safe{Wallet}) is connected on one chain at a time, so it sends
+  // each of its steps from a session on that step's chain.
   const contractSelf =
     arbitrumIsWallet && ethereumIsWallet && !!pairing && !pairing.arbitrumSigns;
+  const contractOnArbitrum = !!pairing && !pairing.arbitrumSigns;
+  const contractOnEthereum = contractSelf || draft.contractOnEthereum;
   const sendsStep1 =
-    arbitrumIsWallet && !(contractSelf && actions.ensureL2.isWrongNetwork);
+    arbitrumIsWallet &&
+    !(contractOnArbitrum && actions.ensureL2.isWrongNetwork);
   const sendsStep2 =
-    ethereumIsWallet && !(contractSelf && actions.ensureL1.isWrongNetwork);
+    ethereumIsWallet &&
+    !(contractOnEthereum && actions.ensureL1.isWrongNetwork);
   const switchSession = (side: "arbitrum" | "ethereum") => {
     actions.pinCurrent();
     actions.open(side);
@@ -88,8 +92,9 @@ export function registrationSteps(registration: Registration) {
           className="text-xs text-muted-foreground"
           data-testid="l1-reg-claim-can-wait"
         >
-          This one-time claim is required before voting or proposing. The vote
-          panel asks {E} to confirm it when that wallet first votes.{" "}
+          This one-time claim is required before voting or proposing. To make it
+          later, {E} chooses {A} as the voting power source in the vote panel,
+          which asks it to confirm this claim before voting.{" "}
           <WhyEthereumClaimCanWait />
         </p>
       )}
@@ -119,8 +124,9 @@ export function registrationSteps(registration: Registration) {
                 <> ({formatVotingPower(power.votingPower)} ARB now)</>
               )}{" "}
               instead. For an open proposal, the new source must have voting
-              power and authorize this wallet for that proposal’s snapshot. A
-              new Arbitrum One registration cannot change a locked snapshot.{" "}
+              power and authorize this wallet in the Arbitrum One state that
+              proposal’s first vote locks. A new Arbitrum One registration
+              counts only if Ethereum confirms it before that first vote.{" "}
               {bySignature && (
                 <>
                   You still need {A} to authorize this wallet for the snapshot.
@@ -234,14 +240,27 @@ export function registrationSteps(registration: Registration) {
                   Until then, this wallet can sign for itself or{" "}
                   <AddressName address={claim.arbitrumNamesNow} on="ethereum" />{" "}
                   can use the existing registration. Once a voting wallet is
-                  confirmed for a snapshot, only that wallet can use this voting
-                  power on every proposal that shares it.
+                  recorded on Ethereum for a snapshot, only that wallet can use
+                  this voting power on every proposal that shares it.
                 </>
               ) : pairing.arbitrumSigns && !sameWallet ? (
                 <>
                   Until then, {A} can authorize {E} with a signing link from the
                   vote panel. One signature covers every proposal that uses the
                   same Arbitrum One snapshot.
+                  {/* The address it names today can be recorded for a snapshot instead. */}
+                  {claim.arbitrumNamesNow && (
+                    <>
+                      {" "}
+                      On Arbitrum One {A} names{" "}
+                      <AddressName
+                        address={claim.arbitrumNamesNow}
+                        on="ethereum"
+                      />{" "}
+                      today, so the signature counts only if it is recorded on
+                      Ethereum first.
+                    </>
+                  )}
                 </>
               ) : (
                 <>
