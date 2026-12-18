@@ -5,12 +5,15 @@
 
 import {
   type Address,
+  BaseError,
   ContractFunctionExecutionError,
   ContractFunctionZeroDataError,
   ExecutionRevertedError,
   getAddress,
+  HttpRequestError,
   parseAbi,
   type PublicClient,
+  RpcError,
 } from "viem";
 
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
@@ -145,6 +148,28 @@ function reverted(error: unknown): error is ContractFunctionExecutionError {
   );
 }
 
+// How nodes word a read of state they no longer keep: geth's "missing trie node" and "historical
+// state", Nethermind's "No state available", a pruned node's "pruned", a provider plan without
+// "archive" access.
+const NO_HISTORICAL_STATE =
+  /missing trie node|historical state|no state available|state.*(?:not available|unavailable)|pruned|archive/i;
+
+/**
+ * A read refused for want of state at a past block, as a full node or a plan without archive
+ * access refuses it. Some providers refuse a batched request for it with HTTP 403 and no reason.
+ * Any other failure (rate limit, server error, a block the node lacks) is not one.
+ */
+function noHistoricalState(error: unknown): boolean {
+  return (
+    error instanceof BaseError &&
+    !!error.walk(
+      (e) =>
+        (e instanceof RpcError && NO_HISTORICAL_STATE.test(e.details)) ||
+        (e instanceof HttpRequestError && e.status === 403)
+    )
+  );
+}
+
 /**
  * Where a pin and the chain disagree, one line each; empty when they agree. The pin stays the
  * trust root: this only catches a pin typed wrong (or an RPC that answers wrong), so the app can
@@ -161,15 +186,23 @@ export async function checkDeployment(
       problems.push(`${label}: pinned ${want}, chain says ${got}`);
   };
   const chainId = await l1.getChainId();
+  // Every read below is of the pinned chain; another chain may not have the deploy block at all.
   if (chainId !== pinned.l1ChainId)
-    problems.push(`chain id: pinned ${pinned.l1ChainId}, RPC is ${chainId}`);
+    return [`chain id: pinned ${pinned.l1ChainId}, RPC is ${chainId}`];
   if (pinned.governorDeployBlock < BigInt(0))
     problems.push("governorDeployBlock cannot be negative");
   else if (pinned.governorDeployBlock > BigInt(0)) {
-    const prior = await l1.getCode({
-      address: pinned.governor,
-      blockNumber: pinned.governorDeployBlock - BigInt(1),
-    });
+    // This checks the pin's own deploy block, not the RPC, so an RPC that keeps no state that
+    // old skips it rather than stopping the page.
+    const prior = await l1
+      .getCode({
+        address: pinned.governor,
+        blockNumber: pinned.governorDeployBlock - BigInt(1),
+      })
+      .catch((error: unknown) => {
+        if (noHistoricalState(error)) return undefined;
+        throw error;
+      });
     if (prior && prior !== "0x")
       problems.push("governor already deployed before governorDeployBlock");
   }
