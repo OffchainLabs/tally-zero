@@ -76,7 +76,7 @@ function safeStages(arbitrum: Address, ethereum: Address): PrototypeState[] {
       id,
       name: "Finish on Ethereum",
       label:
-        "Your Arbitrum One Safe has approved the pairing. Finish with the Ethereum Safe now or when it first votes.",
+        "The Arbitrum One Safe has approved the pairing. Finish with the Ethereum Safe now or when it first votes.",
       wallet: ethereum,
       on: "ethereum",
       safes,
