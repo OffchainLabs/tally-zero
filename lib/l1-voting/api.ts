@@ -1,5 +1,6 @@
-// The indexer's L1 voting surface, read through the same-origin proxy. Vote plans and
-// registration status are read live from the chain by the indexer, so they are never cached.
+// The indexer's L1 voting surface, read through the same-origin proxy. Registration status is
+// read live from the chain by the indexer, so it is never cached. Votes read only the chain (see
+// lib/l1-voting/later-vote.ts); the vote panel takes suggested delegates from registrations().
 
 import type { Address, Hex } from "viem";
 
@@ -15,47 +16,6 @@ export interface L1VotingDeployment {
   l2DelegateMapping: Address;
   rollup: Address;
   multicall3: Address;
-}
-
-export type VotePlanStepKind =
-  | "checkpoint"
-  | "l1Claim"
-  | "signature"
-  | "bundle";
-
-export interface VotePlanStep {
-  kind: VotePlanStepKind;
-  label: string;
-  signer: "any" | "l1Voter" | "l2Delegate";
-  chainId: number;
-  to?: Address;
-  data?: Hex;
-  calls?: string[];
-  waitForBlock?: string;
-  typedData?: {
-    domain: Record<string, unknown>;
-    types: Record<string, { name: string; type: string }[]>;
-    primaryType: string;
-    message: Record<string, unknown>;
-  };
-}
-
-export interface VotePlan {
-  proposalId: string;
-  governor: Address;
-  chainId: number;
-  delegate: Address;
-  l1Voter: Address;
-  state: string;
-  snapshotLocked: boolean;
-  snapshotBlock: string;
-  checkpointBlock: string | null;
-  assertionHash: Hex | null;
-  provenVotingPower: string | null;
-  blockers: { code: string; message: string }[];
-  steps: VotePlanStep[];
-  vote: { to: Address; chainId: number } | null;
-  head: string;
 }
 
 export interface ClaimRecord {
@@ -99,14 +59,4 @@ export const l1VotingApi = {
   registration: (delegate: Address) =>
     get<DelegateRegistration>(`/registrations/${delegate}`),
   registrations: () => get<RegisteredDelegate[]>("/registrations"),
-  votePlan: (
-    proposalId: string,
-    delegate: Address,
-    l1Voter: Address,
-    signature?: Hex
-  ) => {
-    const query = new URLSearchParams({ delegate, l1Voter });
-    if (signature) query.set("signature", signature);
-    return get<VotePlan>(`/vote-plan/${proposalId}?${query.toString()}`);
-  },
 };
