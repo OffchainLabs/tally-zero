@@ -32,8 +32,8 @@ export function PairingSummary({
         <h2 className="text-lg font-semibold">
           {safes
             ? registration.status === "paired"
-              ? "Your Safes are paired"
-              : "Pair your Safes"
+              ? "These Safes are paired"
+              : "Pair these Safes"
             : "Vote with the same wallet"}
         </h2>
         {safes && !draft.pairing?.arbitrumSideOk && <SafeRegistrationTiming />}
@@ -51,7 +51,7 @@ export function PairingSummary({
                     : !actions.ensureL1.isWrongNetwork &&
                         registration.ethereumIsWallet
                       ? "Choose the Arbitrum One Safe whose voting power this Ethereum Safe will use. Share the pairing link with the Arbitrum One Safe’s signers."
-                      : "Confirm which Ethereum Safe can vote with your Arbitrum One Safe’s voting power. Then share the pairing link with its signers."}
+                      : "Confirm which Ethereum Safe can vote with the Arbitrum One Safe’s voting power. Then share the pairing link with its signers."}
         </p>
       </div>
       <div className="grid items-stretch gap-2 sm:grid-cols-[1fr_auto_1fr]">

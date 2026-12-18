@@ -155,7 +155,6 @@ function VotePanel({
   // The URL keys the reads, so a new Arbitrum RPC from the settings reads again at once.
   const { client: l2, url: l2Url, chainId: l2ChainId } = useArbitrumClient();
 
-  const [support, setSupport] = useState<number>(1);
   const [delegateInput, setDelegateInput] = useState("");
   const [choosingDelegate, setChoosingDelegate] = useState(false);
   // What the Change box held when it opened. Closing it on something that isn't an address puts
@@ -318,6 +317,8 @@ function VotePanel({
     authorized,
     queuedStep,
     queued,
+    support,
+    setSupport,
     wrongContractNetwork,
     pending,
     forgetPending,
@@ -333,7 +334,6 @@ function VotePanel({
     voter,
     voterIsContract,
     authorizing: !!authorizeFor,
-    support,
     refreshClaim: () => void refetchClaim(),
     verifyConsent: async () => {
       if (!voterChecked || !pairing || pairingError) return false;
@@ -417,7 +417,8 @@ function VotePanel({
                   <Addr value={activeSignLink.delegate} on="arbitrum" full /> to
                   review the request to authorize{" "}
                   <Addr value={activeSignLink.voter} on="ethereum" full /> to
-                  vote.
+                  vote. Once the delegate has signed, connect{" "}
+                  <Addr value={activeSignLink.voter} on="ethereum" /> to vote.
                 </>
               ) : (
                 "Connect the Ethereum address that votes for your delegate."
@@ -429,7 +430,13 @@ function VotePanel({
       </div>
     );
 
-  const lockedChoice = queuedStep?.kind === "vote" ? queuedStep.support : null;
+  // A queued or pending vote keeps the choice it was sent with.
+  const lockedChoice =
+    queuedStep?.kind === "vote"
+      ? queuedStep.support
+      : pending?.kind === "vote"
+        ? pending.support
+        : null;
   const selectedSupport = lockedChoice ?? support;
   const supportLabel =
     SUPPORT.find((s) => s.value === selectedSupport)?.label ?? "For";
@@ -439,6 +446,7 @@ function VotePanel({
     delegate: forDelegate ?? address,
     voter: voter ?? address,
     connected: address,
+    namesNow: pairing?.arbitrumNames,
   };
   const pairingNow: PairingNow | null = pairing
     ? {
@@ -481,12 +489,14 @@ function VotePanel({
   const needsOtherSigner =
     !!ready_?.signer && !isAddressEqual(ready_.signer, address);
   // The voter opened its own signing link: telling it to send the link holds only while the read
-  // still waits on that link's delegate to sign (not while loading, nor once signed or voted).
+  // still waits on that link's delegate to sign (not while loading, nor once signed or voted, nor
+  // for a delegate the pairing says can't sign).
   const hideOwnLinkNote =
     !!activeSignLink &&
     isAddressEqual(activeSignLink.voter, address) &&
     !(
       needsOtherSigner &&
+      pairing?.arbitrumSigns !== false &&
       isAddressEqual(ready_!.signer!, activeSignLink.delegate)
     );
   const contractCantSign =
@@ -517,6 +527,15 @@ function VotePanel({
       retry={refetchCode}
     >
       Couldn&apos;t read whether this address is a contract on Ethereum
+    </ReadFailure>
+  );
+  const pairingReadError = !!pairingError && (
+    <ReadFailure
+      testId="l1-vote-pairing-error"
+      error={pairingError}
+      retry={refetchPairing}
+    >
+      Couldn&apos;t read this pairing from the chains
     </ReadFailure>
   );
 
@@ -746,24 +765,17 @@ function VotePanel({
       ) : (authorizeFor &&
           vote.status === "ready" &&
           (!pairing || pairingError)) ||
+        (needsOtherSigner && (!pairing || pairingError)) ||
         (vote.status === "blocked" &&
           vote.blocker.code === "NEEDS_L2_CLAIM" &&
           ownPairingUnknown) ? (
-        pairingError ? (
-          <ReadFailure
-            testId="l1-vote-pairing-error"
-            error={pairingError}
-            retry={refetchPairing}
-          >
-            Couldn&apos;t read this address&apos;s pairing on Arbitrum One
-          </ReadFailure>
-        ) : (
+        pairingReadError || (
           <p
             data-testid="l1-vote-pairing-loading"
             className="flex items-center gap-2 text-sm text-muted-foreground"
           >
-            <Loader2 className="h-4 w-4 animate-spin" /> Checking this address
-            on Arbitrum One…
+            <Loader2 className="h-4 w-4 animate-spin" /> Checking this pairing
+            on the chains…
           </p>
         )
       ) : arbitrumContractUnknown && codeReadError && !running ? (
@@ -784,7 +796,28 @@ function VotePanel({
               : pairingNow
           }
           contractOnEthereum={codeStatus === "success" && !!voterIsContract}
+          readFailure={
+            <>
+              {pairingReadError}
+              {ownVotes && codeReadError}
+            </>
+          }
           onOpenRpcSettings={isDevMode ? () => openSettings("rpc") : undefined}
+        />
+      ) : needsOtherSigner && pairing?.arbitrumSigns === false && !running ? (
+        // No code on Arbitrum One, but a contract on Ethereum: no key to sign with, so like any
+        // contract delegate it has to name this address on Arbitrum One.
+        <Blocked
+          blocker={{
+            code: "NEEDS_L2_CLAIM",
+            claimed: null,
+            claimedNow: pairing.arbitrumNames,
+            votingPower: ready_!.votingPower,
+            l2Block: ready_!.l2Block,
+          }}
+          ctx={ctx}
+          pairing={null}
+          contractOnEthereum={false}
         />
       ) : needsOtherSigner && !running ? (
         <NeedsDelegateSignature
@@ -793,22 +826,15 @@ function VotePanel({
             !!pairing?.arbitrumNames &&
             isAddressEqual(pairing.arbitrumNames, ctx.voter)
           }
+          namesOther={
+            pairing?.arbitrumNames &&
+            !isAddressEqual(pairing.arbitrumNames, ctx.voter)
+              ? pairing.arbitrumNames
+              : null
+          }
         />
       ) : codeReadError && !running ? (
         codeReadError
-      ) : wrongContractNetwork && !running ? (
-        <div
-          data-testid="l1-vote-connect-ethereum"
-          className="space-y-2 text-sm"
-        >
-          <p>
-            Connect this contract wallet on Ethereum to vote. Open the Ethereum
-            Safe if you use Safe{"{Wallet}"}.
-          </p>
-          <Button variant="outline" onClick={() => open()}>
-            Connect on Ethereum
-          </Button>
-        </div>
       ) : contractCantSign && !running ? (
         <div
           data-testid="l1-vote-contract-cant-sign"
@@ -832,12 +858,27 @@ function VotePanel({
             </Link>
           </Button>
         </div>
+      ) : wrongContractNetwork && !running ? (
+        <div
+          data-testid="l1-vote-connect-ethereum"
+          className="space-y-2 text-sm"
+        >
+          <p>
+            Connect this contract wallet on Ethereum to vote. Open the Ethereum
+            Safe if you use Safe{"{Wallet}"}.
+          </p>
+          <Button variant="outline" onClick={() => open()}>
+            Connect on Ethereum
+          </Button>
+        </div>
       ) : (
         <>
           {voterIsContract && !queued && !running && (
             <p className="text-sm text-muted-foreground">
-              Check your wallet’s queue before submitting. A step may already be
-              waiting for approval on another device.
+              Check your wallet&apos;s queue for an earlier vote on this
+              proposal before you queue another. A vote or step sent from
+              another tab or device may already be waiting there, and only the
+              first vote to run counts.
             </p>
           )}
           {pending && !running && (
@@ -883,6 +924,7 @@ function VotePanel({
             onResend={
               queuedWaiting ? () => void runVote(refetch, true) : undefined
             }
+            onForget={queuedWaiting ? forgetPending : undefined}
             support={selectedSupport}
             queuedVote={lockedChoice !== null}
             waitingForTx={!!pending}
