@@ -28,6 +28,11 @@ export const env = createEnv({
     NEXT_PUBLIC_STAGES_SOURCE: z
       .enum(["indexer", "gov-tracker"])
       .default("gov-tracker"),
+    // "true" shows an info button on each L1 vote step that lists the contract calls it makes.
+    // Off when unset.
+    NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO: z
+      .enum(["true", "false"])
+      .optional(),
   },
   runtimeEnv: {
     NEXT_PUBLIC_REOWN_PROJECT_ID: process.env.NEXT_PUBLIC_REOWN_PROJECT_ID,
@@ -41,6 +46,8 @@ export const env = createEnv({
     NEXT_PUBLIC_LOCAL_L1_VOTING_GOVERNOR:
       process.env.NEXT_PUBLIC_LOCAL_L1_VOTING_GOVERNOR,
     NEXT_PUBLIC_STAGES_SOURCE: process.env.NEXT_PUBLIC_STAGES_SOURCE,
+    NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO:
+      process.env.NEXT_PUBLIC_FEATURE_FLAG_L1_CONTRACT_ACTION_INFO,
   },
   skipValidation: !!process.env.VITEST,
 });
