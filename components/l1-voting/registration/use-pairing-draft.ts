@@ -393,6 +393,27 @@ export function usePairingDraft(deployment: PinnedDeployment) {
     });
     choose("ethereum", changed);
   };
+  // The first failed read of the wallet's own claims and code, and whether an own claim has no
+  // value at all (never read, not just out of date).
+  const ownReadError =
+    ownEthereumSide.error ??
+    ownArbitrumSide.error ??
+    ownEthereumCode.error ??
+    ownArbitrumCode.error;
+  const ownClaimUnread = [ownEthereumSide, ownArbitrumSide].some(
+    (read) => read.isError && read.data === undefined
+  );
+  // One retry for every read that failed, the wallet's own and the pairing's.
+  const retryFailedReads = () => {
+    for (const read of [
+      ownEthereumSide,
+      ownArbitrumSide,
+      ownEthereumCode,
+      ownArbitrumCode,
+    ])
+      if (read.isError) void read.refetch();
+    if (pairingError) void refetchPairing();
+  };
   const cancelChoice = (side: Side) => {
     if (side === "ethereum" && restorable) {
       setUserPair(restorable.userPair);
@@ -420,13 +441,10 @@ export function usePairingDraft(deployment: PinnedDeployment) {
       bothWallet && codeKnown && contractOnArbitrum !== contractOnEthereum,
     contractOnEthereum,
     session,
-    readsFailed: !!(
-      pairingError ||
-      ownEthereumSide.error ||
-      ownArbitrumSide.error ||
-      ownEthereumCode.error ||
-      ownArbitrumCode.error
-    ),
+    readsFailed: !!(pairingError || ownReadError),
+    ownReadError,
+    ownClaimUnread,
+    retryFailedReads,
     linked,
     namedByShown,
     setNamedByShown,

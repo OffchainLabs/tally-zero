@@ -196,11 +196,8 @@ function L1ProposalPageBody({
   if (!view) {
     if (isLoading || (deployment && verification.isPending))
       return <ProposalPageSkeleton />;
-    if (error)
-      return (
-        <ProposalPageError title="Failed to load proposal" message={error} />
-      );
-    // Only a scan that found no event means not found; a failed read can be tried again.
+    // Only a scan that found no event means not found; a failed read can be tried again, also
+    // while the indexer is down, since the page can stand on Ethereum alone.
     if (
       verification.isError &&
       !(verification.error instanceof ProposalNotFoundError)
@@ -215,6 +212,10 @@ function L1ProposalPageBody({
             Try again
           </Button>
         </div>
+      );
+    if (error)
+      return (
+        <ProposalPageError title="Failed to load proposal" message={error} />
       );
     return (
       <ProposalPageError

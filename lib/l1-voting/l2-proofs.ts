@@ -109,13 +109,17 @@ export async function getCheckpointProofs(
   arraySlotKey: bigint,
   blockNumber: bigint
 ): Promise<{ value: bigint; lengthProof: Hex[]; lastCheckpointProof: Hex[] }> {
-  const length = BigInt(
-    (await l2.getStorageAt({
-      address,
-      slot: slotHex(arraySlotKey),
-      blockNumber,
-    })) ?? "0x0"
-  );
+  const stored = await l2.getStorageAt({
+    address,
+    slot: slotHex(arraySlotKey),
+    blockNumber,
+  });
+  // A node answers an empty slot with zero; no answer at all is a failed read.
+  if (stored == null)
+    throw new Error(
+      `the Arbitrum RPC gave no value for slot ${slotHex(arraySlotKey)} of ${address} at block ${blockNumber}`
+    );
+  const length = BigInt(stored);
   if (length === BigInt(0))
     throw new UnprovableError(
       `no checkpoints at slot ${slotHex(arraySlotKey)} of ${address} at Arbitrum block ${blockNumber}`

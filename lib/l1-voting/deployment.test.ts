@@ -6,6 +6,7 @@ import {
   encodeFunctionResult,
   getAddress,
   type Hex,
+  HttpRequestError,
   parseAbi,
   type PublicClient,
 } from "viem";
@@ -142,12 +143,12 @@ describe("checkDeployment", () => {
   });
 
   it("stops at a pinned contract with no code, or the wrong chain", async () => {
-    expect(
-      await checkDeployment(chain([MULTICALL3]), { ...pin, l1ChainId: 1 })
-    ).toEqual([
-      "chain id: pinned 1, RPC is 1337",
+    expect(await checkDeployment(chain([MULTICALL3]), pin)).toEqual([
       `multicall3: no code at ${MULTICALL3}`,
     ]);
+    expect(
+      await checkDeployment(chain([MULTICALL3]), { ...pin, l1ChainId: 1 })
+    ).toEqual(["chain id: pinned 1, RPC is 1337"]);
   });
 
   /** The same contracts behind a JSON-RPC node, which answers other reads with `revert`. */
@@ -222,5 +223,119 @@ describe("checkDeployment", () => {
         governor: STATE_MIRROR,
       })
     ).rejects.toThrow();
+  });
+
+  /**
+   * The same contracts behind a node on `chainId` whose read of code at an earlier block answers
+   * `past`: code, or a failure.
+   */
+  const pastNode = (chainId: number, past: () => Promise<string>) =>
+    createPublicClient({
+      transport: custom(
+        {
+          request: async ({
+            method,
+            params,
+          }: {
+            method: string;
+            params: unknown[];
+          }) => {
+            if (method === "eth_chainId") return `0x${chainId.toString(16)}`;
+            if (method === "eth_getCode")
+              return params[1] === "latest" ? "0x60016000" : past();
+            return node({ code: 3, message: "execution reverted" }).request({
+              method,
+              params,
+            } as never);
+          },
+        },
+        { retryCount: 0 }
+      ),
+    }) as unknown as PublicClient;
+  const deployedAt = { ...pin, governorDeployBlock: BigInt(123) };
+
+  it.each([
+    [
+      "a full node",
+      {
+        code: -32000,
+        message:
+          "missing trie node 0f5c8d2e1a (path ) state 0x0f5c is not available",
+      },
+    ],
+    [
+      "a Nethermind full node",
+      {
+        code: -32002,
+        message: "No state available for block 0x16e35ff",
+      },
+    ],
+    [
+      "a provider without archive access",
+      {
+        code: -32602,
+        message: "Archive requests require a personal token.",
+      },
+    ],
+    [
+      "a provider that refuses the batched request",
+      new HttpRequestError({ url: "https://rpc.example", status: 403 }),
+    ],
+  ])(
+    "skips only the deploy block comparison on %s, which has no state for that block",
+    async (_label, failure) => {
+      const noHistory = pastNode(1337, () => Promise.reject(failure));
+      expect(await checkDeployment(noHistory, deployedAt)).toEqual([]);
+      expect(
+        await checkDeployment(noHistory, { ...deployedAt, l2Token: addr(0x88) })
+      ).toEqual([`l2Token: pinned ${addr(0x88)}, chain says ${L2_TOKEN}`]);
+    }
+  );
+
+  it("still finds governor code before the deploy block on a node that keeps that state", async () => {
+    expect(
+      await checkDeployment(
+        pastNode(1337, async () => "0x60016000"),
+        deployedAt
+      )
+    ).toEqual(["governor already deployed before governorDeployBlock"]);
+    expect(
+      await checkDeployment(
+        pastNode(1337, async () => "0x"),
+        deployedAt
+      )
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a rate limit",
+      new HttpRequestError({ url: "https://rpc.example", status: 429 }),
+    ],
+    [
+      "a server error",
+      new HttpRequestError({ url: "https://rpc.example", status: 503 }),
+    ],
+    ["an internal error", { code: -32603, message: "internal error" }],
+    ["a missing block", { code: -32000, message: "header not found" }],
+  ])(
+    "keeps %s on the deploy block read a failed read",
+    async (_label, failure) => {
+      await expect(
+        checkDeployment(
+          pastNode(1337, () => Promise.reject(failure)),
+          deployedAt
+        )
+      ).rejects.toThrow();
+    }
+  );
+
+  it("names a wrong chain without reading a block that chain may not have", async () => {
+    const otherChain = pastNode(11155111, () =>
+      Promise.reject({ code: -32001, message: "block not found" })
+    );
+    expect(
+      await checkDeployment(otherChain, { ...deployedAt, l1ChainId: 1 })
+    ).toEqual(["chain id: pinned 1, RPC is 11155111"]);
   });
 });

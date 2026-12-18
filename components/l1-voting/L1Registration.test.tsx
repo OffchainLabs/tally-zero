@@ -639,6 +639,90 @@ describe("pairing states", () => {
     }
   );
 
+  it("never tells the Ethereum Safe, or a Safe connected on the wrong chain, that the Arbitrum One Safe is its own", async () => {
+    // SAFE is a Safe on Arbitrum One only, OTHER a Safe on Ethereum only, BOTH a Safe on both.
+    const BOTH = addr(0x5b07);
+    chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+    chain.ethereumCode.set(OTHER.toLowerCase(), "0x6080");
+    chain.owners.set(OTHER.toLowerCase(), [BOB]);
+    chain.code.set(BOTH.toLowerCase(), "0x6080");
+    chain.owners.set(BOTH.toLowerCase(), [BOB]);
+    chain.balances.set(SAFE.toLowerCase(), BigInt(5) * MILLION_ARB);
+    chain.delegatesTo.set(SAFE.toLowerCase(), SAFE);
+
+    mocks.walletChainId = 1;
+    connect(OTHER);
+    renderPage();
+    const form = await findRegElement("safe-setup");
+    expect(form.textContent).not.toMatch(/\byour\b/i);
+    fireEvent.change(
+      within(form).getByRole("textbox", { name: "Arbitrum One Safe address" }),
+      { target: { value: SAFE } }
+    );
+    const review = within(form).getByRole("button", { name: "Review pairing" });
+    await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(review);
+    await waitFor(() =>
+      expect(regText("power")).toContain(
+        "All from ARB held by the Arbitrum One Safe"
+      )
+    );
+    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+
+    cleanup();
+    sessionStorage.clear();
+    chain.l1.set(OTHER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), OTHER);
+    renderPage();
+    expect(await status()).toBe("paired");
+    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+
+    cleanup();
+    sessionStorage.clear();
+    chain.l1.clear();
+    chain.l2.clear();
+    mocks.walletChainId = 42161;
+    connect(BOTH);
+    renderPage({ arbitrum: SAFE, ethereum: BOTH });
+    await findRegElement("pairing-summary");
+    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+  });
+
+  it("points an Ethereum Safe's form to the Arbitrum One addresses that named it", async () => {
+    chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+    chain.ethereumCode.set(OTHER.toLowerCase(), "0x6080");
+    chain.owners.set(OTHER.toLowerCase(), [BOB]);
+    chain.l2.set(SAFE.toLowerCase(), OTHER);
+    suggestSources(OTHER, SAFE);
+    mocks.walletChainId = 1;
+    connect(OTHER);
+    renderPage();
+    await findRegElement("safe-setup");
+    const summary = await findRegElement("named-by-summary");
+    expect(summary.textContent).toContain(
+      "Review Arbitrum One addresses naming this wallet (1)"
+    );
+    fireEvent.click(within(summary).getByRole("button"));
+    expect(regElement("advanced").getAttribute("aria-expanded")).toBe("true");
+    expect((await source(SAFE)).textContent).toContain(
+      "Names this wallet on Arbitrum One"
+    );
+  });
+
+  it("moves focus to Advanced when the review of addresses naming this wallet opens it", async () => {
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    suggestSources(ALICE, SAFE);
+    renderPage();
+    const summary = await findRegElement("named-by-summary");
+    const review = within(summary).getByRole("button");
+    expect(review.getAttribute("aria-expanded")).toBe("false");
+    review.focus();
+    fireEvent.click(review);
+    const advanced = regElement("advanced");
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(advanced);
+  });
+
   it("keeps the warning and both addresses when Advanced opens on a linked Safe pair", async () => {
     connect(SAFE);
     renderPage({ arbitrum: SAFE, ethereum: SAFE });
@@ -1141,6 +1225,12 @@ describe("pairing states", () => {
     const row = regElement("step-ethereum");
     expect(row.textContent).toContain("Can wait until this wallet votes");
     expect(row.textContent).toContain("required before voting or proposing");
+    // The vote panel starts from the wallet's own voting power: the source has to be chosen there.
+    expect(regText("claim-can-wait")).toMatch(
+      new RegExp(
+        `^This one-time claim is required before voting or proposing\\. To make it later, Connected wallet chooses ${SAFE} as the voting power source in the vote panel, which asks it to confirm this claim before voting\\.`
+      )
+    );
     expect(row.textContent).not.toContain("Optional");
     expect(row.querySelector("span")!.textContent).toBe("2");
     expect(
@@ -1149,6 +1239,33 @@ describe("pairing states", () => {
         .getAttribute("aria-label")
     ).toBe("Why the Ethereum claim can wait");
   });
+
+  it.each([
+    ["the holder", ALICE],
+    ["a third wallet", BOB],
+  ])(
+    "says the Ethereum wallet, not %s, is prompted when it first votes",
+    async (_, wallet) => {
+      connect(wallet);
+      chain.l2.set(ALICE.toLowerCase(), VOTER);
+      renderPage({ arbitrum: ALICE, ethereum: VOTER });
+      await waitFor(() =>
+        expect(queryRegElement("claim-can-wait")).toBeTruthy()
+      );
+      const row = regElement("step-ethereum");
+      expect(row.textContent).toContain(
+        "Can wait until the Ethereum wallet votes"
+      );
+      expect(row.textContent).not.toContain("this wallet votes");
+      fireEvent.click(regElement("claim-can-wait-why"));
+      const why = (await findRegElement("claim-can-wait-why-content"))
+        .textContent;
+      expect(why).toContain(
+        "If it waits, it chooses that source in the vote panel, which asks it to confirm this transaction before voting."
+      );
+      expect(why).not.toMatch(/\byou(r)?\b/i);
+    }
+  );
 
   it("says the address, not this wallet, votes with its own voting power when the same-address pair isn't this wallet", async () => {
     renderPage({ arbitrum: OTHER, ethereum: OTHER });
@@ -1336,6 +1453,140 @@ describe("pairing states", () => {
     expect(regText("nothing")).toBe("Nothing to do. This pairing is set up.");
   });
 
+  it("asks a Safe on both chains to connect on a step's chain for a pair with another address", async () => {
+    connect(SAFE);
+    // On Ethereum, with step 1 its own Arbitrum One claim.
+    mocks.walletChainId = 1;
+    renderPage({ arbitrum: SAFE, ethereum: VOTER });
+    expect(await status()).toBe("half");
+    await openAdvanced();
+    expect(await findRegText("switch-arbitrum")).toBe(
+      "Next: connect this address on Arbitrum One.Switch wallet"
+    );
+    expect(queryRegElement("l2-submit")).toBeNull();
+
+    // On Arbitrum One, with step 2 its own Ethereum claim.
+    cleanup();
+    sessionStorage.clear();
+    mocks.walletChainId = 42161;
+    chain.l2.set(OTHER.toLowerCase(), SAFE);
+    renderPage({ arbitrum: OTHER, ethereum: SAFE });
+    await openAdvanced();
+    await waitFor(() => expectSteps("done", "now"));
+    expect(await findRegText("switch-ethereum")).toBe(
+      "Next: connect this address on Ethereum.Switch wallet"
+    );
+    expect(queryRegElement("l1-submit")).toBeNull();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+
+  it("doesn't ask a Safe that names itself on both chains to make its Ethereum claim", async () => {
+    const both =
+      "TodayThis contract names itself on Arbitrum One and on Ethereum. It votes on Ethereum with its own voting power (5M ARB) on proposals whose first vote comes after Ethereum confirms its Arbitrum One claim.";
+    connect(SAFE);
+    mocks.walletChainId = 1;
+    chain.l2.set(SAFE.toLowerCase(), SAFE);
+    chain.l1.set(SAFE.toLowerCase(), SAFE);
+    renderPage();
+    expect(await status()).toBe("paired");
+    await openAdvanced();
+    fireEvent.click(await findRegElement("change-source"));
+    await waitFor(() => expect(todayText()).toBe(both));
+    expect(regElement("today").className).toContain("bg-muted/40");
+
+    // The same from a link naming another source.
+    cleanup();
+    renderPage({ arbitrum: OTHER, ethereum: SAFE });
+    await waitFor(() => expect(todayText()).toBe(both));
+
+    // Naming itself on Arbitrum One only, the Ethereum claim is still to make.
+    cleanup();
+    chain.l1.clear();
+    renderPage({ arbitrum: OTHER, ethereum: SAFE });
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        "TodayThis contract names itself on Arbitrum One. Confirm the Ethereum claim before voting."
+      )
+    );
+  });
+
+  it("says what a Safe on both chains that doesn't name itself on Arbitrum One votes with today", async () => {
+    connect(SAFE);
+    savePair(SAFE, SAFE);
+    renderPage();
+    await openAdvanced();
+    fireEvent.click(await findRegElement("change-source"));
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        "TodayOn Arbitrum One this contract names no Ethereum address, so its own voting power isn't used on Ethereum yet."
+      )
+    );
+    const own = await source(SAFE);
+    expect(own.getAttribute("aria-checked")).toBe("true");
+    expect(own.textContent).toBe(
+      "Your own voting powerCurrentDoesn't count today: a contract can't sign for itself, and this one doesn't name itself on Arbitrum One.5M ARB"
+    );
+
+    // Naming another address on Arbitrum One, opening a link with another source.
+    cleanup();
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    renderPage({ arbitrum: OTHER, ethereum: SAFE });
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        `TodayOn Arbitrum One this contract names ${VOTER} as its Ethereum address, so it can't vote on Ethereum with its own voting power.`
+      )
+    );
+    expect((await source(SAFE)).textContent).toContain(
+      "Doesn't count today: a contract can't sign for itself"
+    );
+  });
+
+  it("doesn't ask a Safe only on Ethereum to choose the source it has chosen", async () => {
+    const ETHEREUM_SAFE = getAddress(
+      "0xe5afe0000000000000000000000000000000beef"
+    );
+    chain.ethereumCode.set(ETHEREUM_SAFE.toLowerCase(), "0x6080");
+    chain.owners.set(ETHEREUM_SAFE.toLowerCase(), [ALICE, BOB]);
+    chain.l2.set(SAFE.toLowerCase(), ETHEREUM_SAFE);
+    suggestSources(ETHEREUM_SAFE, SAFE);
+    connect(ETHEREUM_SAFE);
+    savePair(SAFE, ETHEREUM_SAFE);
+    renderPage();
+    await openAdvanced();
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        "TodayThis contract is only deployed on Ethereum, so it can't vote with its own voting power."
+      )
+    );
+    expect((await source(SAFE)).getAttribute("aria-checked")).toBe("true");
+    expectSteps("done", "now");
+  });
+
+  it("tells a contract only on Arbitrum One, as the voting wallet, that it can't vote on Ethereum", async () => {
+    chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+    chain.l2.set(SAFE.toLowerCase(), VOTER);
+    connect(SAFE);
+    mocks.walletChainId = 42161;
+    renderPage({ arbitrum: OTHER, ethereum: SAFE });
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        `TodayThis contract is only deployed on Arbitrum One, so it can't vote on Ethereum. On Arbitrum One it names ${VOTER}.`
+      )
+    );
+    expect((await source(SAFE)).textContent).toContain(
+      "Doesn't count today: this contract is only deployed on Arbitrum One, so it can't vote on Ethereum."
+    );
+
+    cleanup();
+    chain.l2.delete(SAFE.toLowerCase());
+    renderPage({ arbitrum: OTHER, ethereum: SAFE });
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        "TodayThis contract is only deployed on Arbitrum One, so it can't vote on Ethereum."
+      )
+    );
+  });
+
   it("links the mined replacement after speeding up step 1", async () => {
     mocks.replaced = "repriced";
     mocks.writeContractAsync.mockResolvedValue(SENT_HASH);
@@ -1436,6 +1687,22 @@ describe("pairing states", () => {
     expect((regElement("l2-submit") as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("doesn't print the RPC address or the request in a failed step's toast", async () => {
+    mocks.writeContractAsync.mockRejectedValueOnce(
+      new HttpRequestError({
+        url: "https://my-node.example/v1/SECRET_TOKEN",
+        status: 429,
+        body: { method: "eth_sendRawTransaction", params: ["0x1234"] },
+      })
+    );
+    await submitArbitrumClaim();
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledOnce());
+    const [text, options] = mocks.toastError.mock.calls[0]!;
+    expect(text).toMatch(/^HTTP request failed\./);
+    expect(text).not.toMatch(/SECRET_TOKEN|my-node|Request body|viem@/);
+    expect(options).toEqual({ id: "l1-registration" });
+  });
+
   it("doesn't count step 1 as done when the wallet cancelled the transaction", async () => {
     // The cancel mines a transfer in its place, so the claim never lands.
     mocks.replaced = "cancelled";
@@ -1492,15 +1759,17 @@ describe("pairing states", () => {
     // The EOA can still sign for this wallet on a proposal, as step 1's wait line says.
     await waitFor(() =>
       expect(todayText()).toMatch(
-        /^TodayThis wallet names 0x\S+ on Ethereum\. 0x\S+ names another wallet on Arbitrum One\. Its signature can authorize this wallet only if no other wallet has been confirmed for that snapshot\.$/
+        /^TodayThis wallet names 0x\S+ on Ethereum\. 0x\S+ names another wallet on Arbitrum One\. Its signature can authorize this wallet only if it is recorded on Ethereum first\.$/
       )
     );
     const current = await source(ALICE);
     expect(current.textContent).toMatch(
-      /CurrentIt names another wallet on Arbitrum One\. Its signature can authorize this wallet only if confirmed first\./
+      /CurrentIt names another wallet on Arbitrum One\. Its signature can authorize this wallet only if it is recorded on Ethereum first\./
     );
     expect(regText("step1-wait")).toMatch(
-      /One signature covers every proposal/
+      new RegExp(
+        `One signature covers every proposal that uses the same Arbitrum One snapshot\\. On Arbitrum One ${ALICE} names ${OTHER} today, so the signature counts only if it is recorded on Ethereum first\\.$`
+      )
     );
     expect(regElement("l2-claim").getAttribute("data-names")).toBe(OTHER);
     // This wallet named the Arbitrum One side on Ethereum, which doesn't make that side its own:
@@ -1510,6 +1779,34 @@ describe("pairing states", () => {
     expect(regText("arbitrum-names-other")).toMatch(
       /names 0x\S+ as its Ethereum address, not Connected wallet\. Only 0x\S+ can change that\.$/
     );
+  });
+
+  it("keeps Not named back when signing is chosen for an EOA that names another wallet", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    chain.l2.set(ALICE.toLowerCase(), OTHER);
+    renderPage();
+    expect(await status()).toBe("broken");
+    await openAdvanced();
+    fireEvent.click(await findRegElement("method-signature"));
+    await findRegElement("signing-instructions");
+    expect(await status()).toBe("broken");
+    expect(regText("status")).toBe("Not named back");
+  });
+
+  it("says a signature counts only if it is recorded on Ethereum first", async () => {
+    connect(VOTER);
+    chain.l1.set(VOTER.toLowerCase(), ALICE);
+    chain.l2.set(ALICE.toLowerCase(), OTHER);
+    renderPage();
+    await status();
+    await openAdvanced();
+    fireEvent.click(await findRegElement("method-signature"));
+    const text = await findRegText("signing-instructions");
+    expect(text).toContain(
+      `Arbitrum One currently names ${OTHER}. This signature counts only if it is recorded on Ethereum first. Only the first authorization recorded on Ethereum for a snapshot counts.`
+    );
+    expect(text).not.toContain("confirmed first");
   });
 
   it("says votes from a wallet naming a Safe that names another wallet don't count", async () => {
@@ -1584,7 +1881,7 @@ describe("pairing states", () => {
     await waitFor(() => expect(shown("l1-reg-delegate")).toBe(VOTER));
     expect(queryRegElement("step-arbitrum")).toBeNull();
     expect(await findRegText("replaces")).toMatch(
-      /This replaces your current pairing with 0x5afe.*\(its voting power: 5M ARB now\)\. On new proposals voted on Ethereum, its votes use its own voting power \(5M ARB now\) instead\. For an open proposal, the new source must have voting power and authorize this wallet for that proposal’s snapshot\./i
+      /This replaces your current pairing with 0x5afe.*\(its voting power: 5M ARB now\)\. On new proposals voted on Ethereum, its votes use its own voting power \(5M ARB now\) instead\. For an open proposal, the new source must have voting power and authorize this wallet in the Arbitrum One state that proposal’s first vote locks\. A new Arbitrum One registration counts only if Ethereum confirms it before that first vote\./i
     );
     const undo = regElement("l1-submit");
     expect(undo.textContent).toMatch(
@@ -1622,7 +1919,7 @@ describe("pairing states", () => {
     );
     const wait = regText("step1-wait");
     expect(wait).toMatch(
-      /Until then, this wallet can sign for itself or 0x\S+ can use the existing registration.*only that wallet can use this voting power on every proposal that shares it\.$/
+      /Until then, this wallet can sign for itself or 0x\S+ can use the existing registration\. Once a voting wallet is recorded on Ethereum for a snapshot, only that wallet can use this voting power on every proposal that shares it\.$/
     );
     expect(wait).not.toMatch(/Connected wallet|can't use/);
     const submit = regElement("l2-submit") as HTMLButtonElement;
@@ -1890,6 +2187,18 @@ describe("pairing states", () => {
         ethereum: OTHER,
         fromLink: true,
       });
+    });
+
+    it("doesn't ask to confirm with a sender when the link pairs a Safe with its own address", async () => {
+      connect(SAFE);
+      mocks.walletChainId = 1;
+      renderPage({ arbitrum: SAFE, ethereum: SAFE });
+      expect(await status()).toBe("half");
+      const notice = await findRegText("from-link");
+      expect(notice).toMatch(
+        /^This pair came from a link\. Before you send anything, check both addresses\.Arbitrum One/
+      );
+      expect(notice).not.toContain("If someone sent you the link");
     });
 
     it("says so again after the wallet switch", async () => {
