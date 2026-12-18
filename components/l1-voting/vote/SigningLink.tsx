@@ -5,6 +5,7 @@ import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
 
 import { useAddressFormat } from "@/lib/address-format";
 import { registrationHref } from "@/lib/l1-voting/pairing";
+import { cn } from "@/lib/utils";
 import { CopyLink } from "../CopyLink";
 
 import {
@@ -48,12 +49,16 @@ function signLinkHref(
 export function NeedsDelegateSignature({
   ctx,
   namedSince,
+  namesOther,
 }: {
   ctx: CopyCtx;
   /** The delegate names this address on Arbitrum One now: it did so after the snapshot. */
   namedSince: boolean;
+  /** Another Ethereum address the delegate names on Arbitrum One now. */
+  namesOther: Address | null;
 }) {
-  const delegate = addressText(ctx.delegate, useAddressFormat());
+  const format = useAddressFormat();
+  const delegate = addressText(ctx.delegate, format);
   return (
     <div
       data-testid="l1-vote-needs-delegate"
@@ -68,6 +73,13 @@ export function NeedsDelegateSignature({
             {delegate} named this address on Arbitrum One too late for this
             proposal&apos;s snapshot, so it can authorize this address by
             signing a free message.
+          </>
+        ) : namesOther ? (
+          <>
+            {delegate} names {addressText(namesOther, format)} on Arbitrum One.
+            Its signature can authorize this address instead only if it is
+            recorded on Ethereum first. Only the first authorization recorded on
+            Ethereum for a snapshot counts.
           </>
         ) : (
           <>
@@ -136,8 +148,8 @@ export function SigningLinkSteps({
     me === "delegate" ? (
       <>
         You sign a free message and submit the proofs below: 1 signature and 1
-        Ethereum transaction. Only the first authorization confirmed for this
-        snapshot counts. If your signature is confirmed first, only{" "}
+        Ethereum transaction. Only the first authorization recorded on Ethereum
+        for a snapshot counts. If your signature is the first, only{" "}
         <Addr value={voter} on="ethereum" full /> can vote with this voting
         power on this proposal, and on any other proposal that reads the same
         Arbitrum One snapshot. That can&apos;t be undone. Anyone can submit the
@@ -148,10 +160,11 @@ export function SigningLinkSteps({
             className="mt-2 block rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-foreground"
           >
             On Arbitrum One you name <Addr value={namesNow} on="ethereum" /> as
-            your Ethereum address now. If your signature is confirmed first, it
-            lets <Addr value={voter} on="ethereum" full /> vote instead of{" "}
+            your Ethereum address now. Your signature lets{" "}
+            <Addr value={voter} on="ethereum" full /> vote instead of{" "}
             <Addr value={namesNow} on="ethereum" /> on this proposal, and on any
-            other proposal that reads the same Arbitrum One snapshot.
+            other proposal that reads the same Arbitrum One snapshot, only if it
+            is recorded on Ethereum first.
           </span>
         )}
       </>
@@ -186,13 +199,14 @@ export function SigningLinkSteps({
               className="flex items-start gap-2 text-sm"
             >
               <span
-                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                className={cn(
+                  "flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
                   state === "done"
                     ? "bg-green-600 text-white"
                     : state === "now"
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-muted-foreground"
-                }`}
+                )}
               >
                 {state === "done" ? (
                   <Check className="h-3 w-3" strokeWidth={3} />

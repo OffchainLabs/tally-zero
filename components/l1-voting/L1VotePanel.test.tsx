@@ -462,6 +462,19 @@ describe("ready to vote", () => {
     ).toMatch(/Cast your vote1 transaction$/);
   });
 
+  it("says its signature counts only if recorded on Ethereum first while it names another wallet on Arbitrum One", async () => {
+    mocks.l2Claimed.mockResolvedValue(OTHER_ACCOUNT);
+    renderPanel();
+    const step = () =>
+      voteElement("steps").querySelector("li[data-kind='address']")!
+        .textContent;
+    await waitFor(() =>
+      expect(step()).toContain(
+        "Sign a free message, then sent with step 1. This address names 0x0000...00b2 on Arbitrum One. The signature authorizes this address only if it is recorded on Ethereum first. Only the first authorization recorded on Ethereum for a snapshot counts."
+      )
+    );
+  });
+
   it("shows no contract-call details by default", async () => {
     renderPanel();
     await findVoteElement("steps");
