@@ -11,6 +11,7 @@ import {
   chainName,
 } from "@/components/l1-voting/ChainLogo";
 import { addressExplorerHref } from "@/components/l1-voting/registration/AddressName";
+import { cn } from "@/lib/utils";
 
 /** A labelled row of the choice card: the label on the left, its value or choices beside it. */
 export function ChoiceRow({
@@ -129,7 +130,7 @@ export function Choice({
   "data-ethereum"?: string;
 }) {
   return (
-    <div className={`px-3 py-2.5 ${selected ? "bg-primary/5" : ""}`}>
+    <div className={cn("px-3 py-2.5", selected && "bg-primary/5")}>
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -142,9 +143,10 @@ export function Choice({
         >
           <span
             aria-hidden
-            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+            className={cn(
+              "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border",
               selected ? "border-primary" : "border-muted-foreground/50"
-            }`}
+            )}
           >
             {selected && <span className="h-2 w-2 rounded-full bg-primary" />}
           </span>
@@ -160,7 +162,12 @@ export function Choice({
             </span>
             {sub && (
               <span
-                className={`block text-xs ${warn ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
+                className={cn(
+                  "block text-xs",
+                  warn
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-muted-foreground"
+                )}
               >
                 {sub}
               </span>
@@ -197,11 +204,12 @@ export function Tag({
 }) {
   return (
     <span
-      className={`rounded-full border px-1.5 py-px text-[10px] font-medium uppercase tracking-wide ${
+      className={cn(
+        "rounded-full border px-1.5 py-px text-[10px] font-medium uppercase tracking-wide",
         strong
           ? "border-primary/40 bg-primary/10 text-primary"
           : "border-border bg-muted text-muted-foreground"
-      }`}
+      )}
     >
       {children}
     </span>
@@ -278,7 +286,7 @@ export function PowerBar({
             data-part={p.part}
             title={`${p.label}: ${p.amount}`}
             style={{ width: `${pct(p.value)}%` }}
-            className={`h-full min-w-1 ${PART_CLASS[p.part]}`}
+            className={cn("h-full min-w-1", PART_CLASS[p.part])}
           />
         ))}
       </div>
@@ -291,7 +299,7 @@ export function PowerBar({
           >
             <span
               aria-hidden
-              className={`h-2 w-3 rounded-full ${PART_CLASS[p.part]}`}
+              className={cn("h-2 w-3 rounded-full", PART_CLASS[p.part])}
             />
             {p.part === "unused" ? "Not used on Ethereum" : p.label}
           </li>
@@ -330,13 +338,14 @@ export function ToDoRow({
     >
       <div className="flex items-start gap-3">
         <span
-          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-medium ${
+          className={cn(
+            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-medium",
             done
               ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
               : state === "now"
                 ? "bg-primary/15 text-primary"
                 : "bg-muted text-muted-foreground"
-          }`}
+          )}
           aria-label={done ? "Done" : undefined}
         >
           {done ? <Check className="h-3.5 w-3.5" /> : n}
@@ -345,9 +354,10 @@ export function ToDoRow({
           <ChainLogo chain={chain} />
         </span>
         <p
-          className={`min-w-0 flex-1 pt-0.5 text-sm ${
-            done || state === "later" ? "text-muted-foreground" : ""
-          }`}
+          className={cn(
+            "min-w-0 flex-1 pt-0.5 text-sm",
+            (done || state === "later") && "text-muted-foreground"
+          )}
         >
           {title}
           {hint && !done && <span className="mt-1 block w-fit">{hint}</span>}
