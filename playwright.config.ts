@@ -69,14 +69,6 @@ export default defineConfig({
               process.env.NEXT_PUBLIC_LOCAL_L1_VOTING_GOVERNOR,
           }
         : {}),
-      // e2e/l1-voting/safe-tx-service.sh: a local Safe Transaction Service on the testnode.
-      // Only when set: env.ts validates it as a URL, so an empty string fails the build.
-      ...(process.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL
-        ? {
-            NEXT_PUBLIC_SAFE_TX_SERVICE_URL:
-              process.env.NEXT_PUBLIC_SAFE_TX_SERVICE_URL,
-          }
-        : {}),
     },
   },
 });

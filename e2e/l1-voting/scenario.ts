@@ -7,6 +7,11 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
+export const INDEXER =
+  process.env.GOVERNANCE_INDEXER_URL ?? "http://localhost:42069";
+export const L1_CHAIN = 1337;
+export const L1_RPC = process.env.ARBITRUM_TESTNODE_L1_RPC_URL;
+
 export const INDEXER_REPO = process.env.WORST_CASE_INDEXER_REPO ?? "";
 export const RPC_PROXY_CONTROL =
   process.env.WORST_CASE_RPC_CONTROL ?? "http://127.0.0.1:28646";
@@ -61,8 +66,15 @@ export async function scenario(
   return result;
 }
 
+export async function scenarioChecks<T = any>(
+  step: string,
+  ...args: (string | number)[]
+) {
+  return (await scenario(step, ...args)).checks as unknown as T;
+}
+
 export async function scenarioState(): Promise<Record<string, any>> {
-  return (await scenario("state")).checks as unknown as Record<string, any>;
+  return scenarioChecks("state");
 }
 
 /** Take the indexer's Ethereum RPC down or bring it back (the orchestrator's proxy). */
@@ -71,4 +83,29 @@ export async function setIndexerL1Rpc(up: boolean): Promise<void> {
     method: "POST",
   });
   if (!res.ok) throw new Error(`rpc proxy control returned ${res.status}`);
+}
+
+export async function api<T = any>(path: string): Promise<T> {
+  const res = await fetch(`${INDEXER}${path}`);
+  if (!res.ok) throw new Error(`GET ${path} → ${res.status}`);
+  return (await res.json()) as T;
+}
+
+export async function eventually<T>(
+  label: string,
+  probe: () => Promise<T | null | false | undefined>,
+  timeoutMs = 300_000
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const v = await probe();
+      if (v) return v;
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((r) => setTimeout(r, 3_000));
+  }
+  throw new Error(`timed out: ${label}${last ? ` (${String(last)})` : ""}`);
 }
