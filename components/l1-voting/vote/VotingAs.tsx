@@ -408,8 +408,9 @@ export function VotingAs({
             {brokenLink.signs ? (
               <>
                 <Addr value={delegate} on="arbitrum" /> can sign to authorize
-                this address for a new snapshot. The signature covers all
-                proposals sharing that snapshot.
+                this address for a new snapshot. The signature counts only if it
+                is recorded on Ethereum first, and covers all proposals sharing
+                that snapshot.
               </>
             ) : (
               <>

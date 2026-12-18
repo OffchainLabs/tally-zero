@@ -25,7 +25,10 @@ export interface Pairing {
   arbitrumNames: Address | null;
   /** The Arbitrum address the Ethereum address names on Ethereum, now. */
   ethereumNames: Address | null;
-  /** The Arbitrum address signs with its own key (no code, or EIP-7702): not a Safe. */
+  /**
+   * The Arbitrum address signs with its own key (no code, or EIP-7702): not a Safe. For another
+   * Ethereum address, that holds on Ethereum too.
+   */
   arbitrumSigns: boolean;
   arbitrumSideOk: boolean;
   ethereumSideOk: boolean;

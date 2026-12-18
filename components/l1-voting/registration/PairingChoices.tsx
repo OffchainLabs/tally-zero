@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
+import { cn } from "@/lib/utils";
 
 import {
   NAMED_BY_SHOWN,
@@ -157,19 +158,27 @@ export function PairingChoices({
         address,
         "Your own voting power",
         todayInfo.ethereumToday?.own ? current : undefined,
-        {
-          sub:
-            power.ownVotes === BigInt(0)
-              ? "None on Arbitrum One"
-              : delegation.selfDelegated === undefined ||
-                  delegation.fromOthers === undefined
-                ? undefined
-                : delegation.fromOthers === BigInt(0)
-                  ? "All of it from ARB you hold"
-                  : delegation.selfDelegated === BigInt(0)
-                    ? "All of it delegated to you by other holders"
-                    : `${fmt(delegation.selfDelegated)} you hold + ${fmt(delegation.fromOthers)} delegated to you by others`,
-        }
+        // A contract can't sign: its own voting power counts only on both chains, naming itself.
+        todayInfo.ethereumToday?.own && todayInfo.ethereumToday.counts === false
+          ? {
+              sub: draft.contractOnEthereum
+                ? "Doesn't count today: a contract can't sign for itself, and this one doesn't name itself on Arbitrum One."
+                : "Doesn't count today: this contract is only deployed on Arbitrum One, so it can't vote on Ethereum.",
+              warn: true,
+            }
+          : {
+              sub:
+                power.ownVotes === BigInt(0)
+                  ? "None on Arbitrum One"
+                  : delegation.selfDelegated === undefined ||
+                      delegation.fromOthers === undefined
+                    ? undefined
+                    : delegation.fromOthers === BigInt(0)
+                      ? "All of it from ARB you hold"
+                      : delegation.selfDelegated === BigInt(0)
+                        ? "All of it delegated to you by other holders"
+                        : `${fmt(delegation.selfDelegated)} you hold + ${fmt(delegation.fromOthers)} delegated to you by others`,
+            }
       );
     // "Current" here comes from this wallet's own claim on Ethereum, which the source never agreed
     // to. Its line says so, unless the source names this wallet on Arbitrum One.
@@ -181,7 +190,7 @@ export function PairingChoices({
         todayInfo.ethereumToday.counts === false
           ? {
               sub: todayInfo.todaySigns
-                ? "It names another wallet on Arbitrum One. Its signature can authorize this wallet only if confirmed first."
+                ? "It names another wallet on Arbitrum One. Its signature can authorize this wallet only if it is recorded on Ethereum first."
                 : "Doesn't count today: this wallet names it on Ethereum, but it doesn't name this wallet on Arbitrum One.",
               warn: true,
             }
@@ -439,7 +448,10 @@ export function PairingChoices({
                   <button
                     type="button"
                     data-testid={`${testId}-change`}
-                    className={`${side === "ethereum" ? "ml-auto " : ""}text-xs text-muted-foreground underline`}
+                    className={cn(
+                      side === "ethereum" && "ml-auto",
+                      "text-xs text-muted-foreground underline"
+                    )}
                     onClick={() => draft.choose(side)}
                     disabled={actions.busy}
                   >
