@@ -4,7 +4,12 @@
 
 import type { Address } from "viem";
 
-import { type Claim, fakeAddress, type Side } from "./fake-chain";
+import {
+  type ChainFacts,
+  type Claim,
+  fakeAddress,
+  type Side,
+} from "./fake-chain";
 
 export const WALLET = fakeAddress("a11ce");
 /** A Safe on Arbitrum One, with no code on Ethereum. */
@@ -201,3 +206,37 @@ export const STATES = [
   ...SAFE_STAGES.same,
   ...ADVANCED_STATES,
 ];
+
+/** Where the simulated voting power comes from. */
+export type Holding = "held" | "delegated" | "mixed";
+export const HOLDINGS: { id: Holding; label: string }[] = [
+  { id: "held", label: "100M held" },
+  { id: "delegated", label: "100M from others" },
+  { id: "mixed", label: "80M held + 20M from others" },
+];
+
+const MILLION_ARB = BigInt(10) ** BigInt(24);
+
+/** A state's chain facts, with the source wallet's 100M of voting power split as `holding` says. */
+export function factsFor(state: PrototypeState, holding: Holding): ChainFacts {
+  const source = state.safes?.arbitrum ?? state.wallet;
+  const held =
+    holding === "held" ? BigInt(100) : holding === "mixed" ? BigInt(80) : null;
+  return {
+    claims: state.claims,
+    code: { arbitrum: [SAFE, SAFE_BOTH], ethereum: [SAFE_BOTH, ETHEREUM_SAFE] },
+    owners: {
+      [SAFE]: [fakeAddress("0a1"), fakeAddress("0a2")],
+      [SAFE_BOTH]: [fakeAddress("0a1"), fakeAddress("0a2")],
+      [ETHEREUM_SAFE]: [fakeAddress("0a3"), fakeAddress("0a4")],
+    },
+    votes: {
+      [SAFE]: BigInt(5) * MILLION_ARB,
+      [OTHER]: BigInt(7) * MILLION_ARB,
+      [source]: BigInt(100) * MILLION_ARB,
+    },
+    balances: held ? { [source]: held * MILLION_ARB } : {},
+    delegates: held ? { [source]: source } : {},
+    down: state.down,
+  };
+}
