@@ -532,10 +532,16 @@ describe("readLaterVote: the delegate's Arbitrum One claim", () => {
     });
   });
 
-  it("reports a failed read when the claim as it stands now can't be read", async () => {
+  it("reports a failed Arbitrum read when the claim as it stands now can't be read", async () => {
     chain.delegateCode = "0x6080";
     chain.l2ClaimNow = undefined;
-    await expect(read(DELEGATE, VOTER)).rejects.toThrow("fetch failed");
+    expect(await read(DELEGATE, VOTER)).toMatchObject({
+      blocker: {
+        code: "L2_UNREADABLE",
+        l2Block: L2_BLOCK,
+        detail: "fetch failed",
+      },
+    });
   });
 
   it("reports what is already proven for this snapshot", async () => {
