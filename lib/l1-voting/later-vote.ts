@@ -393,14 +393,19 @@ export async function readLaterVote(
         signer = delegate;
       } else {
         // The claim as it stands now, to tell a pairing made after the snapshot from none.
-        const claimedNow = await l2
-          .readContract({
-            address: mappingAddress,
-            abi: DelegateMappingAbi,
-            functionName: "claimed",
-            args: [delegate],
-          })
-          .then((a) => (a === zeroAddress ? null : getAddress(a)));
+        let claimedNow: Address | null;
+        try {
+          claimedNow = await l2
+            .readContract({
+              address: mappingAddress,
+              abi: DelegateMappingAbi,
+              functionName: "claimed",
+              args: [delegate],
+            })
+            .then((a) => (a === zeroAddress ? null : getAddress(a)));
+        } catch (error) {
+          return unreadable(error);
+        }
         return blocked({
           code: "NEEDS_L2_CLAIM",
           claimed,

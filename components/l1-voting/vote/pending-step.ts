@@ -6,6 +6,8 @@ export type PendingStep = {
   hash: Hex;
   queued: boolean;
   support: number;
+  /** The proposal whose panel sent it. A claim's entry is shared across proposals, its choice is not. */
+  proposal?: string;
 };
 
 const fallback = new Map<string, PendingStep>();
@@ -21,7 +23,8 @@ export function readPending(key: string): PendingStep | null {
       typeof entry.queued === "boolean" &&
       typeof entry.hash === "string" &&
       isHash(entry.hash) &&
-      [0, 1, 2].includes(entry.support)
+      [0, 1, 2].includes(entry.support) &&
+      (entry.proposal === undefined || typeof entry.proposal === "string")
     )
       return entry;
   } catch {
