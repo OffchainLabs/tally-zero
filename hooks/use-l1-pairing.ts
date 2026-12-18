@@ -68,6 +68,15 @@ export function useArbitrumCode(
   });
 }
 
+function useEthereumCode(l1: PublicClient | undefined, address: Wallet) {
+  return useQuery({
+    queryKey: ["l1-voting", "ethereum-code", l1?.uid, address],
+    queryFn: async () => (await l1!.getCode({ address: address! })) ?? "0x",
+    enabled: !!l1 && !!address,
+    staleTime: 10_000,
+  });
+}
+
 export function useL1Pairing({
   l1,
   l2,
@@ -91,24 +100,45 @@ export function useL1Pairing({
     complete
   );
   const code = useArbitrumCode(l2, arbitrum, complete);
-  const error = complete ? (arb.error ?? eth.error ?? code.error) : null;
+  // Signing for another Ethereum address takes the Arbitrum address's own key, which a contract on
+  // Ethereum doesn't have either. The same address on both sides is the page's own wallet, whose
+  // Ethereum code the page reads itself.
+  const forOther = complete && !isAddressEqual(arbitrum, ethereum);
+  const ethereumCode = useEthereumCode(l1, forOther ? arbitrum : null);
+  const error = complete
+    ? (arb.error ?? eth.error ?? code.error ?? ethereumCode.error)
+    : null;
   return {
     data:
       complete &&
       arb.data !== undefined &&
       eth.data !== undefined &&
-      code.data !== undefined
+      code.data !== undefined &&
+      (!forOther || ethereumCode.data !== undefined)
         ? pairingFrom({
             arbitrum,
             ethereum,
             arbitrumNames: arb.data,
             ethereumNames: eth.data,
-            arbitrumSigns: signsWithOwnKey(code.data),
+            arbitrumSigns:
+              signsWithOwnKey(code.data) &&
+              (!forOther || signsWithOwnKey(ethereumCode.data)),
           })
         : undefined,
-    isLoading: complete && (arb.isLoading || eth.isLoading || code.isLoading),
+    isLoading:
+      complete &&
+      (arb.isLoading ||
+        eth.isLoading ||
+        code.isLoading ||
+        ethereumCode.isLoading),
     error,
-    refetch: () => Promise.all([arb.refetch(), eth.refetch(), code.refetch()]),
+    refetch: () =>
+      Promise.all([
+        arb.refetch(),
+        eth.refetch(),
+        code.refetch(),
+        ...(forOther ? [ethereumCode.refetch()] : []),
+      ]),
     arbitrumClaim: arb,
     arbitrumCode: code.data,
   };
@@ -138,10 +168,12 @@ export function useSuggestedDelegates(
     const seen = new Set<Address>();
     if (voter) {
       // The indexer's body is cast, not checked: a body that is not an array, or an entry that
-      // is not an object, suggests no one
+      // is not an object or whose addresses are not text, suggests no one
       for (const record of Array.isArray(registrations) ? registrations : []) {
         if (!record || typeof record !== "object") continue;
         const { l1Address, l2Delegate } = record;
+        if (typeof l1Address !== "string" || typeof l2Delegate !== "string")
+          continue;
         if (!isAddress(l1Address) || !isAddress(l2Delegate)) continue;
         if (
           isAddressEqual(l1Address, voter) &&
