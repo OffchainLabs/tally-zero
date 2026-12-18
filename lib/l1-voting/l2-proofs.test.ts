@@ -98,6 +98,15 @@ describe("getCheckpointProofs", () => {
     ).rejects.toBeInstanceOf(UnprovableError);
   });
 
+  it("takes no answer for the array's length as a failed read, not an empty array", async () => {
+    const client = l2({ length: BigInt(3), last: BigInt(1) << BigInt(32) });
+    client.getStorageAt = (async () => null) as never;
+    const read = getCheckpointProofs(client, TOKEN, BigInt(1), BigInt(1));
+    await expect(read).rejects.toThrow(/no value for slot/);
+    await expect(read).rejects.not.toBeInstanceOf(UnprovableError);
+    expect(client.getProof).not.toHaveBeenCalled();
+  });
+
   it("calls a last checkpoint of zero votes unprovable", async () => {
     await expect(
       getCheckpointProofs(

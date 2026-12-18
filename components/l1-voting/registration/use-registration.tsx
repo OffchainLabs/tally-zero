@@ -34,6 +34,7 @@ import {
   useSuggestedDelegates,
 } from "@/hooks/use-l1-pairing";
 import { formatVotingPower } from "@/lib/format-utils";
+import { type DelegateRegistration } from "@/lib/l1-voting/api";
 import { tokenVotesAbi } from "@/lib/l1-voting/later-vote";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
 import { SAFE_ABI } from "@/lib/l1-voting/safe";
@@ -48,6 +49,19 @@ const TOKEN_DELEGATION_ABI = parseAbi([
   "function balanceOf(address account) view returns (uint256)",
   "function delegates(address account) view returns (address)",
 ]);
+
+// The indexer's body is cast, not checked: claimers that are not a list of objects with a text
+// address name no one, and neither does a claim whose address is not text.
+const checkedRegistration = (body: DelegateRegistration | null) =>
+  body && {
+    ...body,
+    l2Claim: typeof body.l2Claim?.l1Address === "string" ? body.l2Claim : null,
+    l1Claimers: Array.isArray(body.l1Claimers)
+      ? body.l1Claimers.filter(
+          (c) => !!c && typeof c === "object" && typeof c.l1Address === "string"
+        )
+      : [],
+  };
 
 async function confirmRegistration(
   client: Parameters<typeof waitForSentTx>[0],
@@ -162,6 +176,7 @@ export function useRegistration(deployment: PinnedDeployment) {
   const { data: indexed, refetch: refetchIndexed } = useQuery({
     queryKey: ["l1-voting", "registration", arbitrum],
     queryFn: () => api.registration(arbitrum!),
+    select: checkedRegistration,
     enabled: !!arbitrum,
     refetchInterval: 10_000,
     retry: false,
@@ -265,13 +280,28 @@ export function useRegistration(deployment: PinnedDeployment) {
     : todayPairing?.arbitrumSigns;
   // Whether today's pairing counts couldn't be read: the page says so instead of guessing.
   const todayFailed = !namesPairSide && !todayPairing && !!todayPairingError;
+  // The wallet's own voting power: a wallet that signs with its own key can use it. A contract
+  // can't sign, so it counts only for a contract on both chains that names itself on Arbitrum One.
+  const ownCode = {
+    ethereum: draft.ownEthereumCode.data,
+    arbitrum: draft.ownArbitrumCode.data,
+  };
+  const ownCounts =
+    ownCode.ethereum === undefined || ownCode.arbitrum === undefined
+      ? undefined
+      : signsWithOwnKey(ownCode.ethereum) && signsWithOwnKey(ownCode.arbitrum)
+        ? true
+        : !signsWithOwnKey(ownCode.ethereum) &&
+          !signsWithOwnKey(ownCode.arbitrum) &&
+          !!draft.ownArbitrumNames &&
+          isAddressEqual(draft.ownArbitrumNames, address);
   const ethereumToday: EthereumToday | null = namesToday
     ? {
         source: namesToday,
         own: !namesOther,
         votes: todayVotes,
         counts: !namesOther
-          ? true
+          ? ownCounts
           : todayStatus === undefined
             ? undefined
             : todayStatus === "paired" || todayStatus === "signing",
@@ -299,10 +329,15 @@ export function useRegistration(deployment: PinnedDeployment) {
     combine: (results) => new Map(missing.map((a, i) => [a, results[i]?.data])),
   });
 
-  const { states, busy, run } = useTxActions(() => {
-    void refetchIndexed();
-    void queryClient.invalidateQueries({ queryKey: ["l1-voting", "claim"] });
-  }, pairKey);
+  const { states, busy, run } = useTxActions(
+    () => {
+      void refetchIndexed();
+      void queryClient.invalidateQueries({ queryKey: ["l1-voting", "claim"] });
+    },
+    pairKey,
+    address,
+    { arbitrum: arbitrumClaim.data, ethereum: pairing?.ethereumNames }
+  );
 
   // An action keeps the pair through the wallet switch that usually follows.
   const pinCurrent = () => {
@@ -322,6 +357,7 @@ export function useRegistration(deployment: PinnedDeployment) {
       onArbitrum
         ? "name your Ethereum address on Arbitrum One"
         : "name the voting power source on Ethereum",
+      target,
       async (sent) => {
         await (onArbitrum ? ensureL2 : ensureL1).ensure();
         if (!active.current) return;
