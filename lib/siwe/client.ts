@@ -16,6 +16,7 @@ import type {
   MyCandidateProfile,
   ProfileFields,
   ProfilePatchResult,
+  ResolvedProfile,
 } from "./types";
 
 const BASE = "/api/governance-indexer";
@@ -251,6 +252,15 @@ export const siweApi = {
       "PUT",
       fields
     );
+  },
+
+  /**
+   * Public. Any address's resolved profile, with where each field came from: the profile its owner
+   * saved here ("owned"), the Tally delegate profile imported as seed data ("seed"), or for the
+   * name, its ENS name ("ens").
+   */
+  getProfile(address: string): Promise<ResolvedProfile> {
+    return send<ResolvedProfile>(`/api/profiles/${seg(address)}`, "GET");
   },
 
   // Public. Returns the bare version, not a wrapper object. For a completed
