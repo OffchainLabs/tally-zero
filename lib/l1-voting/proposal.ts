@@ -40,12 +40,14 @@ export interface VerifiedProposal {
 /**
  * The newest match, scanning back from `head` to `floor` in windows of `chunk` blocks (the RPC's
  * eth_getLogs range cap, from the L1 block range setting). `query` returns the matches in one
- * window, oldest first; the scan stops at the first window with any.
+ * window, oldest first; the scan stops at the first window with any. `read` hears the first block
+ * of each window read with no match, newest first, so every block from there to `head` was read.
  */
 export async function scanBack<T>(
   range: { head: bigint; floor: bigint },
   chunk: bigint,
-  query: (fromBlock: bigint, toBlock: bigint) => Promise<readonly T[]>
+  query: (fromBlock: bigint, toBlock: bigint) => Promise<readonly T[]>,
+  read?: (fromBlock: bigint) => void
 ): Promise<T | undefined> {
   const zero = BigInt(0);
   const one = BigInt(1);
@@ -56,19 +58,33 @@ export async function scanBack<T>(
   let to = range.head;
   while (to >= floor) {
     const batch: Promise<readonly T[]>[] = [];
+    const froms: bigint[] = [];
     while (to >= floor && batch.length < 2) {
       const from = to - (span - one) > floor ? to - (span - one) : floor;
       batch.push(query(from, to));
+      froms.push(from);
       to = from - one;
     }
-    for (const result of await Promise.allSettled(batch)) {
+    for (const [i, result] of (await Promise.allSettled(batch)).entries()) {
       if (result.status === "rejected") throw result.reason;
       const found = result.value.at(-1);
       if (found !== undefined) return found;
+      read?.(froms[i]!);
     }
   }
   return undefined;
 }
+
+/**
+ * Settled blocks an attempt's scan read with no match before a read failed, per client and
+ * proposal, so the next attempt can resume below them.
+ */
+const scanned = new WeakMap<
+  PublicClient,
+  Map<string, { from: bigint; to: bigint }>
+>();
+/** Blocks this close to the head can still change, or be missing from an RPC's log index. */
+const SETTLED_DEPTH = BigInt(64);
 
 /**
  * No ProposalCreated event for the id between the governor's deploy block and the head. Reading
@@ -231,14 +247,36 @@ export async function verifyProposal(
       derived = (await created(estimate, estimate)).at(-1);
     }
   }
-  const log =
-    hinted ??
-    derived ??
-    (await scanBack(
-      { head, floor: deployment.governorDeployBlock },
-      scan.chunk,
-      created
-    ));
+  // After a failed read, the next attempt reads the blocks above the settled ones the failed
+  // attempt read with no match, then goes on below them. A finished scan leaves nothing behind.
+  let progress = scanned.get(l1);
+  if (!progress) scanned.set(l1, (progress = new Map()));
+  const key = `${deployment.governor}:${proposalId}`;
+  const scanRest = async () => {
+    const floor = deployment.governorDeployBlock;
+    const settled = head - SETTLED_DEPTH;
+    const earlier = progress.get(key);
+    const record = (to: bigint) => (from: bigint) => {
+      if (from <= to) progress.set(key, { from, to });
+    };
+    if (!earlier || earlier.to > settled)
+      return scanBack({ head, floor }, scan.chunk, created, record(settled));
+    return (
+      (await scanBack(
+        { head, floor: earlier.to + BigInt(1) },
+        scan.chunk,
+        created
+      )) ??
+      (await scanBack(
+        { head: earlier.from - BigInt(1), floor },
+        scan.chunk,
+        created,
+        record(earlier.to)
+      ))
+    );
+  };
+  const log = hinted ?? derived ?? (await scanRest());
+  progress.delete(key);
   if (!log)
     throw new ProposalNotFoundError(
       proposalId,

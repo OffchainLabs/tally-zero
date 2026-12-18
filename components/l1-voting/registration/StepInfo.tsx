@@ -108,16 +108,16 @@ export function WhyEthereumClaimCanWait() {
     >
       <p>
         Before voting or proposing, the Ethereum wallet must claim its Arbitrum
-        One voting power source. If you wait, the vote panel will prompt you to
-        confirm this transaction before your first vote.
+        One voting power source. If it waits, it chooses that source in the vote
+        panel, which asks it to confirm this transaction before voting.
       </p>
       <p>
         Ethereum reads its own state directly, so this claim has no snapshot
         deadline or {ARBITRUM_CONFIRMATION_DAYS}-day confirmation period.
       </p>
       <p className="text-muted-foreground">
-        You only need to repeat the claim if you change your voting power
-        source.
+        The Ethereum wallet only needs to repeat the claim if it changes its
+        voting power source.
       </p>
     </InfoPopover>
   );

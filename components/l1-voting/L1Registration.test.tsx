@@ -609,6 +609,90 @@ describe("pairing states", () => {
     }
   );
 
+  it("never tells the Ethereum Safe, or a Safe connected on the wrong chain, that the Arbitrum One Safe is its own", async () => {
+    // SAFE is a Safe on Arbitrum One only, OTHER a Safe on Ethereum only, BOTH a Safe on both.
+    const BOTH = addr(0x5b07);
+    chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+    chain.ethereumCode.set(OTHER.toLowerCase(), "0x6080");
+    chain.owners.set(OTHER.toLowerCase(), [BOB]);
+    chain.code.set(BOTH.toLowerCase(), "0x6080");
+    chain.owners.set(BOTH.toLowerCase(), [BOB]);
+    chain.balances.set(SAFE.toLowerCase(), BigInt(5) * MILLION_ARB);
+    chain.delegatesTo.set(SAFE.toLowerCase(), SAFE);
+
+    mocks.walletChainId = 1;
+    connect(OTHER);
+    renderPage();
+    const form = await findRegElement("safe-setup");
+    expect(form.textContent).not.toMatch(/\byour\b/i);
+    fireEvent.change(
+      within(form).getByRole("textbox", { name: "Arbitrum One Safe address" }),
+      { target: { value: SAFE } }
+    );
+    const review = within(form).getByRole("button", { name: "Review pairing" });
+    await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(review);
+    await waitFor(() =>
+      expect(regText("power")).toContain(
+        "All from ARB held by the Arbitrum One Safe"
+      )
+    );
+    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+
+    cleanup();
+    sessionStorage.clear();
+    chain.l1.set(OTHER.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), OTHER);
+    renderPage();
+    expect(await status()).toBe("paired");
+    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+
+    cleanup();
+    sessionStorage.clear();
+    chain.l1.clear();
+    chain.l2.clear();
+    mocks.walletChainId = 42161;
+    connect(BOTH);
+    renderPage({ arbitrum: SAFE, ethereum: BOTH });
+    await findRegElement("pairing-summary");
+    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+  });
+
+  it("points an Ethereum Safe's form to the Arbitrum One addresses that named it", async () => {
+    chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+    chain.ethereumCode.set(OTHER.toLowerCase(), "0x6080");
+    chain.owners.set(OTHER.toLowerCase(), [BOB]);
+    chain.l2.set(SAFE.toLowerCase(), OTHER);
+    suggestSources(OTHER, SAFE);
+    mocks.walletChainId = 1;
+    connect(OTHER);
+    renderPage();
+    await findRegElement("safe-setup");
+    const summary = await findRegElement("named-by-summary");
+    expect(summary.textContent).toContain(
+      "Review Arbitrum One addresses naming this wallet (1)"
+    );
+    fireEvent.click(within(summary).getByRole("button"));
+    expect(regElement("advanced").getAttribute("aria-expanded")).toBe("true");
+    expect((await source(SAFE)).textContent).toContain(
+      "Names this wallet on Arbitrum One"
+    );
+  });
+
+  it("moves focus to Advanced when the review of addresses naming this wallet opens it", async () => {
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    suggestSources(ALICE, SAFE);
+    renderPage();
+    const summary = await findRegElement("named-by-summary");
+    const review = within(summary).getByRole("button");
+    expect(review.getAttribute("aria-expanded")).toBe("false");
+    review.focus();
+    fireEvent.click(review);
+    const advanced = regElement("advanced");
+    expect(advanced.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(advanced);
+  });
+
   it("keeps the warning and both addresses when Advanced opens on a linked Safe pair", async () => {
     connect(SAFE);
     renderPage({ arbitrum: SAFE, ethereum: SAFE });

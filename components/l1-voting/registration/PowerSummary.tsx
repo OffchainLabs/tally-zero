@@ -14,6 +14,7 @@ import { type AddressFormat } from "@/lib/address-format";
 import { formatVotingPower, shortenAddress } from "@/lib/format-utils";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
 import { readErrorText } from "@/lib/l1-voting/read-error";
+import { cn } from "@/lib/utils";
 
 import type { Registration } from "./use-registration";
 
@@ -35,27 +36,69 @@ export function registrationPowerSummary(
   // What's in place today, before any change.
   const today = (() => {
     if (mode === "voter") {
-      if (!todayInfo.ethereumToday || draft.ownEthereumCode.data === undefined)
+      if (
+        !todayInfo.ethereumToday ||
+        draft.ownEthereumCode.data === undefined ||
+        draft.ownArbitrumCode.data === undefined
+      )
         return null;
-      if (todayInfo.ethereumToday.own && draft.contractOnEthereum) {
+      // A contract can't sign for itself, and with no code on Ethereum it can't send there. The
+      // source on screen is already chosen, so this says only what holds today.
+      if (
+        todayInfo.ethereumToday.own &&
+        !(
+          signsWithOwnKey(draft.ownEthereumCode.data) &&
+          signsWithOwnKey(draft.ownArbitrumCode.data)
+        )
+      ) {
         const named = draft.ownArbitrumNames;
+        const self = (a: Address | null | undefined) =>
+          !!a && isAddressEqual(a, draft.address);
+        if (!draft.contractOnEthereum)
+          return {
+            warn: true,
+            text: (
+              <>
+                This contract is only deployed on Arbitrum One, so it can&apos;t
+                vote on Ethereum.
+                {named && !self(named) && (
+                  <>
+                    {" "}
+                    On Arbitrum One it names{" "}
+                    <AddressName address={named} on="ethereum" />.
+                  </>
+                )}
+              </>
+            ),
+          };
+        // Both claims name the contract itself: nothing left to send.
+        if (!draft.ethereumOnly && self(named) && self(draft.ownEthereumNames))
+          return {
+            warn: false,
+            text: (
+              <>
+                This contract names itself on Arbitrum One and on Ethereum. It
+                votes on Ethereum with its own voting power (
+                {fmt(todayInfo.ethereumToday.votes)}) on proposals whose first
+                vote comes after Ethereum confirms its Arbitrum One claim.
+              </>
+            ),
+          };
         return {
           warn: true,
           text: draft.ethereumOnly ? (
-            "This contract is only deployed on Ethereum. Choose an Arbitrum One voting power source."
-          ) : named && isAddressEqual(named, draft.address) ? (
+            "This contract is only deployed on Ethereum, so it can't vote with its own voting power."
+          ) : self(named) ? (
             "This contract names itself on Arbitrum One. Confirm the Ethereum claim before voting."
-          ) : (
+          ) : named ? (
             <>
-              This contract cannot sign to use its own voting power.{" "}
-              {named && (
-                <>
-                  On Arbitrum One it names{" "}
-                  <AddressName address={named} on="ethereum" />.{" "}
-                </>
-              )}
-              Choose a source that authorizes it for the snapshot.
+              On Arbitrum One this contract names{" "}
+              <AddressName address={named} on="ethereum" /> as its Ethereum
+              address, so it can&apos;t vote on Ethereum with its own voting
+              power.
             </>
+          ) : (
+            "On Arbitrum One this contract names no Ethereum address, so its own voting power isn't used on Ethereum yet."
           ),
         };
       }
@@ -222,9 +265,10 @@ export function registrationPowerSummary(
       <>
         {today && (
           <p
-            className={`flex items-start gap-2 rounded-md px-3 py-2 text-sm ${
+            className={cn(
+              "flex items-start gap-2 rounded-md px-3 py-2 text-sm",
               today.warn ? "bg-amber-500/10" : "bg-muted/40"
-            }`}
+            )}
             data-testid="l1-reg-today"
           >
             {today.warn ? (
@@ -306,8 +350,8 @@ function EthereumTodayText({
       <>
         This wallet can sign to use its own voting power ({amount}). On Arbitrum
         One it still names <AddressName address={alsoVotes} on="ethereum" />.
-        Once either wallet is confirmed for a snapshot, only that wallet can
-        vote with this power on all proposals sharing it.
+        Once either wallet is recorded on Ethereum for a snapshot, only that
+        wallet can vote with this power on all proposals sharing it.
       </>
     ) : (
       <>This wallet votes on Ethereum with its own voting power: {amount}.</>
@@ -325,8 +369,8 @@ function EthereumTodayText({
     return sourceSigns ? (
       <>
         This wallet names {X} on Ethereum. {X} names another wallet on Arbitrum
-        One. Its signature can authorize this wallet only if no other wallet has
-        been confirmed for that snapshot.
+        One. Its signature can authorize this wallet only if it is recorded on
+        Ethereum first.
       </>
     ) : (
       <>

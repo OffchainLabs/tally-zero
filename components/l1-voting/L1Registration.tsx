@@ -166,6 +166,13 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const { removed, rows, left, nothingToDo } = registrationSteps(registration);
   // In holder mode a failed Arbitrum One claim read is also the pairing's error: say it once.
   const arbitrumClaimError = mode === "holder" && claim.arbitrumClaimFailed;
+  // A failed read of the wallet's own claims or code replaces the pairing panel. Under the
+  // pairing's error, which says the values shown are from the last read, it does so only for an
+  // own claim never read.
+  const ownReadFailed =
+    !!draft.ownReadError &&
+    !arbitrumClaimError &&
+    (!draft.pairingError || draft.ownClaimUnread);
   // The pair on screen is still the link's, and something is left to send.
   const matchesOwnClaim =
     !!arbitrum &&
@@ -176,6 +183,9 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
       (registration.arbitrumIsWallet &&
         !!draft.ownArbitrumNames &&
         isAddressEqual(draft.ownArbitrumNames, ethereum)));
+  // A pair of the wallet's own address on both chains has no other party's address to confirm.
+  const ownAddressPair =
+    registration.arbitrumIsWallet && registration.ethereumIsWallet;
   const showLinked =
     !!linked &&
     !!pair &&
@@ -213,6 +223,7 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                   This pair came from a link. Before you send anything, check
                   both addresses.
                   {!matchesOwnClaim &&
+                    !ownAddressPair &&
                     " If someone sent you the link, confirm the addresses with them."}
                 </span>
               </p>
@@ -250,32 +261,17 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               contract there before using the same address.
             </p>
           )}
-          {draft.readsFailed && !draft.pairingError && !arbitrumClaimError ? (
-            <div
-              data-testid="l1-reg-own-read-error"
-              className="space-y-2 text-sm"
+          {ownReadFailed ? (
+            <ReadFailure
+              testId="l1-reg-own-read-error"
+              error={draft.ownReadError}
+              retry={draft.retryFailedReads}
+              small
+              hint=" Any previous values may be out of date. Check again before continuing."
             >
-              <p>
-                Couldn’t verify this wallet’s current pairing and contracts. Any
-                previous values may be out of date. Check again before
-                continuing.
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  for (const read of [
-                    draft.ownEthereumSide,
-                    draft.ownArbitrumSide,
-                    draft.ownEthereumCode,
-                    draft.ownArbitrumCode,
-                  ])
-                    if (read.isError) void read.refetch();
-                }}
-              >
-                Try again
-              </Button>
-            </div>
+              Couldn&apos;t verify this wallet&apos;s current pairing and
+              contracts
+            </ReadFailure>
           ) : (
             <PairingPanel registration={registration} />
           )}
@@ -284,17 +280,17 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             <ReadFailure
               testId="l1-reg-arbitrum-claim-error"
               error={draft.arbitrumClaim.error}
-              retry={draft.arbitrumClaim.refetch}
+              retry={draft.retryFailedReads}
               small
             >
               Couldn&apos;t read what {A} names on Arbitrum One
             </ReadFailure>
           )}
-          {draft.pairingError && !arbitrumClaimError && (
+          {draft.pairingError && !arbitrumClaimError && !ownReadFailed && (
             <ReadFailure
               testId="l1-reg-pairing-error"
               error={draft.pairingError}
-              retry={draft.refetchPairing}
+              retry={draft.retryFailedReads}
               small
               hint={
                 pairing
@@ -317,7 +313,7 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                 {left === 0 ? "All done" : `${left} left`}
               </span>
             )}
-            {bySignature && left === 0 ? (
+            {bySignature && left === 0 && pairing?.status === "signing" ? (
               <StatusBadge status="signing" notStarted={false} />
             ) : (
               badgeStatus &&
@@ -359,15 +355,15 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                       on="ethereum"
                       full
                     />
-                    . If that wallet is confirmed first, this signature cannot
-                    replace it.{" "}
+                    . This signature counts only if it is recorded on Ethereum
+                    first.{" "}
                   </>
                 )}
-                Only the first authorization confirmed for a snapshot counts. A
-                confirmed signature lets {E} vote on every proposal that uses
-                the same Arbitrum One snapshot. Anyone can submit the signature.
-                It has no expiry, and the voting wallet cannot be changed for
-                that snapshot once confirmed.
+                Only the first authorization recorded on Ethereum for a snapshot
+                counts. A signature recorded on Ethereum lets {E} vote on every
+                proposal that uses the same Arbitrum One snapshot. Anyone can
+                submit the signature. It has no expiry, and the voting wallet
+                cannot be changed for that snapshot once it is recorded.
               </p>
             </div>
           )}
@@ -398,7 +394,13 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
                     testId={`l1-reg-step-${r.chain}`}
                     hint={
                       r.canWait ? (
-                        <Tag>Can wait until this wallet votes</Tag>
+                        <Tag>
+                          Can wait until{" "}
+                          {registration.ethereumIsWallet
+                            ? "this wallet"
+                            : "the Ethereum wallet"}{" "}
+                          votes
+                        </Tag>
                       ) : undefined
                     }
                   >

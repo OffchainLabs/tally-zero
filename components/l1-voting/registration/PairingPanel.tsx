@@ -1,5 +1,5 @@
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { getAddress, isAddress, isAddressEqual, zeroAddress } from "viem";
 
 import { chainName } from "@/components/l1-voting/ChainLogo";
@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useAddressFormat } from "@/lib/address-format";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
+import { cn } from "@/lib/utils";
 
 import { PairingChoices } from "./PairingChoices";
 import { PairingSummary } from "./PairingSummary";
@@ -23,6 +24,7 @@ export function PairingPanel({ registration }: { registration: Registration }) {
   const format = useAddressFormat();
   const panelId = useId();
   const [expanded, setExpanded] = useState<boolean | null>(null);
+  const advancedRef = useRef<HTMLButtonElement>(null);
   const arbSafe = !!safe.owners?.length;
   const ethContract =
     ownEthereumCode.isSuccess && !signsWithOwnKey(ownEthereumCode.data);
@@ -53,6 +55,10 @@ export function PairingPanel({ registration }: { registration: Registration }) {
         ? "arbitrum"
         : null;
   const guided = sameEOA || safePair || !!missing;
+  // The guided views where this wallet picks its source point to the addresses that named it.
+  const reviewNamedBy =
+    (sameEOA || missing === "arbitrum") &&
+    registration.suggestions.namedBy.length > 0;
   // Existing mixed pairs and links open with their actual choices visible.
   // The user can always override the default without confirming a pair.
   const checking =
@@ -94,14 +100,19 @@ export function PairingPanel({ registration }: { registration: Registration }) {
           {afterThis && <ChoiceRow label="After this">{afterThis}</ChoiceRow>}
         </dl>
       )}
-      {sameEOA && !open && registration.suggestions.namedBy.length > 0 && (
+      {reviewNamedBy && !open && (
         <div className="text-sm" data-testid="l1-reg-named-by-summary">
           <button
             type="button"
             className="underline underline-offset-2"
+            aria-expanded={open}
             aria-controls={panelId}
             disabled={actions.busy}
-            onClick={() => setExpanded(true)}
+            onClick={() => {
+              setExpanded(true);
+              // This button goes once Advanced opens, so focus moves to the Advanced toggle.
+              advancedRef.current?.focus();
+            }}
           >
             Review Arbitrum One addresses naming this wallet (
             {registration.suggestions.namedBy.length})
@@ -113,6 +124,7 @@ export function PairingPanel({ registration }: { registration: Registration }) {
       )}
       <div className="space-y-3">
         <button
+          ref={advancedRef}
           type="button"
           data-testid="l1-reg-advanced"
           aria-expanded={open}
@@ -135,7 +147,10 @@ export function PairingPanel({ registration }: { registration: Registration }) {
             </span>
           </span>
           <ChevronDown
-            className={`h-4 w-4 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+            className={cn(
+              "h-4 w-4 shrink-0 transition-transform",
+              open && "rotate-180"
+            )}
             aria-hidden
           />
         </button>
@@ -155,7 +170,12 @@ export function PairingPanel({ registration }: { registration: Registration }) {
                       return (
                         <label
                           key={method}
-                          className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm ${selected ? "border-primary/60 bg-primary/5" : "border-border/70 hover:bg-accent"}`}
+                          className={cn(
+                            "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm",
+                            selected
+                              ? "border-primary/60 bg-primary/5"
+                              : "border-border/70 hover:bg-accent"
+                          )}
                         >
                           <input
                             type="radio"
@@ -224,7 +244,7 @@ function SafeAddress({
   return (
     <div className="space-y-3" data-testid="l1-reg-safe-setup">
       <div>
-        <h2 className="font-semibold">Pair your Safes</h2>
+        <h2 className="font-semibold">Pair with a Safe on {network}</h2>
         <SafeRegistrationTiming />
         <p className="mt-1 text-sm text-muted-foreground">
           {side === "arbitrum"
