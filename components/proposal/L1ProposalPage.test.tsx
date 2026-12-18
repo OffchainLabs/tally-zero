@@ -553,15 +553,15 @@ describe("ProposalPage for an L1 voting proposal", () => {
       fireEvent.click(actionsTab);
 
       expect(getByTestId("l1-proposal-unverified").textContent).toBe(
-        "Could not confirm this proposal on Ethereum: HTTP request failed."
+        "Could not confirm this proposal on Ethereum: HTTP request failed. Status 429 (rate limited)."
       );
       expect(
         getByTestId("l1-vote-panel").getAttribute("data-blocked-reason")
       ).toBe(
-        "Could not confirm this proposal's content on Ethereum (HTTP request failed.), so voting is disabled."
+        "Could not confirm this proposal's content on Ethereum (HTTP request failed. Status 429 (rate limited).), so voting is disabled."
       );
       expect(container.textContent).toContain(
-        "Could not read the actions from Ethereum: HTTP request failed."
+        "Could not read the actions from Ethereum: HTTP request failed. Status 429 (rate limited)."
       );
       expect(container.innerHTML).not.toMatch(/KEY123|Request body|viem@/);
     });
@@ -619,6 +619,21 @@ describe("ProposalPage for an L1 voting proposal", () => {
       "Couldn&#x27;t read this proposal from Ethereum: HTTP request failed."
     );
     expect(html).not.toContain("KEY123");
+
+    expectRetry(refetch);
+  });
+
+  it("with the indexer unreachable too, reports the failed Ethereum read and can check again", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: null, error: "Failed to fetch" })
+    );
+    const refetch = vi.fn();
+    failWith(logRequestError(), refetch);
+    const html = renderPage(`eip155:1:${L1_GOVERNOR}`);
+    expect(html).toContain(
+      "Couldn&#x27;t read this proposal from Ethereum: HTTP request failed."
+    );
+    expect(html).not.toContain("Proposal not found");
 
     expectRetry(refetch);
   });

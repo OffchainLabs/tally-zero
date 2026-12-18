@@ -499,6 +499,42 @@ describe("verifyProposal", () => {
     expect(l1.ranges).toHaveLength(1);
   });
 
+  it("resumes a failed scan below the settled windows it already read, and reads the newest blocks again", async () => {
+    const l1 = l1Serving(event());
+    const serve = l1.getContractEvents.bind(l1);
+    let failures = 1;
+    l1.getContractEvents = (async (...a: Parameters<typeof serve>) => {
+      if (a[0]?.fromBlock === n(100_001) && failures-- > 0)
+        throw new Error("HTTP request failed.");
+      return serve(...a);
+    }) as typeof serve;
+    const scan = { chunk: n(1_000) };
+
+    await expect(verifyProposal(l1, deployment, id, scan)).rejects.toThrow(
+      "HTTP request failed."
+    );
+    const first = l1.ranges.length;
+    expect(l1.ranges.at(-1)).toEqual([n(101_001), n(102_000)]);
+
+    const p = await verifyProposal(l1, deployment, id, scan);
+    expect(p.createdBlock).toBe(CREATED);
+    const retry = l1.ranges.slice(first);
+    // Blocks near the head again, then on from the window that failed
+    expect(retry.slice(0, 2)).toEqual([
+      [n(119_937), n(120_000)],
+      [n(100_001), n(101_000)],
+    ]);
+    expect(
+      retry.some(([from, to]) => from <= n(119_936) && to >= n(101_001))
+    ).toBe(false);
+    expect(retry.at(-1)).toEqual([n(69_001), n(70_000)]);
+
+    // A finished check leaves nothing to resume: the next one scans from the head.
+    const done = l1.ranges.length;
+    await verifyProposal(l1, deployment, id, scan);
+    expect(l1.ranges[done]).toEqual([n(119_001), n(120_000)]);
+  });
+
   it("reads only the hinted block when the event is there", async () => {
     const l1 = l1Serving(event());
     const p = await verifyProposal(l1, deployment, id, {
