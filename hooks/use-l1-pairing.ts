@@ -68,7 +68,7 @@ export function useArbitrumCode(
   });
 }
 
-function useEthereumCode(l1: PublicClient | undefined, address: Wallet) {
+export function useEthereumCode(l1: PublicClient | undefined, address: Wallet) {
   return useQuery({
     queryKey: ["l1-voting", "ethereum-code", l1?.uid, address],
     queryFn: async () => (await l1!.getCode({ address: address! })) ?? "0x",
@@ -141,6 +141,7 @@ export function useL1Pairing({
       ]),
     arbitrumClaim: arb,
     arbitrumCode: code.data,
+    sourceCode: { arbitrum: code, ethereum: ethereumCode },
   };
 }
 
