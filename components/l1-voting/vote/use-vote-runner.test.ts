@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
-import { toHex, zeroAddress as voter, zeroHash } from "viem";
+import {
+  toHex,
+  TransactionReceiptNotFoundError,
+  zeroAddress as voter,
+  zeroHash,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useTxActions } from "../registration/tx";
 import { useVoteRunner } from "./use-vote-runner";
 
 vi.mock("sonner");
@@ -32,6 +38,8 @@ const receipt = { transactionHash: hash, status: "success", blockNumber: head };
 const assertionHash = zeroHash;
 const ready = { status: "ready", head, assertionHash, proofCalls: [] };
 const address = { functionName: "proveL1Address", args: [zeroHash, first, []] };
+const args = [zeroHash, []];
+const root = { functionName: "proveDelegateMappingStorageRoot", args };
 const proof = { ...ready, proofCalls: [address] };
 const claim = { ...ready, l1Claim: { replaces: null } };
 const changed = { ...ready, head: newer, l1Claim: { replaces: other } };
@@ -150,6 +158,7 @@ it("rechecks proofs mined during consent before asking for a signature", async (
   expect(sign).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledOnce();
 });
+const wallets = it.each([false, true]);
 it("does not sign a shared proof again while pending or after recovery", async () => {
   const self = { address: first, voter: first };
   read.mockResolvedValue(signing);
@@ -163,6 +172,46 @@ it("does not sign a shared proof again while pending or after recovery", async (
   expect(send).toHaveBeenCalledOnce();
   expect(sign).toHaveBeenCalledOnce();
 });
+wallets("locks equivalent ballots (Safe=%s)", async (safe) => {
+  const p = panel({ voterIsContract: safe });
+  wait.mockRejectedValue(offline);
+  for (const proposalId of ["", "bad", "-1", "0x1" + "0".repeat(64)])
+    await panel({ proposalId }).run();
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => void (await Promise.all([p.click(), p.click()])));
+  expect(read).toHaveBeenCalledOnce();
+  for (const proposalId of ["0x7", "007"]) {
+    p.change({ proposalId });
+    p.against();
+    await p.run();
+  }
+  expect(vote).toHaveBeenCalledOnce();
+  p.change({ proposalId: "8" });
+  await p.run();
+  expect(vote).toHaveBeenCalledTimes(2);
+  read.mockResolvedValue(counted);
+  await p.run();
+  expect(p.state().queued).toBe(false);
+});
+
+async function recover(early: boolean) {
+  const a = panel();
+  const answer = await a.pause(vote);
+  a.unmount();
+  const b = panel();
+  b.against();
+  const resume = await b.pause(read);
+  for (const finish of early ? [answer, resume] : [resume, answer])
+    await finish();
+  expect(b.state().pending?.hash).toBe(hash);
+  expect(wait).not.toHaveBeenCalled();
+  wait.mockRejectedValueOnce(offline);
+  lookup.mockResolvedValueOnce({ ...receipt, transactionHash: zeroHash });
+  await b.run();
+  expect(b.state().pending).toMatchObject({ hash, support: 1 });
+  expect(vote).toHaveBeenCalledOnce();
+  return b;
+}
 function replace(reason: string) {
   wait.mockImplementationOnce(async ({ onReplaced }) => {
     if (reason === "reverted") return { ...receipt, status: reason };
@@ -223,3 +272,76 @@ it("protects a recovered claim until a newer block shows the pairing changed", a
   expect(send).toHaveBeenCalledTimes(2);
   expect(vote).toHaveBeenCalledOnce();
 });
+it("remembers only the exact proof call after recovering a receipt", async () => {
+  read.mockResolvedValue({ ...proof, proofCalls: [root, address] });
+  wait.mockRejectedValueOnce(offline);
+  const a = panel();
+  await a.run();
+  a.unmount();
+  const b = panel();
+  await b.run();
+  expect(b.state().rows.at(-1)).toMatchObject({ status: "done", tx: hash });
+  await b.run();
+  expect(send).toHaveBeenCalledOnce();
+  expect(vote).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce(proof).mockResolvedValue(ready);
+  await b.run();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(vote).toHaveBeenCalledOnce();
+});
+it.each([false, true])("checks governor first (own=%s)", async (own) => {
+  const p = await recover(own);
+  read.mockResolvedValue(counted);
+  if (own) lookup.mockResolvedValueOnce(receipt);
+  else
+    lookup.mockRejectedValueOnce(new TransactionReceiptNotFoundError({ hash }));
+  await p.run();
+  expect(wait).toHaveBeenCalledOnce();
+  expect(p.state().rows.at(-1)?.tx).toBe(own ? hash : undefined);
+  expect(p.state()).toMatchObject({
+    support: own ? 1 : 0,
+    voteTx: own ? hash : null,
+    pending: null,
+  });
+});
+
+it.each(["registration", "voting"])(
+  "holds a replacement while reads lag after %s recovers its receipt",
+  async (via) => {
+    const next = toHex(123, { size: 20 });
+    const open = (target: string) =>
+      renderHook(() =>
+        useTxActions(vi.fn(), target + "-" + voter, voter, {
+          arbitrum: { chainId: 42161, mapping: other, read: null },
+          ethereum: { chainId, mapping: other, read: first, client: client() },
+        })
+      );
+    const register = vi.fn(async () => ({ hash, queued: false }));
+    const form = open(next);
+    wait.mockRejectedValueOnce(offline);
+    await act(() =>
+      form.result.current.run("ethereum", "name", next, register)
+    );
+    expect(form.result.current.states.ethereum?.phase).toBe("check");
+    form.unmount();
+    if (via === "voting") {
+      const p = panel();
+      await p.run();
+      p.unmount();
+    } else {
+      const retry = open(next);
+      await act(() =>
+        retry.result.current.run("ethereum", "name", next, register)
+      );
+      retry.unmount();
+    }
+    expect(wait).toHaveBeenCalledTimes(2);
+    const edited = open(other);
+    await act(() =>
+      edited.result.current.run("ethereum", "name", other, register)
+    );
+    expect(register).toHaveBeenCalledOnce();
+    expect(edited.result.current.states.ethereum?.phase).toBe("held");
+    edited.unmount();
+  }
+);
