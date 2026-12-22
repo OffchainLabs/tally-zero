@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import {
   act,
-  fireEvent,
   render,
   renderHook,
   screen,
@@ -187,33 +186,120 @@ it("keeps a missing hash until a mined nonce and a fresh mapping read resolve it
   expect(claimReceipt(slot)).toBeNull();
 });
 
-it("verifies a wallet replacement when the original disappeared before its nonce was saved", async () => {
+it("cannot use an unrelated transfer to clear a claim without its original nonce", async () => {
   savePending(slot, claim);
   const client = rpc();
   client.getTransaction.mockImplementation(async ({ hash: requested }) => {
     if (requested === hash) throw new TransactionNotFoundError({ hash });
     return {
       hash: replacement,
-      nonce: 2,
       from: account,
-      blockNumber: BigInt(90),
+      nonce: 2,
+      blockNumber: BigInt(30),
     };
   });
-  client.getTransactionCount.mockResolvedValue(3);
+  client.waitForTransactionReceipt.mockRejectedValue(new Error("unknown hash"));
   const { result } = flow(client);
-  const check = result.current.states.ethereum!.checkReplacement!;
-  await act(() => check(1, replacement));
-  expect(readPending(slot)?.hash).toBe(hash);
   render(<TxButton idle="Claim" state={result.current.states.ethereum} />);
-  fireEvent.change(screen.getByLabelText("Original transaction nonce"), {
-    target: { value: "2" },
+  expect(screen.queryByLabelText("Original transaction nonce")).toBeNull();
+  expect(screen.queryByLabelText("Replacement transaction hash")).toBeNull();
+  expect(screen.getByText(/stays pending/)).toBeTruthy();
+  const submit = vi.fn();
+  await act(() => result.current.run("ethereum", "claim", other, submit));
+  expect(readPending(slot)).toMatchObject(claim);
+  expect(client.getTransactionCount).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("ignores conflicting nonce evidence that arrives during a replacement check", async () => {
+  savePending(slot, { ...claim, nonce: 2 });
+  const gate = Promise.withResolvers<bigint>();
+  const client = rpc();
+  client.getBlockNumber.mockReturnValue(gate.promise);
+  client.getTransactionCount.mockResolvedValue(7);
+  const { result } = flow(client);
+  let run!: Promise<void>;
+  await act(async () => {
+    run = result.current.run("ethereum", "claim", target, vi.fn());
   });
-  fireEvent.change(screen.getByLabelText("Replacement transaction hash"), {
-    target: { value: replacement },
+  expect(client.getBlockNumber).toHaveBeenCalledOnce();
+  await act(async () => {
+    savePending(slot, { ...claim, nonce: 7 });
+    gate.resolve(BigInt(91));
+    await run;
   });
-  fireEvent.click(screen.getByRole("button", { name: "Check replacement" }));
+  expect(readPending(slot)).toMatchObject({ hash, nonce: 7 });
+  expect(claimReceipt(slot)).toBeNull();
+});
+
+it("holds the target of a speed-up without linking to the unmined hash", async () => {
+  savePending(slot, { ...claim, nonce: 0 });
+  const client = rpc();
+  client.readContract.mockResolvedValue(target);
+  const submit = vi.fn();
+  const check = flow(client);
+  await act(() =>
+    check.result.current.run("ethereum", "claim", target, submit)
+  );
+  expect(readPending(slot)).toBeNull();
+  expect(claimReceipt(slot)).toMatchObject({
+    hash: null,
+    names: target,
+    block: BigInt(91),
+  });
+  expect(check.result.current.states.ethereum?.hash).toBeUndefined();
+  expect(check.result.current.states.ethereum?.phase).toBe("done");
+  check.unmount();
+  const next = flow(client, { ...initial, names: other });
+  expect(next.result.current.states.ethereum?.phase).toBe("held");
+  await act(() => next.result.current.run("ethereum", "claim", other, submit));
+  expect(submit).not.toHaveBeenCalled();
+  next.rerender({ ...initial, read: target, names: other });
+  await act(() => next.result.current.run("ethereum", "claim", other, submit));
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("shares an automatically confirmed receipt with a stale second observer", async () => {
+  savePending(slot, { ...claim, nonce: 0 });
+  const client = rpc();
+  client.waitForTransactionReceipt.mockResolvedValue({
+    ...receipt,
+    transactionHash: replacement,
+  });
+  const stale = flow(client, { ...initial, names: other });
+  const current = flow(client, { ...initial, read: target, names: other });
   await waitFor(() => expect(readPending(slot)).toBeNull());
+  expect(claimReceipt(slot)?.hash).toBe(replacement);
+  expect(current.result.current.states.ethereum).toBeUndefined();
+  expect(stale.result.current.states.ethereum?.phase).toBe("held");
+  const submit = vi.fn();
+  await act(() => stale.result.current.run("ethereum", "claim", other, submit));
+  expect(submit).not.toHaveBeenCalled();
+  stale.rerender({ ...initial, names: other, read: target });
+  expect(stale.result.current.states.ethereum).toBeUndefined();
+});
+
+it("uses the mined receipt without depending on a nonce lookup", async () => {
+  savePending(slot, { ...claim, nonce: 0 });
+  const client = rpc();
+  client.getTransactionCount.mockRejectedValue(new Error("method unavailable"));
+  client.getTransactionReceipt.mockResolvedValue(receipt);
+  const { result } = flow(client);
+  await act(() => result.current.run("ethereum", "claim", target, vi.fn()));
+  expect(client.getTransactionCount).not.toHaveBeenCalled();
   expect(client.waitForTransactionReceipt).not.toHaveBeenCalled();
+  expect(claimReceipt(slot)?.hash).toBe(hash);
+});
+
+it("still waits for a receipt when the nonce RPC fails after a miss", async () => {
+  savePending(slot, { ...claim, nonce: 0 });
+  const client = rpc();
+  client.getTransactionCount.mockRejectedValue(new Error("method unavailable"));
+  const { result } = flow(client);
+  await act(() => result.current.run("ethereum", "claim", target, vi.fn()));
+  expect(client.getTransactionCount).toHaveBeenCalledOnce();
+  expect(client.waitForTransactionReceipt).toHaveBeenCalledOnce();
+  expect(claimReceipt(slot)?.hash).toBe(hash);
 });
 
 it("isolates held receipts by mapping and account", () => {
@@ -281,23 +367,17 @@ it("does not retire a newer claim when an earlier receipt check finishes", async
 });
 
 it.each([
-  { from: other, blockNumber: BigInt(90) },
-  { from: account, blockNumber: null },
-  { from: account, blockNumber: BigInt(92) },
-])(
-  "rejects a replacement from another sender or outside the mined head %o",
-  async (tx) => {
-    savePending(slot, claim);
-    const client = rpc();
-    client.getTransaction.mockImplementation(async ({ hash: requested }) => {
-      if (requested === hash) throw new TransactionNotFoundError({ hash });
-      return { ...tx, nonce: 0, hash: replacement };
-    });
-    const { result } = flow(client);
-    await act(() =>
-      result.current.states.ethereum!.checkReplacement!(0, replacement)
-    );
-    expect(readPending(slot)?.hash).toBe(hash);
-    expect(client.readContract).not.toHaveBeenCalled();
-  }
-);
+  { hash: replacement, from: account, to: mapping, nonce: 2 },
+  { hash, from: other, to: mapping, nonce: 2 },
+  { hash, from: account, to: other, nonce: 2 },
+])("does not capture a nonce from an unrelated transaction %o", async (tx) => {
+  savePending(slot, claim);
+  const client = rpc();
+  client.getTransaction.mockResolvedValue(tx);
+  client.waitForTransactionReceipt.mockRejectedValue(new Error("unavailable"));
+  const { result } = flow(client);
+  await act(() => result.current.run("ethereum", "claim", target, vi.fn()));
+  expect(client.getTransactionCount).not.toHaveBeenCalled();
+  expect(readPending(slot)).not.toHaveProperty("nonce");
+  expect(readPending(slot)?.hash).toBe(hash);
+});

@@ -6,9 +6,10 @@ import { type Address, type Hex, isAddress, isHash } from "viem";
 // read, so expire the hint after three minutes.
 export const CLAIM_HOLD_MS = 3 * 60_000;
 export type ClaimReceipt = {
-  hash: Hex;
+  /** A pinned mapping read can confirm the target without revealing a repriced hash. */
+  hash: Hex | null;
   names: Address;
-  replaced: Address | null;
+  replaced?: Address | null;
   block: bigint;
   at: number;
 };
@@ -40,12 +41,11 @@ export function claimReceipt(slot: string): ClaimReceipt | null {
       typeof tx.at !== "number" ||
       tx.at > Date.now() ||
       Date.now() - tx.at >= CLAIM_HOLD_MS ||
-      typeof tx.hash !== "string" ||
-      !isHash(tx.hash) ||
+      (tx.hash !== null && (typeof tx.hash !== "string" || !isHash(tx.hash))) ||
       typeof tx.names !== "string" ||
       !isAddress(tx.names) ||
       !(
-        tx.replaced === null ||
+        tx.replaced == null ||
         (typeof tx.replaced === "string" && isAddress(tx.replaced))
       ) ||
       typeof tx.block !== "string" ||

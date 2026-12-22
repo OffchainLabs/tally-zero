@@ -12,7 +12,6 @@ import {
   type Address,
   type Hex,
   isAddressEqual,
-  isHash,
   WaitForTransactionReceiptTimeoutError,
   zeroAddress,
 } from "viem";
@@ -27,7 +26,6 @@ import {
   watchVote,
 } from "@/components/l1-voting/vote/pending-step";
 import { Button, type ButtonProps } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { readErrorText } from "@/lib/l1-voting/read-error";
 import { SAFE_WALLET } from "@/lib/l1-voting/safe";
@@ -35,32 +33,26 @@ import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import { cn } from "@/lib/utils";
 import {
   CLAIM_HOLD_MS,
+  type ClaimReceipt,
   claimReceipt,
   saveClaimReceipt,
 } from "../vote/claim-receipt";
 import {
   type ClaimClient,
   readClaim,
+  recoverClaim,
   rememberNonce,
-  replacedClaim,
 } from "./claim-recovery";
 
 interface TxState {
   phase: "wallet" | "confirming" | "done" | "queued" | "check" | "held";
   dismiss?: () => void;
-  checkReplacement?: (nonce: number, hash: Hex) => Promise<void>;
   mapping?: Address;
   chainName: string;
   chainId: number;
   hash?: Hex;
   walletHash?: Hex;
-  /** The requested address (zero for a removal), and the prior claim for a mined transaction. */
   names?: Address;
-  replaced?: Address | null;
-  /** A claim read has shown it, so any later read that differs is newer than its receipt. */
-  seen?: true;
-  /** When its receipt arrived, in ms. */
-  at?: number;
 }
 
 type Claims = Partial<Record<Chain, TxState>>;
@@ -95,6 +87,7 @@ function usePendingClaim(
   const pending = entry?.kind === "claim" ? entry : null;
   const delegate = pending?.delegate;
   const queued = pending?.queued;
+  const replaced = pending?.replaced;
   // Voting can supply a hash without a nonce. Try to capture it while the
   // original is still visible, including after a reload.
   const needsNonce = pending && !pending.queued && pending.nonce === undefined;
@@ -124,7 +117,19 @@ function usePendingClaim(
           return;
       } else {
         const receipt = await waitForSentTx(client, hash);
-        if (receipt.status !== "success") return;
+        if (
+          !current ||
+          receipt.status !== "success" ||
+          readPending(slot)?.hash !== hash
+        )
+          return;
+        saveClaimReceipt(slot, {
+          names: delegate,
+          replaced,
+          hash: receipt.transactionHash,
+          block: receipt.blockNumber,
+          at: Date.now(),
+        });
       }
       if (current && readPending(slot)?.hash === hash) savePending(slot, null);
     };
@@ -132,8 +137,54 @@ function usePendingClaim(
     return () => {
       current = false;
     };
-  }, [slot, hash, account, client, mapping, read, delegate, queued, active]);
+  }, [
+    slot,
+    hash,
+    account,
+    client,
+    mapping,
+    read,
+    delegate,
+    queued,
+    replaced,
+    active,
+  ]);
   return pending;
+}
+
+// One panel catching up must not release another panel still reading the old
+// delegate. Keep the shared evidence until expiry and apply it to each read.
+function claimPhase(
+  receipt: ClaimReceipt,
+  read: ClaimChain["read"],
+  samePair: boolean
+) {
+  if (read !== undefined) {
+    if (isAddressEqual(read ?? zeroAddress, receipt.names))
+      return samePair ? "done" : undefined;
+    // A third delegate supersedes the receipt when we know both endpoints.
+    if (
+      receipt.replaced !== undefined &&
+      !isAddressEqual(read ?? zeroAddress, receipt.replaced ?? zeroAddress)
+    )
+      return undefined;
+  }
+  return samePair ? "done" : "held";
+}
+
+function useClaimHold(slot: string | null) {
+  const receipt = slot ? claimReceipt(slot) : null;
+  const at = receipt?.at;
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    if (at === undefined) return;
+    const timer = setTimeout(
+      () => refresh((n) => n + 1),
+      Math.max(0, at + CLAIM_HOLD_MS - Date.now())
+    );
+    return () => clearTimeout(timer);
+  }, [at]);
+  return receipt;
 }
 
 /** Each wallet has one claim per mapping. Changing the target must neither
@@ -152,8 +203,7 @@ export function useTxActions(
       : claimKey(chains[side].chainId, chains[side].mapping, account);
   const active = (side: Chain) => {
     const slot = slotFor(side);
-    const phase = slot ? claims[slot]?.phase : undefined;
-    return phase === "wallet" || phase === "confirming";
+    return !!slot && !!claims[slot];
   };
   const pending = {
     arbitrum: usePendingClaim(
@@ -174,34 +224,10 @@ export function useTxActions(
     const slot = slotFor(side);
     if (slot) setClaims((all) => ({ ...all, [slot]: tx }));
   };
-  useEffect(() => {
-    for (const side of SIDES) {
-      const slot = slotFor(side);
-      if (!slot) continue;
-      const receipt = claimReceipt(slot);
-      const read = chains[side].read;
-      if (
-        receipt &&
-        read !== undefined &&
-        (isAddressEqual(read ?? zeroAddress, receipt.names) ||
-          !isAddressEqual(read ?? zeroAddress, receipt.replaced ?? zeroAddress))
-      )
-        saveClaimReceipt(slot, null);
-    }
-  });
-  useEffect(() => {
-    const timers = Object.entries(claims).flatMap(([slot, tx]) => {
-      if (tx?.phase !== "done" || tx.seen) return [];
-      return setTimeout(
-        () =>
-          setClaims((all) =>
-            all[slot] === tx ? { ...all, [slot]: undefined } : all
-          ),
-        Math.max(0, CLAIM_HOLD_MS - (Date.now() - tx.at!))
-      );
-    });
-    return () => timers.forEach(clearTimeout);
-  }, [claims]);
+  const holds = {
+    arbitrum: useClaimHold(slotFor("arbitrum")),
+    ethereum: useClaimHold(slotFor("ethereum")),
+  };
 
   const states: Claims = {};
   let busy = false;
@@ -209,41 +235,24 @@ export function useTxActions(
     const { chainId, mapping, read } = chains[side];
     const slot = slotFor(side);
     const tx = slot ? claims[slot] : undefined;
-    // The originating form or voting panel can unmount before the receipt.
-    // Load its hold on mount and when the shared pending hash disappears.
-    const held = !tx && slot && !pending[side] ? claimReceipt(slot) : null;
-    if (
-      held &&
-      (read === undefined ||
-        isAddressEqual(read ?? zeroAddress, held.replaced ?? zeroAddress) ||
-        isAddressEqual(read ?? zeroAddress, held.names))
-    )
-      set(side, {
-        ...held,
-        phase: "done",
-        chainId,
-        mapping,
-        chainName: chainName(side),
-      });
     const forPair = (names: Address) =>
       pairFor(side, account, names).toLowerCase() === pairKey.toLowerCase();
-    if (tx?.phase === "wallet" || tx?.phase === "confirming") {
+    const held = holds[side];
+    if (tx) {
       busy = true;
       states[side] = tx;
-    } else if (tx?.phase === "done" && tx.names) {
-      // A read showing neither the target nor its previous value is newer than the receipt.
-      if (read !== undefined) {
-        if (isAddressEqual(read ?? zeroAddress, tx.names)) {
-          if (!tx.seen) set(side, { ...tx, seen: true });
-        } else if (
-          tx.seen ||
-          !isAddressEqual(read ?? zeroAddress, tx.replaced ?? zeroAddress)
-        ) {
-          set(side);
-        }
+    } else if (held && !pending[side]) {
+      const phase = claimPhase(held, read, forPair(held.names));
+      if (phase) {
+        states[side] = {
+          phase,
+          names: held.names,
+          hash: held.hash ?? undefined,
+          chainId,
+          mapping,
+          chainName: chainName(side),
+        };
       }
-      if (forPair(tx.names)) states[side] = tx;
-      else if (!tx.seen) states[side] = { ...tx, phase: "held" };
     }
     const prior = pending[side];
     if (!prior || !slot || busy) continue;
@@ -268,28 +277,14 @@ export function useTxActions(
                 }
               : undefined,
         }
-      : {
-          ...chain,
-          phase: "check",
-          hash: prior.hash,
-          checkReplacement:
-            prior.nonce === undefined && chains[side].client
-              ? (nonce, hash) =>
-                  run(side, "check replacement", prior.delegate, {
-                    nonce,
-                    hash,
-                  })
-              : undefined,
-        };
+      : { ...chain, phase: "check", hash: prior.hash };
   }
 
   async function run(
     side: Chain,
     label: string,
     names: Address,
-    action:
-      | (() => Promise<{ hash: Hex; queued: boolean } | void>)
-      | { nonce: number; hash: Hex }
+    submit: () => Promise<{ hash: Hex; queued: boolean } | void>
   ) {
     const slot = slotFor(side);
     const state = states[side];
@@ -297,15 +292,16 @@ export function useTxActions(
       toast.error("The prototype sends nothing", { id: "l1-registration" });
       return;
     }
+    const { chainId, mapping, client, read } = chains[side];
+    const held = claimReceipt(slot);
     if (
-      claimReceipt(slot) ||
+      (!pending[side] &&
+        held &&
+        claimPhase(held, read, isAddressEqual(names, held.names))) ||
       busy ||
-      state?.dismiss ||
-      state?.phase === "done" ||
-      state?.phase === "held"
+      state?.dismiss
     )
       return;
-    const { chainId, mapping, client, read } = chains[side];
     const chain = { chainName: chainName(side), chainId, mapping };
     const prior = pending[side];
     const saved = readPending(slot);
@@ -313,40 +309,15 @@ export function useTxActions(
     try {
       let hash: Hex;
       // A different page may recover the receipt while reads still show this address.
-      let replaced = read ?? null;
+      let replaced = read;
       if (prior && !prior.queued) {
         hash = prior.hash;
         names = prior.delegate;
-        if (prior.replaced !== undefined) replaced = prior.replaced;
-        const manual = typeof action === "function" ? null : action;
-        const nonce =
-          saved?.kind === "claim" ? (saved.nonce ?? manual?.nonce) : undefined;
-        if (nonce !== undefined) {
-          set(side, { ...chain, phase: "confirming", hash });
-          const wasReplaced = await replacedClaim(
-            client,
-            account,
-            mapping,
-            hash,
-            nonce,
-            manual?.hash
-          );
-          if (readPending(slot)?.hash !== hash) return set(side);
-          if (wasReplaced) {
-            savePending(slot, null);
-            toast.success("Replacement confirmed. Review the updated pairing.");
-            return set(side);
-          }
-          if (manual)
-            throw new Error(
-              "Could not confirm a mined replacement for this wallet and nonce."
-            );
-        }
+        replaced = prior.replaced;
       } else {
-        if (typeof action !== "function") return;
         set(side, { ...chain, phase: "wallet" });
         const sent = await promptOnce(slot, async () => {
-          const result = await action();
+          const result = await submit();
           if (result) {
             savePending(slot, {
               ...result,
@@ -371,11 +342,48 @@ export function useTxActions(
           mined = true;
         });
       try {
-        const receipt = await wait().catch((error: unknown) => {
-          if (error instanceof WaitForTransactionReceiptTimeoutError)
-            return wait();
-          throw error;
-        });
+        // Only use a nonce captured from the original transaction. A user-supplied
+        // nonce and hash could both belong to an unrelated older transfer.
+        const nonce =
+          saved?.kind === "claim" && !saved.queued ? saved.nonce : undefined;
+        const recovered =
+          nonce === undefined
+            ? null
+            : await recoverClaim(client, account, mapping, hash, nonce);
+        if (recovered) {
+          const latest = readPending(slot);
+          if (
+            latest?.kind !== "claim" ||
+            latest.hash !== hash ||
+            latest.nonce !== nonce
+          )
+            return set(side);
+          mined = true;
+          if ("observed" in recovered) {
+            if (isAddressEqual(recovered.observed, names)) {
+              saveClaimReceipt(slot, {
+                hash: null,
+                names,
+                replaced,
+                block: recovered.blockNumber,
+                at: Date.now(),
+              });
+              toast.success("Claim confirmed on chain.");
+            } else {
+              toast.success(
+                "The transaction was replaced. Review the updated pairing."
+              );
+            }
+            return set(side);
+          }
+        }
+        const receipt =
+          recovered ??
+          (await wait().catch((error: unknown) => {
+            if (error instanceof WaitForTransactionReceiptTimeoutError)
+              return wait();
+            throw error;
+          }));
         if (receipt.status !== "success")
           throw new Error("Transaction failed on chain");
         const confirmed = {
@@ -387,7 +395,7 @@ export function useTxActions(
         };
         if (readPending(slot)?.hash !== hash) return set(side);
         saveClaimReceipt(slot, confirmed);
-        set(side, { ...chain, ...confirmed, phase: "done" });
+        set(side);
       } finally {
         if (mined && readPending(slot)?.hash === hash) savePending(slot, null);
       }
@@ -480,6 +488,8 @@ export function TxButton({
         state?.phase === "held") && (
         <div className="break-all text-xs text-muted-foreground">
           Earlier claim on {state.chainName} for {state.names}.
+          {state.phase === "check" &&
+            " Checking is read-only. If the original transaction cannot be verified, it stays pending."}
           {state.dismiss && (
             <Button
               type="button"
@@ -491,9 +501,6 @@ export function TxButton({
             </Button>
           )}
         </div>
-      )}
-      {state?.checkReplacement && !disabled && (
-        <ReplacementCheck key={state.hash} check={state.checkReplacement} />
       )}
       {queued && (
         <p className="text-xs text-muted-foreground" data-testid="tx-queued">
@@ -532,53 +539,5 @@ export function TxButton({
       )}
       {state?.hash && <TxLink hash={state.hash} chainId={state.chainId} />}
     </div>
-  );
-}
-
-function ReplacementCheck({
-  check,
-}: {
-  check: (nonce: number, hash: Hex) => Promise<void>;
-}) {
-  const [nonce, setNonce] = useState("");
-  const [hash, setHash] = useState("");
-  return (
-    <details className="space-y-2 text-sm">
-      <summary className="cursor-pointer">
-        Cancelled or replaced this transaction?
-      </summary>
-      <p>
-        Copy the original transaction’s nonce from your wallet and the hash of
-        the mined cancellation or replacement. Both transactions must use the
-        same nonce.
-      </p>
-      <Input
-        aria-label="Original transaction nonce"
-        placeholder="Original nonce"
-        inputMode="numeric"
-        value={nonce}
-        onChange={(event) => setNonce(event.target.value.trim())}
-      />
-      <Input
-        aria-label="Replacement transaction hash"
-        placeholder="Replacement hash (0x…)"
-        value={hash}
-        onChange={(event) => setHash(event.target.value.trim().toLowerCase())}
-      />
-      <Button
-        type="button"
-        variant="outline"
-        disabled={
-          !/^\d+$/.test(nonce) ||
-          !Number.isSafeInteger(Number(nonce)) ||
-          !isHash(hash)
-        }
-        onClick={() => {
-          if (isHash(hash)) void check(Number(nonce), hash);
-        }}
-      >
-        Check replacement
-      </Button>
-    </details>
   );
 }
