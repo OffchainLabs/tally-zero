@@ -170,7 +170,8 @@ export async function readLaterVote(
   const { proposalId, delegate, l1Voter } = input;
   // Every Ethereum read is made at this one block, so `head` bounds what they saw: a node that
   // doesn't have it yet fails the read instead of answering from an older block.
-  const head = await l1.getBlockNumber();
+  // A wallet step may have mined since the last read, even within viem's cache window.
+  const head = await l1.getBlockNumber({ cacheTime: 0 });
   const governor = {
     address: deployment.governor,
     abi: L1ArbitrumGovernorAbi,
