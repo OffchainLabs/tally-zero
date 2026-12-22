@@ -25,7 +25,12 @@ export type PendingStep = {
     }
   /** Only true after verifying the receipt here. Recheck a stored hint after reload. */
   | { kind: "vote"; mined?: true | "restored" }
-  | { kind: "claim"; delegate: Address; replaced?: Address | null }
+  | {
+      kind: "claim";
+      delegate: Address;
+      replaced?: Address | null;
+      nonce?: number;
+    }
 );
 
 // Keep verified receipts in memory. A failed write or removal must override stale storage.
@@ -47,6 +52,8 @@ export function readPending(key: string): PendingStep | null {
         (entry?.kind === "claim" &&
           typeof entry.delegate === "string" &&
           isAddress(entry.delegate) &&
+          (entry.nonce === undefined ||
+            (Number.isSafeInteger(entry.nonce) && entry.nonce >= 0)) &&
           (entry.replaced == null ||
             (typeof entry.replaced === "string" &&
               isAddress(entry.replaced))))) &&
@@ -169,11 +176,20 @@ export function voteScope(options: VoteIdentity) {
       ? ["proofs"]
       : ["vote", "proofs", "claim"];
     for (const kind of kinds) {
-      const entry =
-        readPending(keys[kind]) ??
-        (kind === "proofs" && assertion
-          ? readPending(proofKey(assertion))
-          : null);
+      const entry = readPending(keys[kind]);
+      if (kind === "proofs" && assertion) {
+        const shared = readPending(proofKey(assertion));
+        for (const proof of [shared, entry]) {
+          if (
+            proof?.kind === "proofs" &&
+            proof.assertionHash?.toLowerCase() === assertion.toLowerCase()
+          )
+            return proof;
+        }
+        // A legacy proposal record has no assertion to compare.
+        if (entry?.kind === "proofs" && !entry.assertionHash) return entry;
+        continue;
+      }
       if (entry?.kind === kind) return entry;
     }
     return null;
