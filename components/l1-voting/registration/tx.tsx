@@ -1,32 +1,52 @@
 "use client";
 
 import { ReloadIcon } from "@radix-ui/react-icons";
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import {
   type Address,
   type Hex,
-  isAddress,
   isAddressEqual,
-  isHash,
+  type PublicClient,
+  WaitForTransactionReceiptTimeoutError,
   zeroAddress,
 } from "viem";
 
 import { type Chain, chainName } from "@/components/l1-voting/ChainLogo";
 import { TxLink } from "@/components/l1-voting/TxLink";
+import {
+  claimKey,
+  promptOnce,
+  readPending,
+  savePending,
+  watchVote,
+} from "@/components/l1-voting/vote/pending-step";
 import { Button, type ButtonProps } from "@/components/ui/Button";
 import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
 import { readErrorText } from "@/lib/l1-voting/read-error";
 import { SAFE_WALLET } from "@/lib/l1-voting/safe";
+import { waitForSentTx } from "@/lib/l1-voting/sent-tx";
 import { cn } from "@/lib/utils";
+import {
+  CLAIM_HOLD_MS,
+  claimReceipt,
+  saveClaimReceipt,
+} from "../vote/claim-receipt";
 
 interface TxState {
-  phase: "wallet" | "confirming" | "done" | "queued";
+  phase: "wallet" | "confirming" | "done" | "queued" | "check" | "held";
+  dismiss?: () => void;
+  mapping?: Address;
   chainName: string;
   chainId: number;
   hash?: Hex;
   walletHash?: Hex;
-  /** A mined claim: the address it names (zero for a removal) and what the claim read before. */
+  /** The requested address (zero for a removal), and the prior claim for a mined transaction. */
   names?: Address;
   replaced?: Address | null;
   /** A claim read has shown it, so any later read that differs is newer than its receipt. */
@@ -38,171 +58,244 @@ interface TxState {
 type Claims = Partial<Record<Chain, TxState>>;
 const SIDES = ["arbitrum", "ethereum"] as const;
 
-// A mined claim no read has shown yet is kept for the session, per account and pair, so a reload
-// inside a lagging read doesn't offer the same claim again.
-// A claim read lags its receipt by a few blocks, never by minutes. A hold ends after this long, so
-// a claim that was changed back elsewhere before any read showed it can't hold its step for good.
-const HELD_MS = 3 * 60 * 1000;
-const heldFor = (tx: TxState) => Date.now() - (tx.at ?? 0);
-const heldKey = (account: Address) =>
-  `l1-registration:${account}`.toLowerCase();
+type ClaimChain = {
+  chainId: number;
+  mapping: Address;
+  client?: Pick<PublicClient, "waitForTransactionReceipt">;
+  /** The connected account's own claim, even while previewing a different pair. */
+  read: Address | null | undefined;
+};
 
-function loadHeld(account: Address): Record<string, Claims> {
-  const all: Record<string, Claims> = {};
-  try {
-    const saved: unknown = JSON.parse(
-      sessionStorage.getItem(heldKey(account)) ?? "{}"
-    );
-    for (const [pair, claims] of Object.entries(saved as object))
-      for (const side of SIDES) {
-        const tx = (claims as Claims | null)?.[side];
-        if (
-          tx?.phase === "done" &&
-          typeof tx.chainId === "number" &&
-          isHash(tx.hash ?? "") &&
-          isAddress(tx.names ?? "") &&
-          (tx.replaced === null || isAddress(tx.replaced ?? "")) &&
-          typeof tx.at === "number" &&
-          heldFor(tx) >= 0 &&
-          heldFor(tx) < HELD_MS
-        )
-          all[pair] = {
-            ...all[pair],
-            [side]: { ...tx, chainName: chainName(side) },
-          };
-      }
-  } catch {
-    // Nothing kept, or an entry this page can't read.
-  }
-  return all;
+function pairFor(side: Chain, account: Address, names: Address) {
+  return side === "arbitrum" ? `${account}-${names}` : `${names}-${account}`;
 }
 
-function saveHeld(account: Address, byPair: Record<string, Claims>) {
-  const held: Record<string, Claims> = {};
-  for (const [pair, claims] of Object.entries(byPair))
-    for (const side of SIDES) {
-      const tx = claims[side];
-      if (tx?.phase === "done" && tx.names && !tx.seen)
-        held[pair] = { ...held[pair], [side]: tx };
-    }
-  try {
-    if (Object.keys(held).length)
-      sessionStorage.setItem(heldKey(account), JSON.stringify(held));
-    else sessionStorage.removeItem(heldKey(account));
-  } catch {
-    // Private mode or storage full: a reload just doesn't hold it.
-  }
+// Voting and registration can submit the same claim. Subscribe to the slot even
+// if another page is still waiting for its wallet prompt to return a hash.
+function usePendingClaim(slot: string | null, read: ClaimChain["read"]) {
+  const hash = useSyncExternalStore(
+    (sync) => (slot ? watchVote(slot, sync) : () => {}),
+    () => (slot ? readPending(slot)?.hash : null),
+    () => null
+  );
+  const entry = slot && hash ? readPending(slot) : null;
+  const pending = entry?.kind === "claim" ? entry : null;
+  const executed =
+    pending &&
+    read !== undefined &&
+    isAddressEqual(read ?? zeroAddress, pending.delegate);
+  useEffect(() => {
+    if (slot && executed && readPending(slot)?.hash === hash)
+      savePending(slot, null);
+  }, [slot, executed, hash]);
+  return executed ? null : pending;
 }
 
-/** Wallet prompts block both chains. A queued Safe waits for execution,
- * and only the original pair should ever display its queue or receipt. */
+/** Each wallet has one claim per mapping. Changing the target must neither
+ * bypass an outstanding write nor prevent us observing its execution. */
 export function useTxActions(
   onSettled: () => void,
   pairKey: string,
   account: Address,
-  /** What each side's claim reads now for the pair on screen: undefined until read, null for none. */
-  reads: Partial<Record<Chain, Address | null | undefined>>
+  chains: Record<Chain, ClaimChain>,
+  isolated = false
 ) {
-  const [byPair, setByPair] = useState<Record<string, Claims>>(() =>
-    loadHeld(account)
-  );
-  useEffect(() => saveHeld(account, byPair), [account, byPair]);
-  // A hold ends HELD_MS after the receipt, whatever the reads show.
+  const [claims, setClaims] = useState<Claims>({});
+  const slotFor = (side: Chain) =>
+    isolated
+      ? null
+      : claimKey(chains[side].chainId, chains[side].mapping, account);
+  const pending = {
+    arbitrum: usePendingClaim(slotFor("arbitrum"), chains.arbitrum.read),
+    ethereum: usePendingClaim(slotFor("ethereum"), chains.ethereum.read),
+  };
+  const set = (side: Chain, tx?: TxState) =>
+    setClaims((all) => ({ ...all, [side]: tx }));
   useEffect(() => {
-    const timers = Object.entries(byPair).flatMap(([pair, claims]) =>
-      SIDES.flatMap((side) => {
-        const tx = claims[side];
-        if (tx?.phase !== "done" || !tx.names || tx.seen) return [];
-        return setTimeout(
-          () =>
-            setByPair((all) =>
-              all[pair]?.[side] === tx
-                ? { ...all, [pair]: { ...all[pair], [side]: undefined } }
-                : all
-            ),
-          Math.max(0, HELD_MS - heldFor(tx))
-        );
-      })
-    );
+    for (const side of SIDES) {
+      const slot = slotFor(side);
+      if (!slot) continue;
+      const receipt = claimReceipt(slot);
+      const read = chains[side].read;
+      if (
+        receipt &&
+        read !== undefined &&
+        (isAddressEqual(read ?? zeroAddress, receipt.names) ||
+          !isAddressEqual(read ?? zeroAddress, receipt.replaced ?? zeroAddress))
+      )
+        saveClaimReceipt(slot, null);
+    }
+  });
+  useEffect(() => {
+    const timers = SIDES.flatMap((side) => {
+      const tx = claims[side];
+      if (tx?.phase !== "done" || tx.seen) return [];
+      return setTimeout(
+        () =>
+          setClaims((all) =>
+            all[side] === tx ? { ...all, [side]: undefined } : all
+          ),
+        Math.max(0, CLAIM_HOLD_MS - (Date.now() - tx.at!))
+      );
+    });
     return () => timers.forEach(clearTimeout);
-  }, [byPair]);
-  const busy = Object.values(byPair).some((pair) =>
-    Object.values(pair).some(
-      (tx) => tx?.phase === "wallet" || tx?.phase === "confirming"
-    )
-  );
-  // A mined claim holds its step until a claim read shows it. After that, or once a read shows
-  // neither it nor the claim it replaced, the read is newer than the receipt and the step follows it.
+  }, [claims]);
+
+  const states: Claims = {};
+  let busy = false;
   for (const side of SIDES) {
-    const tx = byPair[pairKey]?.[side];
-    const read = reads[side];
-    if (tx?.phase !== "done" || !tx.names || read === undefined) continue;
-    const shows = (a: Address | null | undefined) =>
-      isAddressEqual(read ?? zeroAddress, a ?? zeroAddress);
-    const next = shows(tx.names)
-      ? { ...tx, seen: true as const }
-      : tx.seen || !shows(tx.replaced)
-        ? undefined
-        : tx;
-    if (next?.seen !== tx.seen || !next)
-      setByPair((all) => ({
-        ...all,
-        [pairKey]: { ...all[pairKey], [side]: next },
-      }));
+    const { chainId, mapping, read } = chains[side];
+    const slot = slotFor(side);
+    const tx = claims[side];
+    // The originating form or voting panel can unmount before the receipt.
+    // Load its hold on mount and when the shared pending hash disappears.
+    const held = !tx && slot && !pending[side] ? claimReceipt(slot) : null;
+    if (
+      held &&
+      (read === undefined ||
+        isAddressEqual(read ?? zeroAddress, held.replaced ?? zeroAddress) ||
+        isAddressEqual(read ?? zeroAddress, held.names))
+    )
+      set(side, {
+        ...held,
+        phase: "done",
+        chainId,
+        mapping,
+        chainName: chainName(side),
+      });
+    const forPair = (names: Address) =>
+      pairFor(side, account, names).toLowerCase() === pairKey.toLowerCase();
+    if (tx?.phase === "wallet" || tx?.phase === "confirming") {
+      busy = true;
+      states[side] = tx;
+    } else if (tx?.phase === "done" && tx.names) {
+      // A read showing neither the target nor its previous value is newer than the receipt.
+      if (read !== undefined) {
+        if (isAddressEqual(read ?? zeroAddress, tx.names)) {
+          if (!tx.seen) set(side, { ...tx, seen: true });
+        } else if (
+          tx.seen ||
+          !isAddressEqual(read ?? zeroAddress, tx.replaced ?? zeroAddress)
+        ) {
+          set(side);
+        }
+      }
+      if (forPair(tx.names)) states[side] = tx;
+      else if (!tx.seen) states[side] = { ...tx, phase: "held" };
+    }
+    const prior = pending[side];
+    if (!prior || !slot || busy) continue;
+    const chain = {
+      chainId,
+      mapping,
+      chainName: chainName(side),
+      names: prior.delegate,
+    };
+    // A queue received from voting, or for a different target, needs an
+    // explicit rejection acknowledgement before the form can send again.
+    states[side] = prior.queued
+      ? {
+          ...chain,
+          phase: "queued",
+          walletHash: prior.hash,
+          dismiss:
+            prior.proposal !== undefined || !forPair(prior.delegate)
+              ? () => {
+                  if (readPending(slot)?.hash === prior.hash)
+                    savePending(slot, null);
+                }
+              : undefined,
+        }
+      : { ...chain, phase: "check", hash: prior.hash };
   }
 
   async function run(
     side: Chain,
-    chainId: number,
     label: string,
-    /** The address the claim names. */
     names: Address,
-    submit: (sent: (hash: Hex) => void) => Promise<{ walletHash: Hex } | void>
+    submit: () => Promise<{ hash: Hex; queued: boolean } | void>
   ) {
-    function set(state?: TxState) {
-      setByPair((all) => ({
-        ...all,
-        [pairKey]: { ...all[pairKey], [side]: state },
-      }));
+    const slot = slotFor(side);
+    const state = states[side];
+    if (!slot) {
+      toast.error("The prototype sends nothing", { id: "l1-registration" });
+      return;
     }
-    const chain = { chainName: chainName(side), chainId };
-    const replaced = reads[side] ?? null;
-    set({ ...chain, phase: "wallet" });
+    if (
+      claimReceipt(slot) ||
+      busy ||
+      state?.dismiss ||
+      state?.phase === "done" ||
+      state?.phase === "held"
+    )
+      return;
+    const { chainId, mapping, client, read } = chains[side];
+    const chain = { chainName: chainName(side), chainId, mapping };
+    const prior = pending[side];
+    if (readPending(slot)?.hash !== prior?.hash || !client) return;
     try {
-      let hash: Hex | undefined;
-      const queued = await submit((sent) => {
-        hash = sent;
-        set({ ...chain, phase: "confirming", hash });
-      });
-      if (queued) set({ ...chain, phase: "queued", ...queued });
-      else if (hash) {
-        const done: TxState = {
-          ...chain,
-          phase: "done",
-          hash,
+      let hash: Hex;
+      // A different page may recover the receipt while reads still show this address.
+      let replaced = read ?? null;
+      if (prior && !prior.queued) {
+        hash = prior.hash;
+        names = prior.delegate;
+        if (prior.replaced !== undefined) replaced = prior.replaced;
+      } else {
+        set(side, { ...chain, phase: "wallet" });
+        const sent = await promptOnce(slot, async () => {
+          const result = await submit();
+          if (result)
+            savePending(slot, {
+              ...result,
+              kind: "claim",
+              delegate: names,
+              replaced,
+              support: 1,
+            });
+          return result;
+        });
+        if (!sent || sent.queued) return set(side);
+        hash = sent.hash;
+      }
+      set(side, { ...chain, phase: "confirming", hash });
+      // Only a mined receipt settles a broadcast. A failed RPC leaves the
+      // hash available for a read-only retry, including after navigation.
+      let mined = false;
+      const wait = () =>
+        waitForSentTx(client, hash, () => {
+          mined = true;
+        });
+      try {
+        const receipt = await wait().catch((error: unknown) => {
+          if (error instanceof WaitForTransactionReceiptTimeoutError)
+            return wait();
+          throw error;
+        });
+        if (receipt.status !== "success")
+          throw new Error("Transaction failed on chain");
+        const confirmed = {
+          hash: receipt.transactionHash,
+          block: receipt.blockNumber,
           names,
           replaced,
           at: Date.now(),
         };
-        // The account's claim on that side changed, so what it sent for other pairs no longer holds.
-        setByPair((all) =>
-          Object.fromEntries(
-            Object.entries({
-              ...all,
-              [pairKey]: { ...all[pairKey], [side]: done },
-            }).map(([pair, claims]) => [
-              pair,
-              pair !== pairKey && claims[side]?.phase === "done"
-                ? { ...claims, [side]: undefined }
-                : claims,
-            ])
-          )
-        );
-      } else set(); // The form unmounted before it could send.
+        if (readPending(slot)?.hash === hash) saveClaimReceipt(slot, confirmed);
+        set(side, { ...chain, ...confirmed, phase: "done" });
+      } finally {
+        if (mined && readPending(slot)?.hash === hash) savePending(slot, null);
+      }
+      toast.success(
+        side === "ethereum"
+          ? "Named on Ethereum"
+          : names === zeroAddress
+            ? "Removed on Arbitrum One"
+            : "Named on Arbitrum One"
+      );
     } catch (error) {
-      set();
+      set(side);
       if (!isUserRejectedError(error))
-        // viem's full message can carry the RPC URL and the request.
         toast.error(
           error instanceof Error
             ? readErrorText(error)
@@ -213,7 +306,7 @@ export function useTxActions(
       onSettled();
     }
   }
-  return { states: byPair[pairKey] ?? {}, busy, run };
+  return { states, busy, run };
 }
 
 /**
@@ -248,31 +341,60 @@ export function TxButton({
             props.className
           )}
           variant={queued ? "outline" : props.variant}
-          disabled={disabled || pending || state?.phase === "done"}
+          disabled={
+            disabled ||
+            pending ||
+            !!state?.dismiss ||
+            state?.phase === "held" ||
+            state?.phase === "done"
+          }
         >
           {pending && <ReloadIcon className="mr-2 h-4 w-4 animate-spin" />}
-          {state?.phase === "done"
-            ? "Confirmed. Waiting for the updated pairing…"
-            : state?.phase === "wallet"
-              ? "Confirm in your wallet…"
-              : state?.phase === "confirming"
-                ? `Confirming on ${state.chainName}…`
-                : queued
-                  ? queueHref
-                    ? "Send to the queue again"
-                    : "Send to the wallet again"
-                  : idle}
+          {state?.dismiss
+            ? "Waiting for the previous queue entry"
+            : state?.phase === "check"
+              ? "Check transaction"
+              : state?.phase === "held"
+                ? "Waiting for your previous claim to update…"
+                : state?.phase === "done"
+                  ? "Confirmed. Waiting for the updated pairing…"
+                  : state?.phase === "wallet"
+                    ? "Confirm in your wallet…"
+                    : state?.phase === "confirming"
+                      ? `Confirming on ${state.chainName}…`
+                      : queued
+                        ? queueHref
+                          ? "Send to the queue again"
+                          : "Send to the wallet again"
+                        : idle}
         </Button>
         {note && <span className="text-xs text-muted-foreground">{note}</span>}
       </div>
+      {(state?.dismiss ||
+        state?.phase === "check" ||
+        state?.phase === "held") && (
+        <div className="break-all text-xs text-muted-foreground">
+          Earlier claim on {state.chainName} for {state.names}.
+          {state.dismiss && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={state.dismiss}
+            >
+              I checked the queue and this request was rejected
+            </Button>
+          )}
+        </div>
+      )}
       {queued && (
         <p className="text-xs text-muted-foreground" data-testid="tx-queued">
           {queueHref ? (
             <>
               In the Safe&apos;s queue. Its signers check and sign it in{" "}
               {SAFE_WALLET}, then one of them executes it. This step shows as
-              done once it runs on {state.chainName}. If they rejected it, send
-              it again.
+              done once it runs on {state.chainName}.
+              {!state.dismiss && " If they rejected it, send it again."}
             </>
           ) : (
             <>

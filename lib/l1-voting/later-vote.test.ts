@@ -118,7 +118,7 @@ beforeEach(() => {
 });
 
 const l1 = {
-  getBlockNumber: async () => BigInt(100),
+  getBlockNumber: vi.fn(async () => BigInt(100)),
   readContract: async ({
     address,
     functionName,
@@ -303,6 +303,7 @@ describe("readLaterVote: when voting can't go ahead", () => {
   ] as const)("%s", async (_, change, code) => {
     Object.assign(chain, change);
     const vote = await read(DELEGATE, VOTER);
+    expect(l1.getBlockNumber).toHaveBeenLastCalledWith({ cacheTime: 0 });
     expect(vote.status).toBe("blocked");
     expect(vote.status === "blocked" && vote.blocker.code).toBe(code);
     expect(getProof).not.toHaveBeenCalled();
