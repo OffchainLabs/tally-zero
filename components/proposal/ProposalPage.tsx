@@ -6,7 +6,6 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 
 import VoteModel from "@/components/container/VoteModel";
 import { type CalldataOverrides } from "@/components/payload";
-import { L1ProposalPage } from "@/components/proposal/L1ProposalPage";
 import { ProposalCancelCard } from "@/components/proposal/ProposalCancelCard";
 import { ProposalPageError } from "@/components/proposal/ProposalPageError";
 import { ProposalPageSkeleton } from "@/components/proposal/ProposalPageSkeleton";
@@ -39,6 +38,15 @@ import {
 } from "@/lib/text-utils";
 import type { ParsedProposal } from "@/types/proposal";
 import { ArrowLeft } from "lucide-react";
+import dynamic from "next/dynamic";
+
+const L1ProposalPage = dynamic(
+  () =>
+    import("@/components/proposal/L1ProposalPage").then(
+      (module) => module.L1ProposalPage
+    ),
+  { loading: () => <ProposalPageSkeleton /> }
+);
 
 type ProposalPageProps = {
   proposalId: string;

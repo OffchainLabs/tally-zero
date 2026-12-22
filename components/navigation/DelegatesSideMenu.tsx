@@ -1,9 +1,12 @@
 "use client";
 
-import { UserPlus, Users, Vote } from "lucide-react";
+import { Landmark, UserPlus, Users, Vote } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { isLocalChainsEnabled, l1VotingChainId } from "@/config/chains";
+import { REGISTRATION_PATH } from "@/lib/l1-voting/pairing";
+import { knownDeployment } from "@/lib/l1-voting/pins";
 import { cn } from "@lib/utils";
 
 interface SideMenuItem {
@@ -12,7 +15,7 @@ interface SideMenuItem {
   icon: typeof Users;
 }
 
-const items: SideMenuItem[] = [
+const allItems: SideMenuItem[] = [
   { href: "/delegates", title: "Delegates", icon: Users },
   { href: "/delegates/my-delegation", title: "My Delegation", icon: Vote },
   {
@@ -20,20 +23,32 @@ const items: SideMenuItem[] = [
     title: "Create Delegate Profile",
     icon: UserPlus,
   },
+  {
+    href: REGISTRATION_PATH,
+    title: "Ethereum Voting",
+    icon: Landmark,
+  },
 ];
 
 export function DelegatesSideMenu() {
   const pathname = usePathname();
+  // Ethereum voting shows where its deployment is pinned, and on local chains. Deciding that makes
+  // no request: the registration page checks the deployment against the chain itself.
+  const items =
+    knownDeployment(l1VotingChainId()) || isLocalChainsEnabled()
+      ? allItems
+      : allItems.filter((item) => item.href !== REGISTRATION_PATH);
 
   // Longest matching href wins, so "/delegates" stays active on the explorer
   // and on individual delegate pages while its siblings claim their own routes.
-  // Adding a route is a one-line edit to `items` above.
-  const activeHref = items.reduce(
+  // A hidden entry still claims its route, so "/delegates" doesn't light up there.
+  // Adding a route is a one-line edit to `allItems` above.
+  const activeHref = allItems.reduce(
     (best, item) =>
       pathname.startsWith(item.href) && item.href.length > best.length
         ? item.href
         : best,
-    items[0].href
+    allItems[0].href
   );
 
   const linkClassName = (active: boolean) =>
