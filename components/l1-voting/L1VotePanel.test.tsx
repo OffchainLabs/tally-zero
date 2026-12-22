@@ -18,9 +18,12 @@ import {
   encodeFunctionData,
   getAddress,
   type Hex,
+  HttpRequestError,
   isAddressEqual,
   keccak256,
   toHex,
+  TransactionReceiptNotFoundError,
+  WaitForTransactionReceiptTimeoutError,
   zeroAddress,
 } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1295,6 +1298,27 @@ describe("a delegate on a voter's signing link", () => {
       expect(sends()).toHaveLength(0);
     }
   );
+
+  it("abandons a signing run when another tab restores a cached Arbitrum RPC", async () => {
+    const original = mocks.l2Rpc;
+    const { rerenderPanel } = renderPanel();
+    await findVoteElement("submit");
+    mocks.l2Rpc = "https://other.example";
+    rerenderPanel();
+    await findVoteElement("submit");
+    const read = Promise.withResolvers<LaterVote>();
+    mocks.readLaterVote.mockClear().mockReturnValueOnce(read.promise);
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.readLaterVote.mock.calls[0]?.[0].l2.uid).toBe(mocks.l2Rpc)
+    );
+    mocks.l2Rpc = original;
+    rerenderPanel();
+    await act(async () => read.resolve(readVote(VOTER, OTHER_ACCOUNT)));
+    expect(mocks.signTypedDataAsync).not.toHaveBeenCalled();
+    expect(sends()).toHaveLength(0);
+    await findVoteElement("submit");
+  });
 });
 
 describe("a contract (a Safe) on Arbitrum One whose vote read has no answer", () => {
@@ -2679,6 +2703,28 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     expect(sends()).toHaveLength(0);
   });
 
+  it("can't sign for itself, so it's sent to pair on Arbitrum One", async () => {
+    renderPanel();
+    const notice = await findVoteElement("contract-cant-sign");
+    expect(notice.textContent).toMatch(/contract on Ethereum/);
+    expect(voteText("power")).toBe("1K ARB");
+    expect(notice.textContent).toMatch(
+      /A pairing takes about 7 days to count on Ethereum, so it applies to later proposals, not this one\./
+    );
+    expect(
+      within(notice).getByText("Pair on Arbitrum One").getAttribute("href")
+    ).toBe(`/delegates/l1-registration?arbitrum=${VOTER}&ethereum=${VOTER}`);
+    expect(queryVoteElement("submit")).toBeNull();
+  });
+
+  it("says it can't sign for itself before asking it to connect on Ethereum", async () => {
+    mocks.wrongNetwork = true;
+    renderPanel();
+    await findVoteElement("contract-cant-sign");
+    expect(queryVoteElement("connect-ethereum")).toBeNull();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+
   describe("a step queued for one delegate and voter, then another pair", () => {
     const D2 = addr(0xd2);
     const status = () =>
@@ -2783,6 +2829,86 @@ describe("a contract wallet (Safe) on Ethereum", () => {
   });
 });
 
+describe("an EIP-7702 account, delegated code on both chains", () => {
+  const DELEGATED = `0xef0100${"ab".repeat(20)}` as Hex;
+  beforeEach(() => {
+    mocks.l1Code.mockResolvedValue(DELEGATED);
+    mocks.l2Code.mockResolvedValue(DELEGATED);
+  });
+
+  it("says before the first vote that it signs when it votes", async () => {
+    chain.blocker = { code: "NOT_STARTED", snapshotBlock: BigInt(200) };
+    renderPanel();
+    const readiness = await findVoteElement("readiness");
+    expect(readiness.getAttribute("data-tone")).toBe("ok");
+    expect(readiness.textContent).toBe(
+      "Ready: this address signs a free message when you vote. Nothing to do before then."
+    );
+  });
+
+  it("is asked to switch to Ethereum, not to connect a contract wallet there", async () => {
+    mocks.wrongNetwork = true;
+    await renderAndVote();
+    await findVoteElement("done");
+    expect(queryVoteElement("connect-ethereum")).toBeNull();
+    expect(queryVoteElement("contract-cant-sign")).toBeNull();
+    expect(mocks.ensure).toHaveBeenCalled();
+  });
+
+  it("signs and votes like an EOA, without a contract wallet's queue", async () => {
+    renderPanel();
+    await findVoteElement("submit");
+    expect(screen.queryByText(/Check your wallet.s queue/)).toBeNull();
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
+    expect(queryVoteElement("queued")).toBeNull();
+    expect(voterState(VOTER).voted).toBe(true);
+  });
+
+  it("signs and submits for a voter from a signing link, as an EOA delegate does", async () => {
+    mocks.waitForTransactionReceipt.mockImplementation(async ({ hash }) =>
+      mine(hash, OTHER_ACCOUNT)
+    );
+    openSigningLink(OTHER_ACCOUNT, VOTER);
+    renderPanel();
+    await findVoteElement("authorize-as");
+    await voteWhenReady();
+    expect(await findVoteText("authorized")).toMatch(
+      /can now vote with your voting power/
+    );
+    expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("when Arbitrum One can't be read", () => {
+  beforeEach(() => {
+    chain.blocker = {
+      code: "L2_UNREADABLE",
+      l2Block: BigInt(5000),
+      detail: "missing trie node",
+    };
+  });
+
+  it("says the site's node couldn't serve the snapshot block, with no settings to open", async () => {
+    renderPanel();
+    expect(await findVoteText("blocked")).toBe(
+      "Couldn't read Arbitrum OneYour vote is proven against Arbitrum One state at block 5,000, which needs an archive node. The Arbitrum One node this site uses couldn't serve it (missing trie node). This panel keeps trying."
+    );
+    expect(screen.queryByText("Open RPC settings")).toBeNull();
+  });
+
+  it("offers the RPC settings in dev mode, where the sheet renders", async () => {
+    window.history.replaceState(null, "", "/proposal/7?devmode=true");
+    renderPanel();
+    expect(await findVoteText("blocked")).toMatch(
+      /Your Arbitrum RPC couldn't serve it \(missing trie node\)\.Open RPC settings$/
+    );
+    fireEvent.click(screen.getByText("Open RPC settings"));
+    expect(mocks.openSettings).toHaveBeenCalledWith("rpc");
+  });
+});
+
 describe("changing the connected account", () => {
   it("starts over for a new account: its own delegate, no old vote", async () => {
     const view = renderPanel();
@@ -2835,7 +2961,258 @@ describe("the page's content check", () => {
   });
 });
 
+describe("reviewing a vote before wallet prompts", () => {
+  it("does not revive cleared consent when the original claim returns", async () => {
+    openSigningLink(OTHER_ACCOUNT, VOTER);
+    const network = Promise.withResolvers<void>();
+    mocks.ensure.mockReturnValueOnce(network.promise);
+    const { client } = renderPanel();
+    await voteWhenReady();
+    await waitFor(() => expect(mocks.ensure).toHaveBeenCalledOnce());
+    for (const claim of [DELEGATE, zeroAddress]) {
+      mocks.l2Claimed.mockResolvedValue(claim);
+      await act(() =>
+        client.invalidateQueries({ queryKey: ["l1-voting", "claim"] })
+      );
+      await waitFor(() =>
+        expect(!!queryVoteElement("sign-overrides")).toBe(claim === DELEGATE)
+      );
+      expect(
+        (voteElement("authorize-confirm") as HTMLInputElement).checked
+      ).toBe(false);
+    }
+    await act(async () => network.resolve());
+    await expectToast("error", /confirm the voting wallet again/);
+    expect(mocks.signTypedDataAsync).not.toHaveBeenCalled();
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("never overwrites an Ethereum claim that changed after the preview", async () => {
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    mocks.readContract.mockResolvedValue(VOTER);
+    renderPanel();
+    await findVoteElement("submit");
+    voterState(VOTER).claimedOnL1 = DELEGATE;
+    mocks.readContract.mockResolvedValue(DELEGATE);
+    await voteWhenReady();
+    await expectToast("error", /source changed/);
+    expect(sends()).toHaveLength(0);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    expect(voterState(VOTER).claimedOnL1).toBe(DELEGATE);
+  });
+
+  it("does not promise a self signature from a contract only deployed on Ethereum", async () => {
+    chain.blocker = { code: "NOT_STARTED", snapshotBlock: BigInt(200) };
+    mocks.l1Code.mockResolvedValue("0x6080");
+    renderPanel();
+    await waitFor(() =>
+      expect(voteText("readiness")).toMatch(/Choose a voting power source/)
+    );
+    expect(voteText("readiness")).not.toMatch(/Ready:/);
+  });
+
+  it("reconnects a contract on Ethereum instead of requesting a chain switch", async () => {
+    mocks.l1Code.mockResolvedValue("0x6080");
+    mocks.wrongNetwork = true;
+    voterState(VOTER).signs = false;
+    renderPanel();
+    await findVoteElement("connect-ethereum");
+    expect(queryVoteElement("submit")).toBeNull();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+  });
+
+  it("refuses to relay a signature that does not recover the delegate, and points to pairing on Arbitrum One", async () => {
+    mocks.recover.mockResolvedValueOnce(OTHER_ACCOUNT);
+    await renderAndVote();
+    await expectToast(
+      "error",
+      "This signature isn't from this address's own key, so Ethereum would reject it. A smart wallet has to pair on Arbitrum One instead, which applies to later proposals, not this one."
+    );
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("relays the signature of an EIP-7702 account, which signs with its own key", async () => {
+    mocks.l1Code.mockResolvedValue(
+      `0xef0100${DELEGATE.slice(2).toLowerCase()}` as Hex
+    );
+    await renderAndVote();
+    await findVoteElement("done");
+    expect(mocks.recover).toHaveBeenCalledTimes(1);
+    expect(sends()[0]!.to).toBe(deployment.multicall3);
+  });
+
+  it("requires a current pairing and fresh consent for a changed override", async () => {
+    openSigningLink(OTHER_ACCOUNT, VOTER);
+    mocks.l2Claimed.mockRejectedValue(new Error("RPC unavailable"));
+    renderPanel();
+    await findVoteElement("pairing-error");
+    expect(queryVoteElement("submit")).toBeNull();
+    mocks.l2Claimed.mockResolvedValue(zeroAddress);
+    fireEvent.click(screen.getByText("Try again"));
+    await findVoteElement("submit");
+    mocks.l2Claimed.mockResolvedValue(DELEGATE);
+    await voteWhenReady();
+    await findVoteElement("sign-overrides");
+    expect((voteElement("authorize-confirm") as HTMLInputElement).checked).toBe(
+      false
+    );
+    expect(mocks.signTypedDataAsync).not.toHaveBeenCalled();
+  });
+});
+
 describe("recovering a pending wallet step", () => {
+  const timeout = () =>
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+  // The first wait never ends: the panel unmounts with the step in flight.
+  const hang = () =>
+    mocks.waitForTransactionReceipt.mockImplementationOnce(
+      () => new Promise(() => {})
+    );
+  const votesCast = () =>
+    mocks.writeContractAsync.mock.calls.map(([a]) => a.args);
+  const checked = (label: string) =>
+    voteElement("support-" + label).getAttribute("aria-checked");
+
+  async function sendAgainstThenRemount() {
+    hang();
+    const first = renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1)
+    );
+    first.unmount();
+    renderPanel();
+    await findVoteElement("pending");
+  }
+
+  it("shows the choice of a pending claim after a remount, checks only the claim, then votes that choice", async () => {
+    proveVotes(VOTER);
+    await sendAgainstThenRemount();
+    expect(checked("against")).toBe("true");
+    expect(voteText("submit")).toBe("Check transaction");
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote Against"));
+    expect(sends()).toHaveLength(1);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    expect(queryVoteElement("pending")).toBeNull();
+
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(votesCast()).toEqual([[BigInt(PROPOSAL_ID), 0]]);
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("shows the choice of pending proofs after a remount, checks only the proofs, then pairs and votes that choice", async () => {
+    await sendAgainstThenRemount();
+    expect(checked("against")).toBe("true");
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote Against"));
+    expect(sends()).toHaveLength(1);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(sends().map((s) => s.to)).toEqual([
+      deployment.multicall3,
+      deployment.l1DelegateMapping,
+    ]);
+    expect(votesCast()).toEqual([[BigInt(PROPOSAL_ID), 0]]);
+    expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks only the proofs whose wait timed out, with no remount, and votes from the next click", async () => {
+    timeout();
+    renderPanel();
+    await voteWhenReady();
+    await findVoteElement("pending");
+    expect(voteText("submit")).toBe("Check transaction");
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(sends()).toHaveLength(1);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(sends()).toHaveLength(2);
+    expect(votesCast()).toEqual([[BigInt(PROPOSAL_ID), 1]]);
+  });
+  it("reads a recovered claim as done before waiting on its hash, as after a speed-up", async () => {
+    proveVotes(VOTER);
+    hang();
+    const first = renderPanel();
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1)
+    );
+    first.unmount();
+    // The wallet's repriced copy mined; the stored hash never will.
+    voterState(VOTER).claimedOnL1 = VOTER;
+    mocks.waitForTransactionReceipt.mockImplementation(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+    renderPanel();
+    await findVoteElement("pending");
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1);
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(queryVoteElement("pending")).toBeNull();
+    expect(sends()).toHaveLength(1);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+  it("reads a recovered claim again when its wait fails, and goes on if it's done", async () => {
+    proveVotes(VOTER);
+    await sendAgainstThenRemount();
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      voterState(VOTER).claimedOnL1 = VOTER;
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote Against"));
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(queryVoteElement("pending")).toBeNull();
+    expect(sends()).toHaveLength(1);
+  });
+  it("waits on signed proofs after a remount before asking for another signature", async () => {
+    timeout();
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("pending");
+    view.unmount();
+    await renderAndVote();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(mocks.signTypedDataAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.waitForTransactionReceipt.mock.calls[1][0].hash).toEqual(
+      mocks.waitForTransactionReceipt.mock.calls[0][0].hash
+    );
+  });
+  it("recovers a pending vote after a reload and offers explicit cancellation recovery", async () => {
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    timeout();
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("pending");
+    view.unmount();
+    renderPanel();
+    expect(await findVoteText("pending")).toMatch(/For vote/);
+    expect(voteText("submit")).toEqual("Check transaction");
+    fireEvent.click(screen.getByText(/I verified it was cancelled/));
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(2);
+  });
   it("recovers a wallet hash returned after the remount saw the vote", async () => {
     proveVotes(VOTER);
     voterState(VOTER).claimedOnL1 = VOTER;
@@ -2857,6 +3234,628 @@ describe("recovering a pending wallet step", () => {
       "Your Against vote is recorded"
     );
     expect(mocks.writeContractAsync).toHaveBeenCalledOnce();
+  });
+  it.each(["original", "offline", "sped up"])(
+    "recovers a counted vote on remount without another wallet prompt (%s)",
+    async (outcome) => {
+      proveVotes(VOTER);
+      voterState(VOTER).claimedOnL1 = VOTER;
+      timeout();
+      const view = renderPanel();
+      fireEvent.click(await findVoteElement("support-against"));
+      await voteWhenReady();
+      await findVoteElement("pending");
+      view.unmount();
+      const receipt = mine([...chain.sent.keys()][0]!);
+      mocks.getTransactionReceipt.mockReset().mockResolvedValue(receipt);
+      if (outcome === "sped up")
+        mocks.getTransactionReceipt.mockRejectedValue(
+          new TransactionReceiptNotFoundError({ hash: receipt.transactionHash })
+        );
+      if (outcome === "offline")
+        mocks.getTransactionReceipt
+          .mockRejectedValueOnce(new Error("offline"))
+          .mockRejectedValueOnce(new Error("offline"));
+      renderPanel();
+      if (outcome === "offline") {
+        await waitFor(() =>
+          expect(mocks.getTransactionReceipt).toHaveBeenCalledTimes(2)
+        );
+        expect(queryVoteElement("done")).toBeNull();
+        fireEvent.click(
+          screen.getByRole("button", { name: "Check vote receipt" })
+        );
+      }
+      if (outcome === "sped up") {
+        await findVoteElement("blocked");
+        await waitFor(() => expect(sessionStorage.length).toBe(0));
+        expect(queryVoteElement("done")).toBeNull();
+      } else {
+        expect(await findVoteText("done")).toContain(
+          "Your Against vote is recorded"
+        );
+      }
+      expect(mocks.getTransactionReceipt).toHaveBeenCalledWith({
+        hash: receipt.transactionHash,
+      });
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledOnce();
+      expect(mocks.writeContractAsync).toHaveBeenCalledOnce();
+      expect(sessionStorage.length).toBe(0);
+    }
+  );
+
+  it("keeps a queued Safe vote and its choice through a remount", async () => {
+    mocks.l1Code.mockResolvedValue("0x6080");
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    const view = renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await findVoteElement("queued");
+    view.unmount();
+    renderPanel();
+    await findVoteElement("queued");
+    expect(voteElement("support-against").getAttribute("aria-checked")).toBe(
+      "true"
+    );
+    await voteWhenReady();
+    await waitFor(() => expect(mocks.toast.info).toHaveBeenCalled());
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+  });
+  it("can dismiss a rejected Safe claim after the wallet pairs elsewhere", async () => {
+    ethereumContract(VOTER);
+    proveVotes(VOTER);
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("queued");
+    view.unmount();
+
+    chain.head++;
+    voterState(VOTER).claimedOnL1 = DELEGATE;
+    mocks.readContract.mockResolvedValue(DELEGATE);
+    mocks.l2Claimed.mockResolvedValue(VOTER);
+    renderPanel({ proposalId: "8" });
+    expect((await findVoteElement("previous-claim")).textContent).toContain(
+      VOTER
+    );
+    expect(queryVoteElement("send-again")).toBeNull();
+    await voteWhenReady();
+    await expectToast("error", /Check the queued claim/);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    fireEvent.click(await findVoteElement("forget-queued"));
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.writeContractAsync).toHaveBeenCalledOnce()
+    );
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("forgets a queued Safe vote its owners rejected, and unlocks the choice", async () => {
+    mocks.l1Code.mockResolvedValue(CONTRACT_CODE);
+    proveVotes(VOTER);
+    voterState(VOTER).claimedOnL1 = VOTER;
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("queued");
+    view.unmount();
+    renderPanel();
+    await findVoteElement("queued");
+    expect((voteElement("support-against") as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    fireEvent.click(await findVoteElement("forget-queued"));
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(queryVoteElement("queued")).toBeNull();
+    expect(
+      voteElement("steps")
+        .querySelector('li[data-kind="vote"]')
+        ?.getAttribute("data-status")
+    ).toBe("todo");
+    expect(sessionStorage.length).toBe(0);
+
+    fireEvent.click(voteElement("support-against"));
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.writeContractAsync).toHaveBeenCalledTimes(2)
+    );
+    expect(votesCast()).toEqual([
+      [BigInt(PROPOSAL_ID), 1],
+      [BigInt(PROPOSAL_ID), 0],
+    ]);
+  });
+  it("shows the choice of a queued Safe claim after a remount, and Continue queues nothing once it ran", async () => {
+    mocks.l1Code.mockResolvedValue(CONTRACT_CODE);
+    proveVotes(VOTER);
+    const first = renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await findVoteElement("queued");
+    // Its owners execute the claim; the panel is opened again.
+    voterState(VOTER).claimedOnL1 = VOTER;
+    first.unmount();
+    renderPanel();
+    await findVoteElement("queued");
+    expect(checked("against")).toBe("true");
+    expect(voteText("submit")).toBe("Continue");
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote Against"));
+    expect(queryVoteElement("queued")).toBeNull();
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    expect(sends()).toHaveLength(1);
+
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1)
+    );
+    expect(votesCast()).toEqual([[BigInt(PROPOSAL_ID), 0]]);
+  });
+});
+
+describe("run lifetime and repeated sends", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+
+  beforeEach(() => {
+    // Only the L1 claim is left before the vote.
+    proveVotes(VOTER);
+  });
+
+  it("waits again on the same hash after a receipt wait times out", async () => {
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+    await renderAndVote();
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+    // One click checks the claim, the next votes.
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    await voteWhenReady();
+    await findVoteElement("done");
+
+    expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
+    const claimHash = [...chain.sent.keys()][0];
+    const waited = mocks.waitForTransactionReceipt.mock.calls.map(
+      ([args]) => args.hash
+    );
+    expect(waited.filter((h) => h === claimHash)).toHaveLength(2);
+  });
+
+  it("keeps the choice of a pending vote locked, also after a remount", async () => {
+    voterState(VOTER).claimedOnL1 = VOTER;
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+    const view = renderPanel();
+    await voteWhenReady();
+    await findVoteElement("pending");
+    const against = () => voteElement("support-against") as HTMLButtonElement;
+    expect(against().disabled).toBe(true);
+
+    view.unmount();
+    renderPanel();
+    await findVoteElement("pending");
+    expect(against().disabled).toBe(true);
+    expect(voteElement("support-for").getAttribute("aria-checked")).toBe(
+      "true"
+    );
+  });
+
+  it("waits on a vote whose wait timed out, not a second vote, with its choice locked", async () => {
+    voterState(VOTER).claimedOnL1 = VOTER;
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      throw new WaitForTransactionReceiptTimeoutError({ hash });
+    });
+    await renderAndVote();
+    await expectToast(
+      "error",
+      "Your For vote is still pending on Ethereum. Voting again waits for it instead of sending another."
+    );
+    fireEvent.click(voteElement("support-against"));
+    await voteWhenReady();
+    await expectToast("success", "Your For vote is recorded on Ethereum");
+    expect(mocks.toast.info).not.toHaveBeenCalled();
+    expect(mocks.writeContractAsync.mock.calls.map(([a]) => a.args)).toEqual([
+      [BigInt(PROPOSAL_ID), 1],
+    ]);
+    const voteHash = [...chain.sent.keys()][0];
+    expect(
+      mocks.waitForTransactionReceipt.mock.calls.map(([args]) => args.hash)
+    ).toEqual([voteHash, voteHash]);
+    expect(await findVoteText("done")).toMatch(/Your For vote is recorded/);
+  });
+
+  it("says the earlier vote counts when this one fails because the address already voted", async () => {
+    voterState(VOTER).claimedOnL1 = VOTER;
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      // A vote sent from another tab mined first.
+      voterState(VOTER).voted = true;
+      chain.head += BigInt(1);
+      return {
+        status: "reverted" as const,
+        blockNumber: chain.head,
+        transactionHash: hash,
+      };
+    });
+    renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await expectToast(
+      "error",
+      "This address had already voted on this proposal, so this vote failed. The earlier vote is the one that counts."
+    );
+    expect(mocks.toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing more once the panel has unmounted", async () => {
+    const receipt = deferred<void>();
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      await receipt.promise;
+      return mine(hash);
+    });
+    const view = renderPanel();
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1)
+    );
+    view.unmount();
+    await act(async () => {
+      receipt.resolve();
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("a remounted panel waits on the transaction the old one sent", async () => {
+    // The first wait never ends: the old panel unmounts with the claim in flight.
+    mocks.waitForTransactionReceipt.mockImplementationOnce(
+      () => new Promise(() => {})
+    );
+    const first = renderPanel();
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1)
+    );
+    const inFlight = mocks.waitForTransactionReceipt.mock.calls[0][0].hash;
+    first.unmount();
+
+    await renderAndVote();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.waitForTransactionReceipt.mock.calls[1][0].hash).toBe(
+      inFlight
+    );
+  });
+
+  it("only checks a step that mined in the old panel's run after a remount, and votes from the next click", async () => {
+    // The claim is in flight when the panel remounts with no reload. The old panel's run sees
+    // the receipt and clears the stored step, while the new panel still shows it.
+    const receipt = deferred<void>();
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      await receipt.promise;
+      return mine(hash);
+    });
+    const first = renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1)
+    );
+    first.unmount();
+
+    renderPanel();
+    await findVoteElement("pending");
+    await act(async () => receipt.resolve());
+    const receiptKey = expect.stringMatching(/:receipt$/);
+    await waitFor(() =>
+      expect(Object.keys(sessionStorage)).toEqual([receiptKey])
+    );
+    expect(voteText("submit")).toBe("Check transaction");
+
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote Against"));
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(sends()).toHaveLength(1);
+    expect(mocks.writeContractAsync.mock.calls.map(([a]) => a.args)).toEqual([
+      [BigInt(7), 0],
+    ]);
+  });
+
+  it("waits on an Ethereum claim sent from another proposal's panel instead of sending it again", async () => {
+    mocks.waitForTransactionReceipt.mockImplementationOnce(
+      () => new Promise(() => {})
+    );
+    const first = renderPanel();
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1)
+    );
+    first.unmount();
+
+    renderPanel({ proposalId: "8" });
+    expect(await findVoteText("pending")).toMatch(/claim/);
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    await voteWhenReady();
+    await findVoteElement("done");
+    expect(sends()).toHaveLength(1);
+    expect(mocks.writeContractAsync.mock.calls.map(([a]) => a.args)).toEqual([
+      [BigInt(8), 1],
+    ]);
+  });
+
+  it("doesn't carry the choice of another proposal's pending claim into this proposal", async () => {
+    mocks.waitForTransactionReceipt.mockImplementationOnce(
+      () => new Promise(() => {})
+    );
+    const first = renderPanel();
+    fireEvent.click(await findVoteElement("support-against"));
+    await voteWhenReady();
+    await waitFor(() =>
+      expect(mocks.waitForTransactionReceipt).toHaveBeenCalledTimes(1)
+    );
+    first.unmount();
+
+    // The claim is one per address, so proposal 8 waits on it. The choice was made on proposal 7.
+    renderPanel({ proposalId: "8" });
+    expect(await findVoteText("pending")).toMatch(/claim/);
+    expect(voteElement("support-for").getAttribute("aria-checked")).toBe(
+      "true"
+    );
+    expect(voteElement("support-against").getAttribute("aria-checked")).toBe(
+      "false"
+    );
+    await voteWhenReady();
+    await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+    expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("reads again when a read predates the block its last step was mined in", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The RPC lags one block behind the claim's receipt, once.
+      let lagged = false;
+      mocks.readLaterVote.mockImplementation(
+        async (_deps: unknown, input: VoteInput) => {
+          const vote = readVote(input.delegate, input.l1Voter);
+          if (sends().length > 0 && !lagged) {
+            lagged = true;
+            return {
+              ...vote,
+              head: chain.head - BigInt(1),
+              l1Claim: { replaces: null },
+            };
+          }
+          return vote;
+        }
+      );
+      await renderAndVote();
+      await waitFor(() => expect(lagged).toBe(true));
+      // The run waits 2 s before it reads again, instead of going on from the lagging read.
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      await findVoteElement("done");
+      expect(mocks.sendTransactionAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never sends a mined step again, even when the RPC stays behind past its retries", async () => {
+    // After the L1 claim mines, the next four reads still predate it: more than one fresh()
+    // gives up on, so the run sees the claim listed as missing once more.
+    let before: LaterVote | null = null;
+    let lagging = 4;
+    mocks.readLaterVote.mockImplementation(
+      async (_deps: unknown, input: VoteInput) => {
+        const vote = readVote(input.delegate, input.l1Voter);
+        if (sends().length === 0) before = vote;
+        else if (lagging > 0 && before) {
+          lagging--;
+          return { ...before, head: chain.head - BigInt(1) };
+        }
+        return vote;
+      }
+    );
+    await renderAndVote();
+    await screen.findByTestId("l1-vote-done", {}, { timeout: 15_000 });
+    const data = sends().map((s) => s.data);
+    expect(new Set(data).size).toBe(data.length);
+    expect(sends().map((s) => s.to)).toEqual([deployment.l1DelegateMapping]);
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1);
+  }, 20_000);
+
+  // Only the governor call is replaced. A cancellation mines a self-send instead of a vote.
+  function replaceVote(reason: "cancelled" | "repriced", transactionHash: Hex) {
+    mocks.waitForTransactionReceipt.mockImplementation(
+      async ({
+        hash,
+        onReplaced,
+      }: {
+        hash: Hex;
+        onReplaced?: (r: {
+          reason: string;
+          transactionReceipt: { transactionHash: Hex };
+        }) => void;
+      }) => {
+        if (!isAddressEqual(chain.sent.get(hash)!.to, deployment.governor))
+          return mine(hash);
+        const receipt =
+          reason === "repriced"
+            ? { ...mine(hash), transactionHash }
+            : {
+                status: "success" as const,
+                blockNumber: ++chain.head,
+                transactionHash,
+              };
+        onReplaced?.({ reason, transactionReceipt: receipt });
+        return receipt;
+      }
+    );
+  }
+
+  it("doesn't call a vote cancelled in the wallet recorded", async () => {
+    replaceVote("cancelled", keccak256(toHex("cancel")));
+    await renderAndVote();
+    await expectToast("error", "The transaction was cancelled in your wallet.");
+    expect(queryVoteElement("done")).toBeNull();
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+  });
+
+  it("follows a vote the wallet sped up to its new hash", async () => {
+    const sped = keccak256(toHex("sped up"));
+    replaceVote("repriced", sped);
+    await renderAndVote();
+    const done = await findVoteElement("done");
+    expect(done.innerHTML).toContain(sped);
+  });
+
+  it("goes on when a step fails because another account already did it", async () => {
+    voterState(VOTER).votesProven = false;
+    // The proof transaction reverts: someone proved the same votes first.
+    mocks.waitForTransactionReceipt.mockImplementationOnce(async ({ hash }) => {
+      mine(hash);
+      return { status: "reverted" as const, blockNumber: chain.head };
+    });
+    await renderAndVote();
+    await findVoteElement("done");
+    expect(sends().map((s) => s.to)).toEqual([
+      deployment.stateMirror,
+      deployment.l1DelegateMapping,
+    ]);
+  });
+
+  describe("a proofs bundle that reverts", () => {
+    beforeEach(() => {
+      // Two proofs left, so they go out as one Multicall3 aggregate3.
+      Object.assign(voterState(VOTER), {
+        votesProven: false,
+        registered: false,
+        signs: false,
+      });
+    });
+
+    it("sends the rest when another account proved part of it first", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(async () => {
+        voterState(VOTER).votesProven = true;
+        chain.head += BigInt(1);
+        return { status: "reverted" as const, blockNumber: chain.head };
+      });
+      await renderAndVote();
+      await findVoteElement("done");
+      expect(sends().map((s) => s.to)).toEqual([
+        deployment.multicall3,
+        deployment.stateMirror,
+        deployment.l1DelegateMapping,
+      ]);
+      expect(mocks.toast.error).not.toHaveBeenCalled();
+    });
+
+    it("stops with an error when the same proofs are still needed", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(async () => {
+        chain.head += BigInt(1);
+        return { status: "reverted" as const, blockNumber: chain.head };
+      });
+      await renderAndVote();
+      await expectToast("error", "The transaction failed on Ethereum.");
+      expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing more while a bundle whose wait timed out may still be pending", async () => {
+      mocks.waitForTransactionReceipt.mockImplementationOnce(
+        async ({ hash }) => {
+          voterState(VOTER).votesProven = true;
+          throw new WaitForTransactionReceiptTimeoutError({ hash });
+        }
+      );
+      await renderAndVote();
+      await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+      expect(sends().map((s) => s.to)).toEqual([deployment.multicall3]);
+      expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+
+      // Once the same bundle is listed again, the next click waits on the pending one instead
+      // of sending it again, and it mines: no later test finds its hash still pending.
+      voterState(VOTER).votesProven = false;
+      await voteWhenReady();
+      await waitFor(() => expect(voteText("submit")).toBe("Vote For"));
+      expect(sends()).toHaveLength(1);
+      await voteWhenReady();
+      await findVoteElement("done");
+      expect(sends().map((s) => s.to)).toEqual([
+        deployment.multicall3,
+        deployment.l1DelegateMapping,
+      ]);
+    });
+  });
+
+  it("treats malformed claim data as a failed read", async () => {
+    mocks.readContract.mockResolvedValue("not an address");
+    renderPanel();
+    await findVoteElement("claim-error");
+    expect(mocks.readLaterVote).not.toHaveBeenCalled();
+  });
+
+  it("says so when the vote can't be read, and reads again from Try again", async () => {
+    // The panel's read tries once more by itself before it shows the error.
+    mocks.readLaterVote
+      .mockRejectedValueOnce(new Error("rate limited"))
+      .mockRejectedValueOnce(new Error("rate limited"));
+    renderPanel();
+    const error = await screen.findByTestId(
+      "l1-vote-error",
+      {},
+      { timeout: 5_000 }
+    );
+    expect(error.textContent).toBe(
+      "Couldn't read this vote from Ethereum: rate limitedTry again"
+    );
+    expect(queryVoteElement("loading")).toBeNull();
+
+    fireEvent.click(within(error).getByText("Try again"));
+    await findVoteElement("submit");
+    expect(queryVoteElement("error")).toBeNull();
+  });
+
+  it("leaves the RPC's URL and request out of the error a failed read shows during a vote", async () => {
+    renderPanel();
+    await findVoteElement("submit");
+    mocks.readLaterVote.mockRejectedValue(
+      new HttpRequestError({
+        url: "https://rpc.example/v1/key-123",
+        status: 429,
+        body: { method: "eth_getProof" },
+      })
+    );
+    await voteWhenReady();
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+    const [shown] = mocks.toast.error.mock.calls[0]!;
+    expect(shown).toMatch(/^HTTP request failed\./);
+    expect(shown).not.toContain("key-123");
+    expect(shown).not.toContain("eth_getProof");
+    expect(sends()).toHaveLength(0);
+  });
+
+  it("keeps the page up when the panel fails to render", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      renderPanel({ governorAddress: "not an address" });
+      await findVoteElement("panel-error");
+    } finally {
+      quiet.mockRestore();
+    }
   });
 });
 
