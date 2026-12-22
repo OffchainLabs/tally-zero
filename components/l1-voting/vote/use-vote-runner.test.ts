@@ -120,6 +120,23 @@ it.each(changes)("stops on %s", async (field, value) => {
   await finish();
   expect(vote).not.toHaveBeenCalled();
 });
+it("keeps the head of a read that finishes after a client switch", async () => {
+  vi.useFakeTimers();
+  const p = panel({ voterIsContract: true });
+  read.mockResolvedValue(changed);
+  const finish = await p.pause(read);
+  p.change({ l1: client() });
+  await finish();
+  expect(refreshClaim).not.toHaveBeenCalled();
+  read.mockResolvedValue(claim);
+  await act(async () => {
+    await Promise.all([p.click(), vi.runAllTimersAsync()]);
+  });
+  expect(send).not.toHaveBeenCalled();
+  read.mockResolvedValue(changed);
+  await p.run();
+  expect(refreshClaim).toHaveBeenCalledOnce();
+});
 const signing = { ...ready, signer: first };
 it.each(["connector", "chain", "connection status", "consent"])(
   "stops signing when %s changes while resolving the wallet",
@@ -158,7 +175,61 @@ it("rechecks proofs mined during consent before asking for a signature", async (
   expect(sign).toHaveBeenCalledOnce();
   expect(send).toHaveBeenCalledOnce();
 });
+it.each([true, false])("locks signing until rejection=%s", async (reject) => {
+  const self = { address: first, voter: first };
+  read.mockResolvedValue(signing);
+  const a = panel(self);
+  const finish = await a.pause(sign);
+  a.unmount();
+  const b = panel(self);
+  await b.run();
+  await finish(reject);
+  expect(sign).toHaveBeenCalledOnce();
+  expect(sessionStorage.length).toBe(0);
+  read.mockResolvedValueOnce(signing).mockResolvedValue(ready);
+  await b.run();
+  expect(sign).toHaveBeenCalledTimes(2);
+  expect(vote).toHaveBeenCalledOnce();
+});
 const wallets = it.each([false, true]);
+wallets(
+  "shares proof prompts and hashes for one assertion (Safe=%s)",
+  async (safe) => {
+    const a = panel({ voterIsContract: safe });
+    a.against();
+    read.mockResolvedValue(proof);
+    wait.mockRejectedValue(offline);
+    const finish = await a.pause(send);
+    const b = panel({ voterIsContract: safe, proposalId: "8" });
+    await b.run();
+    expect(send).toHaveBeenCalledOnce();
+    await finish();
+    await b.run();
+    expect(send).toHaveBeenCalledOnce();
+    expect(b.state().support).toBe(1);
+    expect(b.state().queuedStep ?? b.state().pending).toMatchObject({
+      kind: "proofs",
+    });
+    read.mockResolvedValue(ready);
+    await b.run();
+    expect(b.state().queuedStep ?? b.state().pending).toBeNull();
+    expect(panel({ voterIsContract: safe }).state()).toMatchObject({
+      pending: null,
+      queued: false,
+    });
+    expect(sessionStorage.length).toBe(0);
+  }
+);
+it("allows a separate proof on another assertion", async () => {
+  read.mockResolvedValueOnce(proof).mockResolvedValue({
+    ...proof,
+    assertionHash: hash,
+    proofCalls: [{ ...address, args: [hash, first, []] }],
+  });
+  await panel({ voterIsContract: true }).run();
+  await panel({ voterIsContract: true, proposalId: "8" }).run();
+  expect(send).toHaveBeenCalledTimes(2);
+});
 it("does not sign a shared proof again while pending or after recovery", async () => {
   const self = { address: first, voter: first };
   read.mockResolvedValue(signing);
@@ -212,6 +283,28 @@ async function recover(early: boolean) {
   expect(vote).toHaveBeenCalledOnce();
   return b;
 }
+wallets("locks claims across delegates (Safe=%s)", async (safe) => {
+  const p = panel({ voterIsContract: safe });
+  p.against();
+  read.mockResolvedValue(claim);
+  const finish = await p.pause(send);
+  p.change({ forDelegate: other });
+  await p.run();
+  await finish();
+  p.change({ proposalId: "8" });
+  expect(p.state().support).toBe(1);
+  p.change({ forDelegate: other });
+  expect(p.state().queuedStep).toBeNull();
+  if (safe) {
+    await p.run(true);
+    expect(refreshClaim).not.toHaveBeenCalled();
+    read.mockResolvedValue({ ...changed, l1Claim: { replaces: first } });
+  }
+  await p.run();
+  expect(refreshClaim).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledOnce();
+  expect(vote).not.toHaveBeenCalled();
+});
 function replace(reason: string) {
   wait.mockImplementationOnce(async ({ onReplaced }) => {
     if (reason === "reverted") return { ...receipt, status: reason };
@@ -249,6 +342,41 @@ it.each(cases)("stale block %#", async (...[safe, step, seen, reason]) => {
   expect(vote).not.toHaveBeenCalled();
   expect(vi.mocked(toast.error).mock.lastCall?.[0]).toContain("behind");
 });
+const outcomes = ["cancelled", "repriced", "stuck", "offline"];
+it.each(outcomes)("handles %s proofs", async (reason) => {
+  const p = panel();
+  const offlineProof = reason === "offline";
+  const proofCalls = offlineProof ? [root, address] : [address];
+  read.mockResolvedValueOnce({ ...proof, proofCalls });
+  if (reason === "stuck" || offlineProof) read.mockResolvedValue(proof);
+  else replace(reason);
+  if (offlineProof) wait.mockRejectedValue(offline);
+  await p.run();
+  if (offlineProof) {
+    lookup.mockResolvedValueOnce(receipt);
+    await p.run();
+    expect(wait).toHaveBeenCalledTimes(2);
+    expect(p.state().pending).toBeNull();
+  }
+  expect(send).toHaveBeenCalledOnce();
+  expect(vote).toHaveBeenCalledTimes(reason === "repriced" ? 1 : 0);
+});
+it.each(["7", "8"])(
+  "shares a recovered proof with proposal %s",
+  async (proposalId) => {
+    read.mockResolvedValue(proof);
+    wait.mockRejectedValueOnce(offline);
+    const a = panel();
+    const b = panel({ proposalId });
+    await a.run();
+    await a.run();
+    expect(a.state().rows.at(-1)).toMatchObject({ status: "done", tx: hash });
+    expect(sessionStorage.length).toBe(0);
+    await b.run();
+    expect(send).toHaveBeenCalledOnce();
+    expect(vote).not.toHaveBeenCalled();
+  }
+);
 it("protects a recovered claim until a newer block shows the pairing changed", async () => {
   read.mockResolvedValue(claim);
   wait.mockRejectedValueOnce(offline);
@@ -289,6 +417,23 @@ it("remembers only the exact proof call after recovering a receipt", async () =>
   expect(send).toHaveBeenCalledTimes(2);
   expect(vote).toHaveBeenCalledOnce();
 });
+it("does not apply a late preview receipt to the next proposal", async () => {
+  wait.mockRejectedValueOnce(offline);
+  const p = panel();
+  await p.run();
+  const deferred = Promise.withResolvers<typeof receipt>();
+  lookup.mockReturnValueOnce(deferred.promise);
+  const check = p.state().reconcileVote(counted);
+  p.change({ proposalId: "8" });
+  await act(async () => {
+    deferred.resolve(receipt);
+    await check;
+  });
+  expect(p.state()).toMatchObject({ pending: null, voteTx: null });
+  p.change({});
+  expect(p.state().pending?.hash).toBe(hash);
+  expect(vote).toHaveBeenCalledOnce();
+});
 it.each([false, true])("checks governor first (own=%s)", async (own) => {
   const p = await recover(own);
   read.mockResolvedValue(counted);
@@ -303,6 +448,68 @@ it.each([false, true])("checks governor first (own=%s)", async (own) => {
     voteTx: own ? hash : null,
     pending: null,
   });
+});
+it.each([true, false])(
+  "recovers a counted vote after a receipt outage (automatic retry succeeds=%s)",
+  async (automatic) => {
+    vi.useFakeTimers();
+    const p = panel();
+    wait.mockRejectedValueOnce(offline);
+    await p.run();
+    read.mockResolvedValue(counted);
+    if (automatic)
+      lookup.mockRejectedValueOnce(offline).mockResolvedValueOnce(receipt);
+    await act(async () => {
+      await Promise.all([p.click(), vi.runAllTimersAsync()]);
+    });
+    expect(lookup).toHaveBeenCalledTimes(3);
+    if (!automatic) {
+      expect(p.state().pending?.hash).toBe(hash);
+      expect(p.state().voteTx).toBeNull();
+      lookup.mockResolvedValueOnce(receipt);
+      await p.run();
+    }
+    expect(p.state()).toMatchObject({ voteTx: hash, pending: null });
+    expect(wait).toHaveBeenCalledOnce();
+    expect(vote).toHaveBeenCalledOnce();
+  }
+);
+const failed = ["replaced", "reverted", "cancelled"];
+it.each(failed)("unlocks a %s vote", async (reason) => {
+  const p = await recover(true);
+  replace(reason);
+  await p.run();
+  expect(p.state().pending).toBeNull();
+  await p.run();
+  expect(vote).toHaveBeenCalledTimes(2);
+});
+const storage = Object.getPrototypeOf(sessionStorage);
+it.each(["late", "original", "repriced"])("keeps %s vote", async (kind) => {
+  const p = kind === "late" ? panel() : await recover(true);
+  if (kind === "late") {
+    const finish = await p.pause(wait);
+    p.change({ l1: client() });
+    await finish();
+    read.mockRejectedValueOnce(offline);
+  }
+  if (kind === "repriced") {
+    replace(kind);
+    vi.spyOn(storage, "setItem").mockImplementationOnce(() => {
+      throw offline;
+    });
+  }
+  await p.run();
+  await p.run();
+  expect(toast.success).not.toHaveBeenCalled();
+  p.unmount();
+  const next = panel();
+  await next.run();
+  read.mockResolvedValue(counted);
+  await next.run();
+  const voteTx = kind === "repriced" ? zeroHash : hash;
+  expect(next.state()).toMatchObject({ voteTx, support: 1, pending: null });
+  expect(wait).toHaveBeenCalledTimes(kind === "late" ? 1 : 2);
+  expect(vote).toHaveBeenCalledOnce();
 });
 
 it.each(["registration", "voting"])(
