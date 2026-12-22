@@ -11,6 +11,13 @@ export class IndexerUnconfiguredError extends Error {
   }
 }
 
+export class IndexerProxyAuthenticationError extends Error {
+  constructor() {
+    super("Indexer proxy authentication failed.");
+    this.name = "IndexerProxyAuthenticationError";
+  }
+}
+
 export function getIndexerUrl(): string | null {
   // eslint-disable-next-line no-process-env
   const value = process.env.GOVERNANCE_INDEXER_URL?.trim();
@@ -54,7 +61,7 @@ export async function indexerFetch(
   if (secret !== undefined) {
     const target = new URL(url);
     if (
-      !secret.trim() ||
+      !secret ||
       target.protocol !== "https:" ||
       target.origin !== new URL(base).origin
     ) {
@@ -66,13 +73,21 @@ export async function indexerFetch(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    const response = await fetch(url, {
       ...rest,
       // Fetch can forward custom headers to a different origin on redirect.
       redirect: secret === undefined ? rest.redirect : "error",
       signal: controller.signal,
       headers: upstreamHeaders,
     });
+    if (
+      response.status === 401 &&
+      response.headers.get("www-authenticate") === "IndexerProxy"
+    ) {
+      await response.body?.cancel();
+      throw new IndexerProxyAuthenticationError();
+    }
+    return response;
   } finally {
     clearTimeout(timer);
   }
@@ -86,5 +101,8 @@ export function indexerErrorResponse(error: unknown): Response {
   if (error instanceof IndexerUnconfiguredError) {
     return Response.json({ error: error.message }, { status: 503 });
   }
-  return Response.json({ error: "Indexer upstream error." }, { status: 502 });
+  return Response.json(
+    { error: "Indexer upstream error." },
+    { status: 502, headers: { "cache-control": "no-store" } }
+  );
 }

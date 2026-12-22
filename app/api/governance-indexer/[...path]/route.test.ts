@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GET, POST } from "./route";
 
@@ -19,6 +19,8 @@ function jsonResponse(
 }
 
 describe("governance indexer proxy", () => {
+  beforeEach(() => vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", undefined));
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -193,6 +195,33 @@ describe("governance indexer proxy", () => {
       error: "Indexer upstream error.",
     });
   });
+
+  it.each([
+    { challenge: "IndexerProxy", expectedStatus: 502 },
+    { challenge: null, expectedStatus: 401 },
+  ])(
+    "distinguishes proxy authentication from SIWE on logout ($expectedStatus)",
+    async ({ challenge, expectedStatus }) => {
+      vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
+      vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "test-secret");
+      const upstream = jsonResponse({}, { status: 401 });
+      if (challenge) upstream.headers.set("www-authenticate", challenge);
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(upstream);
+
+      const response = await POST(
+        new Request(
+          "https://example.test/api/governance-indexer/api/auth/logout",
+          {
+            method: "POST",
+            headers: { cookie: "siwe_session=tok" },
+          }
+        ),
+        context(["api", "auth", "logout"])
+      );
+
+      expect(response.status).toBe(expectedStatus);
+    }
+  );
 
   it("keeps an upstream no-store response out of the shared cache", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "http://indexer.test");
