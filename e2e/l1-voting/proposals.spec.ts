@@ -119,8 +119,15 @@ test("outcomes: defeated, short of quorum, cancelled and executed proposals", as
   await sc("queue-cancel", descriptions.cancelled);
   await sc("queue-execute", descriptions.executed);
 
-  const defeated = await recordedPage(browser, null, page(ids.defeated));
+  const defeated = await recordedPage(browser, small, page(ids.defeated));
   await expectState(defeated, "DEFEATED");
+  await expect(defeated.getByTestId("l1-vote-blocked")).toHaveAttribute(
+    "data-code",
+    "CLOSED",
+    { timeout: 120_000 }
+  );
+  await expect(defeated.getByTestId("l1-vote-submit")).toHaveCount(0);
+  await expectStage(defeated, "VOTING_ACTIVE", "COMPLETED");
   await expect(defeated.locator('[data-stage-type="L1_TIMELOCK"]')).toHaveCount(
     0
   );
