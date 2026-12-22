@@ -1,7 +1,13 @@
 import { Check } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
-import { type Address, getAddress, isAddress, isAddressEqual } from "viem";
+import {
+  type Address,
+  getAddress,
+  isAddress,
+  isAddressEqual,
+  zeroAddress,
+} from "viem";
 
 import { useAddressFormat } from "@/lib/address-format";
 import { registrationHref } from "@/lib/l1-voting/pairing";
@@ -23,6 +29,7 @@ const SIGN_DELEGATE_PARAM = "l1Delegate";
 function readSignLink(query: URLSearchParams) {
   const voter = query.get(SIGN_FOR_PARAM);
   const delegate = query.get(SIGN_DELEGATE_PARAM);
+  if (voter === zeroAddress || delegate === zeroAddress) return null;
   return voter && delegate && isAddress(voter) && isAddress(delegate)
     ? { voter: getAddress(voter), delegate: getAddress(delegate) }
     : null;
