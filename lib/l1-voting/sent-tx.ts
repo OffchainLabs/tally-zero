@@ -5,6 +5,8 @@ import type {
   TransactionReceipt,
 } from "viem";
 
+export class TxCancelledError extends Error {}
+
 /**
  * Waits for a sent transaction's receipt. The wallet can speed it up (repriced: same call, new
  * hash), and the receipt is then the repriced copy's, so check `transactionHash` for the hash that
@@ -26,7 +28,7 @@ export async function waitForSentTx(
   });
   onMined?.(receipt.blockNumber);
   if (replaced.reason === "cancelled")
-    throw new Error("The transaction was cancelled in your wallet.");
+    throw new TxCancelledError("The transaction was cancelled in your wallet.");
   if (replaced.reason === "replaced")
     throw new Error(
       "The transaction was replaced in your wallet by a different one."
