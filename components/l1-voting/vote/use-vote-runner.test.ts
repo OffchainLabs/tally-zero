@@ -131,6 +131,45 @@ it.each(["consent", "sign"])("rechecks after %s", async (step) => {
   expect(sign).toHaveBeenCalledTimes(step === "consent" ? 0 : 1);
   expect(send).not.toHaveBeenCalled();
 });
+
+it("keeps the starting plan and records each transaction through the final vote", async () => {
+  const start = { ...proof, l1Claim: claim.l1Claim };
+  const proofHash = toHex(2, { size: 32 });
+  const claimHash = toHex(3, { size: 32 });
+  read.mockResolvedValueOnce(start).mockResolvedValueOnce(claim);
+  send.mockResolvedValueOnce(proofHash).mockResolvedValueOnce(claimHash);
+  wait.mockImplementation(async ({ hash }) => ({
+    ...receipt,
+    transactionHash: hash,
+  }));
+  const p = panel();
+  await p.run();
+
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(vote).toHaveBeenCalledOnce();
+  expect(p.state()).toMatchObject({
+    plan: start,
+    rows: [
+      { kind: "proofs", status: "done", tx: proofHash },
+      { kind: "claim", status: "done", tx: claimHash },
+      { kind: "vote", status: "done", tx: hash },
+    ],
+    voteTx: hash,
+    running: false,
+    pending: null,
+  });
+});
+
+it("stops after the proofs when authorizing another voter", async () => {
+  read.mockResolvedValueOnce(proof).mockResolvedValue(claim);
+  const p = panel({ authorizing: true, address: first });
+  await p.run();
+
+  expect(p.state().authorized).toBe(true);
+  expect(send).toHaveBeenCalledOnce();
+  expect(vote).not.toHaveBeenCalled();
+});
+
 it("rechecks proofs mined during consent before asking for a signature", async () => {
   const opts = { address: first, authorizing: true };
   read.mockResolvedValue(signing);
