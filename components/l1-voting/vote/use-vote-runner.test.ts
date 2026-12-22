@@ -8,15 +8,24 @@ import { claimReceipt } from "./claim-receipt";
 import { claimKey } from "./pending-step";
 import { useVoteRunner } from "./use-vote-runner";
 
+import type { Config } from "wagmi";
+import { sendTransaction, writeContract } from "wagmi/actions";
+
 vi.mock("sonner");
 vi.mock("wagmi", () => ({
   useAccount: () => ({ connector, isConnected }),
   useSendTransaction: () => ({ sendTransactionAsync: send }),
   useWriteContract: () => ({ writeContractAsync: vote }),
-  useConfig: () => ({}),
+  useConfig: () => config,
 }));
-vi.mock("wagmi/actions", () => ({
-  getAccount: () => ({ connector, chainId, address: first, isConnected }),
+vi.mock("wagmi/actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("wagmi/actions")>()),
+  getAccount: () => ({
+    connector,
+    chainId,
+    address: activeAddress,
+    isConnected,
+  }),
   getWalletClient: () => walletClient(),
 }));
 vi.mock("@/hooks/use-ensure-chain", () => ({
@@ -39,8 +48,12 @@ const claim = { ...ready, l1Claim: { replaces: null } };
 const changed = { ...ready, head: newer, l1Claim: { replaces: other } };
 const blocker = { code: "ALREADY_VOTED" } as const;
 const counted = { status: "blocked", head: newer, blocker } as const;
-const send = vi.fn(async () => hash);
-const vote = vi.fn(async () => hash);
+const send = vi.fn<
+  (tx: Parameters<typeof sendTransaction>[1]) => Promise<typeof hash>
+>(async () => hash);
+const vote = vi.fn<
+  (args: Parameters<typeof writeContract>[1]) => Promise<typeof hash>
+>(async () => hash);
 const sign = vi.fn(signer.signTypedData);
 const walletClient = vi.fn(async () => ({ signTypedData: sign }));
 const consent = vi.fn(async () => true);
@@ -49,10 +62,16 @@ const rpc = { waitForTransactionReceipt: wait, getTransactionReceipt: lookup };
 const client = () => ({ ...rpc }) as unknown as Options["l1"];
 const offline = Error("offline");
 let chainId = 0;
+let config: Config;
 let isConnected = true;
+let activeAddress: Options["address"];
 let connector: { uid: string; getChainId: () => Promise<number> };
 beforeEach(() => {
   chainId++;
+  config = {
+    state: { status: "connected" },
+    chains: [{ id: chainId }],
+  } as unknown as Config;
   isConnected = true;
   connector = { uid: "initial", getChainId: async () => chainId };
   read.mockResolvedValue(ready);
@@ -75,6 +94,7 @@ function panel(props: Partial<Options> = {}) {
   const deps = { read, refreshClaim, verifyConsent: consent };
   const base = { ...target, deployment: mock as Options["deployment"] };
   const initialProps = { ...base, ...identity, ...mode, ...deps, ...props };
+  activeAddress = initialProps.address;
   const hook = renderHook(useVoteRunner, { initialProps });
   const state = () => hook.result.current;
   const click = (resend = false) => state().runVote(vi.fn(), resend);
@@ -131,6 +151,140 @@ it.each(["consent", "sign"])("rechecks after %s", async (step) => {
   expect(sign).toHaveBeenCalledTimes(step === "consent" ? 0 : 1);
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each(["vote", "proofs", "claim"])(
+  "stops %s when the connector changes before React renders",
+  async (kind) => {
+    const p = panel();
+    read.mockResolvedValueOnce(
+      kind === "vote" ? ready : kind === "claim" ? claim : proof
+    );
+    connector.getChainId = async () => {
+      connector = { ...connector, uid: "new" };
+      return chainId;
+    };
+    await p.run();
+    expect(send).not.toHaveBeenCalled();
+    expect(vote).not.toHaveBeenCalled();
+    expect(p.state().pending).toBeNull();
+  }
+);
+
+it.each(["account change", "disconnect"])(
+  "stops on %s before sending",
+  async (change) => {
+    const p = panel();
+    const finish = await p.pause(read);
+    if (change === "account change") activeAddress = other;
+    else isConnected = false;
+    await finish();
+    expect(vote).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  ["vote", "provider"],
+  ["vote", "chain check"],
+  ["proofs", "chain check"],
+  ["claim", "chain check"],
+  ["vote", "unchanged"],
+  ["proofs", "unchanged"],
+])("checks the wallet at %s RPC dispatch (%s)", async (kind, when) => {
+  // Exercise the real Wagmi and Viem calls after the React mutation starts.
+  const switchWallet = () => {
+    connector = { ...connector, uid: "new" };
+  };
+  const request = vi.fn(async ({ method }: { method: string }) => {
+    if (method === "eth_chainId") {
+      if (when === "chain check") switchWallet();
+      return toHex(chainId);
+    }
+    return hash;
+  });
+  Object.assign(connector, {
+    getAccounts: async () => [voter],
+    getProvider: async () => {
+      if (when === "provider") switchWallet();
+      return { request };
+    },
+  });
+  if (kind === "vote")
+    vote.mockImplementationOnce((args) => writeContract(config, args));
+  else {
+    read.mockResolvedValueOnce(kind === "proofs" ? proof : claim);
+    send.mockImplementationOnce((args) => sendTransaction(config, args));
+  }
+  const p = panel();
+  await p.run();
+  expect(kind === "vote" ? vote : send).toHaveBeenCalledOnce();
+  if (kind !== "vote" && when !== "unchanged") {
+    expect(read).toHaveBeenCalledOnce();
+    expect(vote).not.toHaveBeenCalled();
+  }
+  const sent = request.mock.calls.filter(([{ method }]) =>
+    method.endsWith("_sendTransaction")
+  );
+  expect(sent).toHaveLength(when === "unchanged" ? 1 : 0);
+  expect(p.state().voteTx).toBe(when === "unchanged" ? hash : null);
+});
+
+it("stops a Safe retry when another panel clears the queue during the network check", async () => {
+  const safe = { voterIsContract: true };
+  read.mockResolvedValue(proof);
+  const original = panel(safe);
+  await original.run();
+  const retry = panel(safe);
+  connector.getChainId = async () => {
+    original.state().forgetPending();
+    return chainId;
+  };
+  await retry.run(true);
+  expect(send).toHaveBeenCalledOnce();
+  expect(retry.state().queued).toBe(false);
+});
+
+it.each(["changed", "legacy", "same"])(
+  "checks the queued proof before a Safe retry (%s)",
+  async (mode) => {
+    const root = {
+      functionName: "proveDelegateMappingStorageRoot",
+      args: [zeroHash, []],
+    };
+    const bundle = { ...proof, proofCalls: [root, address] };
+    const p = panel({ voterIsContract: true });
+    read.mockResolvedValue(bundle);
+    await p.run();
+    expect(p.state().queuedStep?.from).toEqual(bundle);
+    if (mode === "legacy") {
+      for (const key of Object.keys(sessionStorage)) {
+        const entry = JSON.parse(sessionStorage.getItem(key)!);
+        delete entry.callId;
+        sessionStorage.setItem(key, JSON.stringify(entry));
+      }
+    }
+    if (mode === "changed") read.mockResolvedValue(proof);
+    await p.run(true);
+    expect(p.state().queuedStep?.kind).toBe("proofs");
+    expect(vote).not.toHaveBeenCalled();
+    if (mode === "same") {
+      expect(send).toHaveBeenCalledTimes(2);
+      const { to, data } = send.mock.calls[0][0];
+      expect(send.mock.calls[1][0]).toMatchObject({ to, data });
+    } else {
+      expect(send).toHaveBeenCalledOnce();
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringMatching(/queued proof/i),
+        expect.anything()
+      );
+      act(() => p.state().forgetPending());
+      await p.run();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(p.state().queuedStep?.from).toEqual(
+        mode === "changed" ? proof : bundle
+      );
+    }
+  }
+);
 
 it("keeps the starting plan and records each transaction through the final vote", async () => {
   const start = { ...proof, l1Claim: claim.l1Claim };

@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  BaseError,
   concatHex,
   type Hex,
   isAddressEqual,
@@ -12,7 +13,7 @@ import {
   useSendTransaction,
   useWriteContract,
 } from "wagmi";
-import { getAccount, getWalletClient } from "wagmi/actions";
+import { getAccount, getConnectorClient, getWalletClient } from "wagmi/actions";
 
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
 import { useEnsureChain } from "@/hooks/use-ensure-chain";
@@ -22,7 +23,12 @@ import * as ballot from "@/lib/l1-voting/later-vote";
 import type { PendingStep } from "./pending-step";
 import * as steps from "./pending-step";
 import type { VoteRun } from "./run-vote";
-import { missingStep, VoteBlockedError, type VoteChain } from "./vote-chain";
+import {
+  missingStep,
+  stopped,
+  VoteBlockedError,
+  type VoteChain,
+} from "./vote-chain";
 import type { ReadyVote } from "./VoteSteps";
 
 const promptBusy =
@@ -63,22 +69,74 @@ export function createVoteWallet(run: VoteRun, chain: VoteChain) {
   // The wallet can leave Ethereum after ensure(), including during consent
   // or a receipt wait. Bind the prompt to the connector that began the run.
   const account = { account: address, connector, chainId };
-  function prompt<T>(slot: string, from: ReadyVote, request: () => Promise<T>) {
+  function checkPrompt(from: ReadyVote) {
+    chain.checkPlan(from);
+    const active = getAccount(config);
+    if (
+      !active.isConnected ||
+      active.isReconnecting ||
+      active.connector?.uid !== connectorUid ||
+      !active.address ||
+      !isAddressEqual(active.address, address) ||
+      active.chainId !== chainId
+    )
+      throw new VoteBlockedError(
+        "The wallet changed. Review the vote and try again."
+      );
+    if (run.authorizing && !run.consentIsCurrent())
+      throw new VoteBlockedError(
+        "Review the pairing and confirm the voting wallet again."
+      );
+  }
+
+  function prompt<T>(
+    slot: string,
+    check: () => void,
+    request: () => Promise<T>
+  ) {
     return steps.promptOnce(slot, async () => {
       if (connector && (await connector.getChainId()) !== chainId)
         throw new VoteBlockedError(
           "The wallet changed networks. Review the vote and try again."
         );
-      chain.checkPlan(from);
-      if (run.authorizing && !run.consentIsCurrent())
-        throw new VoteBlockedError(
-          "Review the pairing and confirm the voting wallet again."
-        );
-      return request();
+      check();
+      try {
+        return await request();
+      } catch (error) {
+        // A guard failure wrapped by Viem must still stop the step retry loop.
+        if (error instanceof BaseError) {
+          const blocked = error.walk(
+            (cause) => cause === stopped || cause instanceof VoteBlockedError
+          );
+          if (blocked) throw blocked;
+        }
+        throw error;
+      }
     });
   }
 
-  function checkPending(kind: PendingStep["kind"], from: ReadyVote) {
+  // Wagmi resolves the provider and Viem reads the chain again after the
+  // mutation starts. Guard the resulting RPC calls on this request only.
+  function transactionAccount(check: () => void) {
+    async function getClient() {
+      const client = await getConnectorClient(config, account);
+      check();
+      const request = new Proxy(client.request, {
+        apply(target, thisArg, args) {
+          check();
+          return Reflect.apply(target, thisArg, args);
+        },
+      });
+      return { ...client, request };
+    }
+    return { ...account, connector: connector && { ...connector, getClient } };
+  }
+
+  function checkPending(
+    kind: PendingStep["kind"],
+    from: ReadyVote,
+    callId?: Hex
+  ) {
     const existing = recover(
       kind === "proofs" ? from.assertionHash : undefined
     );
@@ -88,15 +146,22 @@ export function createVoteWallet(run: VoteRun, chain: VoteChain) {
         "An earlier transaction is pending. Check it before continuing."
       );
     }
-    if (queues && !run.resend && existing) run.pauseQueue(existing);
+    if (!queues) return existing;
+    if (!run.resend && existing) run.pauseQueue(existing);
     if (
-      queues &&
       run.resend &&
       (existing?.kind !== kind ||
         existing.hash !== run.pending?.hash ||
         (kind === "vote" && existing.support !== choice))
     )
       run.pauseQueue(existing);
+    if (
+      existing?.kind === "proofs" &&
+      (!existing.callId || existing.callId !== callId)
+    )
+      throw new VoteBlockedError(
+        "Could not verify that these calls match the queued proof. Check your wallet's queue. If its owners rejected it, mark it rejected and review the updated steps."
+      );
     return existing;
   }
 
@@ -141,19 +206,11 @@ export function createVoteWallet(run: VoteRun, chain: VoteChain) {
       assertionHash,
       voter
     );
-    const value = await prompt(proofKey(assertionHash), v, () => {
-      const active = getAccount(config);
-      if (
-        !active.isConnected ||
-        active.connector?.uid !== connectorUid ||
-        active.address !== address ||
-        active.chainId !== chainId
-      )
-        throw new VoteBlockedError(
-          "The wallet changed. Review the vote and try again."
-        );
-      return signer.signTypedData({ ...claim, account: address });
-    });
+    const value = await prompt(
+      proofKey(assertionHash),
+      () => checkPrompt(v),
+      () => signer.signTypedData({ ...claim, account: address })
+    );
     if (!value) throw new VoteBlockedError(promptBusy);
     const recovered = await recoverTypedDataAddress({
       ...claim,
@@ -180,14 +237,20 @@ export function createVoteWallet(run: VoteRun, chain: VoteChain) {
       const hash = chain.previousClaim(from.head);
       if (hash) return { hash, support: choice };
     }
-    const existing = checkPending(kind, from);
+    // Another panel can settle or dismiss the queue during wallet preflight.
+    const check = () => {
+      checkPrompt(from);
+      return checkPending(kind, from, callId);
+    };
+    const existing = check();
     run.setRow(kind, "wallet");
     const slot = kind === "proofs" ? proofKey(from.assertionHash) : keys[kind];
-    const entry = await prompt(slot, from, async () => {
+    const entry = await prompt(slot, check, async () => {
+      const sender = transactionAccount(check);
       const hash = tx
-        ? await run.wallet.sendTransactionAsync({ ...tx, ...account })
+        ? await run.wallet.sendTransactionAsync({ ...tx, ...sender })
         : await run.wallet.writeContractAsync({
-            ...account,
+            ...sender,
             address: deployment.governor,
             abi: L1ArbitrumGovernorAbi,
             functionName: "castVote",
