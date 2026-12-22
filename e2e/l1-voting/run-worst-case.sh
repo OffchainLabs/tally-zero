@@ -22,7 +22,7 @@ PROXY_PORT="${PROXY_PORT:-28645}" PROXY_CONTROL="${PROXY_CONTROL:-28646}"
 export TESTNODE_CONTAINER="${TESTNODE_CONTAINER:-l1-voting-e2e-testnode}"
 TESTNODE="$TESTNODE_CONTAINER" PG_CONTAINER="${PG_CONTAINER:-l1-voting-e2e-pg}"
 PG_PORT="${PG_PORT:-5434}" INDEXER_PORT="${INDEXER_PORT:-42069}" WEB_PORT="${WEB_PORT:-3100}"
-ART="$FRONTEND_DIR/e2e/l1-voting/.artifacts/$(date +%Y%m%d-%H%M%S)"
+ART="$FRONTEND_DIR/e2e/l1-voting/.artifacts/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$ART"
 
 export ARBITRUM_TESTNODE_L1_RPC_URL="http://127.0.0.1:$L1_PORT"
@@ -34,12 +34,15 @@ export ARBITRUM_TESTNODE_CONFIG_DIR="$INDEXER_REPO/.testnode/config"
 export ARBITRUM_TESTNODE_DEPLOYMENT_JSON="$INDEXER_REPO/.testnode/config/deployment.json"
 export E2E_INDEXER_URL="http://127.0.0.1:$INDEXER_PORT"
 
-PIDS=()
+SERVICE_GROUPS=()
 cleanup() {
+  local group
   # bash < 4.4 (stock macOS) treats an empty array as unbound under `set -u`.
-  for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
-  pkill -f "start --schema worst_case_" 2>/dev/null || true
-  pkill -f "scenario rpc-proxy" 2>/dev/null || true
+  for group in ${SERVICE_GROUPS[@]+"${SERVICE_GROUPS[@]}"}; do
+    kill -TERM -- "-$group" 2>/dev/null || true
+    wait "$group" 2>/dev/null || true
+  done
+  SERVICE_GROUPS=()
 }
 trap cleanup EXIT
 
@@ -97,9 +100,12 @@ boot_stack() {
   done
 
   step "Ethereum RPC proxy for the indexer (:$PROXY_PORT, control :$PROXY_CONTROL)"
+  # Job control gives each background service its own process group ($!), including its children.
+  set -m
   (cd "$INDEXER_REPO/packages/e2e" && exec pnpm -s scenario rpc-proxy "$PROXY_PORT" "$PROXY_CONTROL") >"$ART/rpc-proxy-$name.log" 2>&1 &
-  PIDS+=($!)
   proxy_pid=$!
+  SERVICE_GROUPS+=("$proxy_pid")
+  set +m
   # Fail, don't hang, if the proxy dies before it answers.
   until curl -s "http://127.0.0.1:$PROXY_CONTROL/up" >/dev/null; do
     kill -0 "$proxy_pid" 2>/dev/null || { echo "RPC proxy exited:"; tail -20 "$ART/rpc-proxy-$name.log"; exit 1; }
@@ -107,8 +113,13 @@ boot_stack() {
   done
 
   step "indexer (:$INDEXER_PORT), restarted after a 45s outage whenever it is killed"
-  SCHEMA="worst_case_$(date +%s)"
+  SCHEMA="worst_case_$(date +%s)_$$"
+  set -m
   (
+    # Keep Ponder in this group. Only the supervisor catches the outage signal, so it can restart
+    # Ponder after the pause. Cleanup sends TERM to both, including during the pause.
+    set +m
+    trap : HUP
     cd "$INDEXER_REPO/packages/indexer"
     while true; do
       PONDER_RPC_URL_LOCAL_L1="http://127.0.0.1:$PROXY_PORT" SIWE_CHAIN_ID=412346 L1_VOTING_PROOF_POLL_MS=5000 \
@@ -118,12 +129,13 @@ boot_stack() {
       sleep 45
     done
   ) >"$ART/indexer-$name.log" 2>&1 &
-  PIDS+=($!)
+  indexer_pgid=$!
+  SERVICE_GROUPS+=("$indexer_pgid")
+  set +m
   until [ "$(curl -s -o /dev/null -w '%{http_code}' "$E2E_INDEXER_URL/ready")" = 200 ]; do sleep 5; done
 }
 
 SPECS="${SPECS:-$(cd "$FRONTEND_DIR" && ls e2e/l1-voting/*.spec.ts 2>/dev/null | tr "\n" " ")}"
-SAFE_TXS_PORT="${SAFE_TXS_PORT:-28888}"
 
 # Each spec gets its own fresh stack: anvil keeps every mined L1 block's state (~300 KB each) and
 # litro's image cannot prune it, so one chain running every spec grows past the VM's disk and
@@ -132,19 +144,12 @@ overall=0
 for spec in $SPECS; do
   name="$(basename "$spec" .spec.ts)"
   boot_stack
-  service_url=""
-  if [ "$name" = "safe-service" ]; then
-    step "Safe Transaction Service (:$SAFE_TXS_PORT)"
-    SAFE_TXS_PORT="$SAFE_TXS_PORT" "$FRONTEND_DIR/e2e/l1-voting/safe-tx-service.sh" up 2>&1 | tail -1 | tee -a "$ART/run.log"
-    service_url="http://127.0.0.1:$SAFE_TXS_PORT"
-  fi
   step "frontend + $spec (videos in $ART/videos)"
   # A failing spec must not end the run (errexit + pipefail would): record it and go on.
   set +e
-  # Only with the service: the frontend validates it as a URL, so an empty value fails the build.
-  (cd "$FRONTEND_DIR" && unset NEXT_PUBLIC_SAFE_TX_SERVICE_URL && \
-  { [ -z "$service_url" ] || export NEXT_PUBLIC_SAFE_TX_SERVICE_URL="$service_url"; } && \
+  (cd "$FRONTEND_DIR" && \
   WORST_CASE_INDEXER_REPO="$INDEXER_REPO" \
+  WORST_CASE_INDEXER_PGID="$indexer_pgid" \
   WORST_CASE_RPC_CONTROL="http://127.0.0.1:$PROXY_CONTROL" \
   GOVERNANCE_INDEXER_URL="$E2E_INDEXER_URL" \
   NEXT_PUBLIC_LOCAL_CHAINS=1 \
@@ -160,8 +165,6 @@ for spec in $SPECS; do
   step "$spec exit $status"
   if [ "$status" -ne 0 ]; then overall=$status; fi
   cleanup
-  [ "$name" = "safe-service" ] && "$FRONTEND_DIR/e2e/l1-voting/safe-tx-service.sh" down
-  PIDS=()
 done
 step "artifacts in $ART (exit $overall)"
 exit "$overall"
