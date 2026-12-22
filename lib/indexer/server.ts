@@ -1,9 +1,7 @@
-// Server-side access to the governance indexer. `GOVERNANCE_INDEXER_URL` is a
-// server-only env var (no NEXT_PUBLIC_ prefix); the browser always talks to the
-// same-origin routes under app/api, never the indexer directly. Imported only
-// by route handlers (themselves server-only).
+import "server-only";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const PROXY_SECRET_HEADER = "x-governance-indexer-secret";
 
 /** Thrown by indexerFetch when GOVERNANCE_INDEXER_URL is unset. */
 export class IndexerUnconfiguredError extends Error {
@@ -41,17 +39,39 @@ export async function indexerFetch(
   if (!base) throw new IndexerUnconfiguredError();
 
   const { cookie, timeoutMs = DEFAULT_TIMEOUT_MS, headers, ...rest } = init;
+  const url = `${base}${path}`;
+  const upstreamHeaders = new Headers(headers);
+  if (!upstreamHeaders.has("accept")) {
+    upstreamHeaders.set("accept", "application/json");
+  }
+  if (cookie && !upstreamHeaders.has("cookie")) {
+    upstreamHeaders.set("cookie", cookie);
+  }
+  upstreamHeaders.delete(PROXY_SECRET_HEADER);
+
+  // eslint-disable-next-line no-process-env
+  const secret = process.env.GOVERNANCE_INDEXER_SHARED_SECRET?.trim();
+  if (secret !== undefined) {
+    const target = new URL(url);
+    if (
+      !secret.trim() ||
+      target.protocol !== "https:" ||
+      target.origin !== new URL(base).origin
+    ) {
+      throw new IndexerUnconfiguredError();
+    }
+    upstreamHeaders.set(PROXY_SECRET_HEADER, secret);
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(`${base}${path}`, {
+    return await fetch(url, {
       ...rest,
+      // Fetch can forward custom headers to a different origin on redirect.
+      redirect: secret === undefined ? rest.redirect : "error",
       signal: controller.signal,
-      headers: {
-        accept: "application/json",
-        ...(cookie ? { cookie } : {}),
-        ...headers,
-      },
+      headers: upstreamHeaders,
     });
   } finally {
     clearTimeout(timer);

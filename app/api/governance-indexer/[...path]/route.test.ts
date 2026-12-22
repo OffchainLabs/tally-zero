@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GET, POST } from "./route";
 
+vi.mock("server-only", () => ({}));
+
 function context(path: string[]) {
   return { params: Promise.resolve({ path }) };
 }
@@ -57,10 +59,9 @@ describe("governance indexer proxy", () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe(
       "https://indexer.example.test/api/tally/delegates?query=dao&limit=10"
     );
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({
-      method: "GET",
-      headers: { accept: "application/json" },
-    });
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init?.method).toBe("GET");
+    expect(new Headers(init?.headers).get("accept")).toBe("application/json");
     // Anonymous GETs relay the upstream content-type and stay CDN-cacheable.
     expect(response.headers.get("content-type")).toBe("application/json");
     expect(response.headers.get("cache-control")).toBe(
@@ -70,6 +71,7 @@ describe("governance indexer proxy", () => {
 
   it("forwards a POST body + cookie and relays the session set-cookie (no-store)", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "test-secret");
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       jsonResponse(
         { address: "0xabc" },
@@ -88,6 +90,7 @@ describe("governance indexer proxy", () => {
           headers: {
             "content-type": "application/json",
             cookie: "siwe_session=prev",
+            "x-governance-indexer-secret": "browser-supplied",
           },
           body: JSON.stringify({ message: "m", signature: "0x1" }),
         }
@@ -99,10 +102,12 @@ describe("governance indexer proxy", () => {
     const init = fetchMock.mock.calls[0][1]!;
     expect(init.method).toBe("POST");
     expect(init.body).toBeDefined();
-    expect(init.headers).toMatchObject({
+    expect(Object.fromEntries(new Headers(init.headers))).toMatchObject({
       "content-type": "application/json",
       cookie: "siwe_session=prev",
+      "x-governance-indexer-secret": "test-secret",
     });
+    expect(response.headers.has("x-governance-indexer-secret")).toBe(false);
     // Credentialed responses are never shared-cached, and the session cookie
     // is relayed back to the browser.
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -144,7 +149,9 @@ describe("governance indexer proxy", () => {
       context(["api", "me", "drafts"])
     );
 
-    expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
+    expect(
+      Object.fromEntries(new Headers(fetchMock.mock.calls[0][1]?.headers))
+    ).toEqual({
       accept: "application/json",
       cookie: "siwe_session=tok",
     });
