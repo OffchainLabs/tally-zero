@@ -45,6 +45,19 @@ it("shares a proof only across matching assertions and pairs", () => {
   expect(voteScope(other).recover(zeroHash)).toBeNull();
 });
 
+it("uses the current assertion even when the proposal has an older proof", () => {
+  const old = { ...vote, kind: "proofs", assertionHash: zeroHash } as const;
+  for (const key of scope.slots(old)) savePending(key, old);
+  const assertionHash = toHex(1, { size: 32 });
+  expect(scope.recover()).toMatchObject(old);
+  expect(scope.recover(assertionHash)).toBeNull();
+  const other = voteScope({ ...identity, proposalId: "8" });
+  const current = { ...old, assertionHash, hash: toHex(2, { size: 32 }) };
+  for (const key of other.slots(current)) savePending(key, current);
+  expect(scope.recover(assertionHash)).toMatchObject(current);
+  expect(scope.recover(zeroHash)).toMatchObject(old);
+});
+
 it("notifies registration when a matching claim is queued and cleared", () => {
   const mapping = toHex(3, { size: 20 });
   const delegate = toHex(4, { size: 20 });
