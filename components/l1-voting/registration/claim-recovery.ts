@@ -3,7 +3,7 @@ import {
   type Hex,
   isAddressEqual,
   type PublicClient,
-  TransactionNotFoundError,
+  type TransactionReceipt,
   TransactionReceiptNotFoundError,
 } from "viem";
 
@@ -63,53 +63,35 @@ export async function rememberNonce(
   }
 }
 
-// A timeout or a missing hash alone cannot tell us whether another send is safe.
-// A mined transaction consuming the same nonce rules out the original landing later.
-export async function replacedClaim(
+// Check the original before asking about replacements. An unavailable auxiliary
+// RPC must never prevent the ordinary receipt waiter from resolving the hash.
+export async function recoverClaim(
   client: ClaimClient,
   account: Address,
   mapping: Address,
   hash: Hex,
-  nonce: number,
-  replacement?: Hex
-) {
-  const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
-  if (replacement) {
-    const original = await client
-      .getTransaction({ hash })
-      .catch((error: unknown) => {
-        if (error instanceof TransactionNotFoundError) return null;
-        throw error;
-      });
-    if (
-      original &&
-      (original.hash !== hash ||
-        original.nonce !== nonce ||
-        !isAddressEqual(original.from, account))
-    )
-      return false;
-    const tx = await client.getTransaction({ hash: replacement });
-    if (
-      tx.hash !== replacement ||
-      tx.hash === hash ||
-      tx.blockNumber == null ||
-      tx.blockNumber > blockNumber ||
-      tx.nonce !== nonce ||
-      !isAddressEqual(tx.from, account)
-    )
-      return false;
-  }
-  const count = await client.getTransactionCount({
-    address: account,
-    blockNumber,
-  });
-  if (count <= nonce) return false;
+  nonce: number
+): Promise<
+  TransactionReceipt | { blockNumber: bigint; observed: Address } | null
+> {
   try {
-    await client.getTransactionReceipt({ hash });
-    return false; // Let the normal receipt path handle success or revert.
+    const receipt = await client.getTransactionReceipt({ hash });
+    return receipt.transactionHash === hash ? receipt : null;
   } catch (error) {
-    if (!(error instanceof TransactionReceiptNotFoundError)) throw error;
+    if (!(error instanceof TransactionReceiptNotFoundError)) return null;
   }
-  await readClaim(client, mapping, account, blockNumber);
-  return true;
+  try {
+    const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+    const count = await client.getTransactionCount({
+      address: account,
+      blockNumber,
+    });
+    if (count <= nonce) return null;
+    // Only a mined nonce rules out the original landing later. A speed-up may
+    // have executed the same claim, so keep the value observed at that head.
+    const observed = await readClaim(client, mapping, account, blockNumber);
+    return { blockNumber, observed };
+  } catch {
+    return null;
+  }
 }
