@@ -90,6 +90,17 @@ describe("indexerFetch", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("rejects malformed credentials without passing them to fetch", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://idx.example");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "fixture\ncredential");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    await expect(indexerFetch("/api/tally/stats")).rejects.toBeInstanceOf(
+      IndexerUnconfiguredError
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("keeps local HTTP working without a configured credential", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "http://localhost:42069");
     vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", undefined);

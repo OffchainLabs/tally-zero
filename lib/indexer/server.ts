@@ -61,7 +61,7 @@ export async function indexerFetch(
   if (secret !== undefined) {
     const target = new URL(url);
     if (
-      !secret ||
+      !/^[a-z0-9_-]+$/i.test(secret) ||
       target.protocol !== "https:" ||
       target.origin !== new URL(base).origin
     ) {
@@ -84,7 +84,7 @@ export async function indexerFetch(
       response.status === 401 &&
       response.headers.get("www-authenticate") === "IndexerProxy"
     ) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => {});
       throw new IndexerProxyAuthenticationError();
     }
     return response;
