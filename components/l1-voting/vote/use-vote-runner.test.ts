@@ -393,3 +393,26 @@ it.each(cases)("stale block %#", async (...[safe, step, seen, reason]) => {
   expect(vote).not.toHaveBeenCalled();
   expect(vi.mocked(toast.error).mock.lastCall?.[0]).toContain("behind");
 });
+it("protects a recovered claim until a newer block shows the pairing changed", async () => {
+  read.mockResolvedValue(claim);
+  wait.mockRejectedValueOnce(offline);
+  const p = panel();
+  await p.run();
+  await p.run();
+  expect(p.state().rows.at(-1)).toMatchObject({ status: "done", tx: hash });
+  await p.run();
+  await panel({ proposalId: "8" }).run();
+  expect(send).toHaveBeenCalledOnce();
+  expect(vote).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce(changed);
+  await p.run();
+  expect(refreshClaim).toHaveBeenCalledOnce();
+  const later = newer + BigInt(1);
+  read
+    .mockResolvedValueOnce({ ...claim, head: later })
+    .mockResolvedValue({ ...ready, head: later });
+  wait.mockResolvedValue({ ...receipt, blockNumber: later });
+  await p.run();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(vote).toHaveBeenCalledOnce();
+});
