@@ -50,7 +50,7 @@ export function PairingSummary({
                     ? "These Safes share an address. Each Safe approves the pairing on its own network."
                     : !actions.ensureL1.isWrongNetwork &&
                         registration.ethereumIsWallet
-                      ? "Choose the Arbitrum One Safe whose voting power this Ethereum Safe will use. Share the pairing link with the Arbitrum One Safe’s signers."
+                      ? "Share the pairing link with the Arbitrum One Safe’s signers."
                       : "Confirm which Ethereum Safe can vote with the Arbitrum One Safe’s voting power. Then share the pairing link with its signers."}
         </p>
       </div>

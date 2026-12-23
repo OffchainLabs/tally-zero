@@ -57,8 +57,9 @@ export function SafeRegistrationTiming() {
         Ask the Arbitrum One Safe’s signers to execute the transaction before a
         proposal is created or within {PAIRING_WINDOW_DAYS} days of creation.
       </strong>{" "}
-      Queuing it alone won’t count. Confirmation usually takes{" "}
-      {ARBITRUM_CONFIRMATION_DAYS} days and can take up to{" "}
+      Queuing it alone won’t count. A later transaction counts for that proposal
+      only if Ethereum confirms it before the first vote. Confirmation usually
+      takes {ARBITRUM_CONFIRMATION_DAYS} days and can take up to{" "}
       {ARBITRUM_CONFIRMATION_WORST_DAYS} days.
     </p>
   );
@@ -83,9 +84,9 @@ export function HowEthereumReads() {
       <p>
         The voting contract on Ethereum then checks a value from that Arbitrum
         One state against the confirmed assertion with a Merkle proof, for
-        example which Ethereum address an Arbitrum One address names. This page
-        builds that proof from Arbitrum One when you vote on Ethereum, so no one
-        has to relay it.
+        example which Ethereum address an Arbitrum One address names. The vote
+        panel builds that proof from Arbitrum One when you vote on Ethereum, so
+        no one has to relay it.
       </p>
       <p className="text-muted-foreground">
         So step 1 counts on Ethereum once an assertion that includes it is
