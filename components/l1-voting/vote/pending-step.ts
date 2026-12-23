@@ -92,6 +92,8 @@ export function savePending(key: string, entry: PendingStep | null) {
 // Shared across mounted panels in this tab. A queued mutation could run a second
 // wallet request later, so reject competing prompts synchronously instead.
 const prompts = new Set<string>();
+export const promptBusy =
+  "Another wallet request is in progress. Check it before continuing.";
 
 export async function promptOnce<T>(
   key: string,

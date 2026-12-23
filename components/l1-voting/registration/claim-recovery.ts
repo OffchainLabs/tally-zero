@@ -5,6 +5,7 @@ import {
   type PublicClient,
   type TransactionReceipt,
   TransactionReceiptNotFoundError,
+  withRetry,
 } from "viem";
 
 import { DelegateMappingAbi } from "@/data/abis/DelegateMappingAbi";
@@ -45,7 +46,10 @@ export async function rememberNonce(
   hash: Hex
 ) {
   try {
-    const tx = await client.getTransaction({ hash });
+    const tx = await withRetry(() => client.getTransaction({ hash }), {
+      delay: 3000,
+      retryCount: 4,
+    });
     const entry = readPending(slot);
     if (
       entry?.kind === "claim" &&

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import {
   act,
+  fireEvent,
   render,
   renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import {
   type Address,
   toHex,
@@ -19,6 +21,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { claimReceipt, saveClaimReceipt } from "../vote/claim-receipt";
 import { claimKey, readPending, savePending } from "../vote/pending-step";
 import { TxButton, useTxActions } from "./tx";
+
+vi.mock("sonner");
 
 const account = toHex(1, { size: 20 });
 const mapping = toHex(2, { size: 20 });
@@ -66,7 +70,11 @@ function flow(client: ReturnType<typeof rpc>, props = initial) {
     { initialProps: props }
   );
 }
-afterEach(() => sessionStorage.clear());
+afterEach(() => {
+  sessionStorage.clear();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
 
 it("retires a queued removal only after a read confirms the claim is gone", async () => {
   const voter = "0x2222222222222222222222222222222222222222";
@@ -184,6 +192,11 @@ it("keeps a missing hash until a mined nonce and a fresh mapping read resolve it
   expect(readPending(slot)).toBeNull();
   expect(submit).not.toHaveBeenCalled();
   expect(claimReceipt(slot)).toBeNull();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenLastCalledWith(
+    "The earlier transaction did not go through. Check the pairing below and send it again if you still need it.",
+    { id: "l1-registration" }
+  );
 });
 
 it("cannot use an unrelated transfer to clear a claim without its original nonce", async () => {
@@ -203,7 +216,7 @@ it("cannot use an unrelated transfer to clear a claim without its original nonce
   render(<TxButton idle="Claim" state={result.current.states.ethereum} />);
   expect(screen.queryByLabelText("Original transaction nonce")).toBeNull();
   expect(screen.queryByLabelText("Replacement transaction hash")).toBeNull();
-  expect(screen.getByText(/stays pending/)).toBeTruthy();
+  expect(screen.getByText(/Checking only reads the chain\.$/)).toBeTruthy();
   const submit = vi.fn();
   await act(() => result.current.run("ethereum", "claim", other, submit));
   expect(readPending(slot)).toMatchObject(claim);
@@ -380,4 +393,270 @@ it.each([
   expect(client.getTransactionCount).not.toHaveBeenCalled();
   expect(readPending(slot)).not.toHaveProperty("nonce");
   expect(readPending(slot)?.hash).toBe(hash);
+});
+
+it("captures the nonce of a broadcast that a node hears of late", async () => {
+  vi.useFakeTimers();
+  savePending(slot, claim);
+  const client = rpc();
+  for (let miss = 0; miss < 4; miss++)
+    client.getTransaction.mockRejectedValueOnce(
+      new TransactionNotFoundError({ hash })
+    );
+  flow(client);
+  await act(() => vi.advanceTimersByTimeAsync(11_000));
+  expect(readPending(slot)).not.toHaveProperty("nonce");
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(readPending(slot)).toMatchObject({ hash, nonce: 0 });
+});
+
+const letGo = "I verified it was cancelled or dropped";
+const timedOut = new WaitForTransactionReceiptTimeoutError({ hash });
+
+it("sends a claim again only after the user lets go of the one that never landed", async () => {
+  savePending(slot, claim);
+  const client = rpc();
+  client.getTransaction.mockRejectedValue(
+    new TransactionNotFoundError({ hash })
+  );
+  const gate = Promise.withResolvers<never>();
+  client.waitForTransactionReceipt.mockReturnValue(gate.promise);
+  const submit = vi.fn(async () => ({ hash: replacement, queued: true }));
+  function Step() {
+    const { states, run } = useTxActions(vi.fn(), "", account, {
+      ethereum: { chainId: 1, mapping, read: old, client },
+      arbitrum: { chainId: 42161, mapping, read: null },
+    });
+    return (
+      <TxButton
+        idle="Claim"
+        state={states.ethereum}
+        onClick={() => void run("ethereum", "claim", target, submit)}
+      />
+    );
+  }
+  render(<Step />);
+  const step = screen.getAllByRole("button")[0]!;
+  await act(async () => fireEvent.click(step));
+  // A run clears its own state when it ends, so nothing newer may start before that.
+  expect(step.textContent).toBe("Confirming on Ethereum…");
+  expect(screen.queryByText(letGo)).toBeNull();
+  await act(async () => gate.reject(timedOut));
+  expect(step.textContent).toBe("Check transaction");
+  expect(submit).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText(letGo));
+  expect(readPending(slot)).toBeNull();
+  expect(step.textContent).toBe("Claim");
+  expect(submit).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(step));
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("does not let go of a claim stored after the one on screen", () => {
+  savePending(slot, claim);
+  const { result } = flow(rpc());
+  const { forget } = result.current.states.ethereum!;
+  act(() => savePending(slot, { ...claim, hash: replacement }));
+  act(() => forget!());
+  expect(readPending(slot)?.hash).toBe(replacement);
+});
+
+/** A client whose waits for `hash` all end this way, once `finish` is called. */
+function lateEnd(end: string) {
+  const { promise, resolve: finish } = Promise.withResolvers<void>();
+  const client = rpc();
+  client.waitForTransactionReceipt.mockImplementation(
+    async ({ hash: waited, onReplaced }) => {
+      if (waited !== hash) return new Promise(() => {});
+      await promise;
+      if (end === "times out") throw timedOut;
+      if (end === "is cancelled") onReplaced({ reason: "cancelled" });
+      return receipt;
+    }
+  );
+  return { client, finish };
+}
+
+it.each(["lands", "is cancelled", "times out"])(
+  "keeps a newer claim when one the user let go of %s",
+  async (end) => {
+    const { client, finish } = lateEnd(end);
+    const send = (page: ReturnType<typeof flow>, sent: typeof hash) => {
+      let run!: Promise<void>;
+      const names = sent === hash ? target : other;
+      act(() => {
+        run = page.result.current.run("ethereum", "claim", names, async () => ({
+          hash: sent,
+          queued: false,
+        }));
+      });
+      return run;
+    };
+    const left = flow(client);
+    const earlier = send(left, hash);
+    await waitFor(() => expect(readPending(slot)?.hash).toBe(hash));
+    left.unmount();
+    const page = flow(client, { ...initial, names: other });
+    act(() => page.result.current.states.ethereum!.forget!());
+    void send(page, replacement);
+    await waitFor(() => expect(readPending(slot)?.hash).toBe(replacement));
+
+    await act(async () => {
+      finish();
+      await earlier;
+    });
+    expect(readPending(slot)).toMatchObject({
+      hash: replacement,
+      delegate: other,
+    });
+    expect(page.result.current.states.ethereum).toMatchObject({
+      phase: "confirming",
+      hash: replacement,
+    });
+    expect(claimReceipt(slot)).toBeNull();
+    // It would read as if it were about the newer claim.
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  }
+);
+
+// The user let go of it on a newer page, or voting saw its receipt first.
+it.each([
+  ["times out", 0],
+  ["is cancelled", 1],
+])(
+  "a claim cleared elsewhere that %s ends with %i messages",
+  async (end, n) => {
+    savePending(slot, claim);
+    const { client, finish } = lateEnd(end);
+    const { result } = flow(client);
+    let check!: Promise<void>;
+    act(() => {
+      check = result.current.run("ethereum", "claim", target, vi.fn());
+    });
+    act(() => savePending(slot, null));
+    await act(async () => {
+      finish();
+      await check;
+    });
+    expect(result.current.states.ethereum).toBeUndefined();
+    expect(toast.error).toHaveBeenCalledTimes(n);
+  }
+);
+
+it("says why a click sends nothing while an earlier wallet request is open", async () => {
+  const gate = Promise.withResolvers<void>();
+  const submit = vi.fn(() => gate.promise);
+  const first = flow(rpc());
+  await act(async () => {
+    void first.result.current.run("ethereum", "claim", target, submit);
+  });
+  first.unmount();
+  const { result } = flow(rpc());
+  await act(() => result.current.run("ethereum", "claim", target, submit));
+  expect(submit).toHaveBeenCalledOnce();
+  expect(result.current.states.ethereum).toBeUndefined();
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+    "Another wallet request is in progress. Check it before continuing.",
+    { id: "l1-registration" }
+  );
+  // A request the page itself gave up on ends without a message here.
+  await act(async () => gate.resolve());
+  await act(() => result.current.run("ethereum", "claim", target, submit));
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(toast.error).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["comes from a node that is behind", async () => old],
+  ["fails", async () => Promise.reject(new Error("rate limited"))],
+])(
+  "reads a queued claim again when the read that confirms it %s",
+  async (_, answer) => {
+    vi.useFakeTimers();
+    savePending(slot, { ...claim, queued: true });
+    const client = rpc();
+    client.readContract
+      .mockImplementationOnce(answer)
+      .mockResolvedValue(target);
+    flow(client, { ...initial, read: target });
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(readPending(slot)?.hash).toBe(hash);
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(readPending(slot)).toBeNull();
+    expect(client.readContract).toHaveBeenCalledTimes(2);
+  }
+);
+
+it("stops reading a queued claim when the pairing changes or the page closes", async () => {
+  vi.useFakeTimers();
+  savePending(slot, { ...claim, queued: true });
+  const client = rpc();
+  const page = flow(client, { ...initial, read: target });
+  await act(() => vi.advanceTimersByTimeAsync(16_000));
+  expect(client.readContract).toHaveBeenCalledTimes(2);
+  page.rerender(initial);
+  expect(vi.getTimerCount()).toBe(0);
+  // This read is still on its way when the page closes.
+  const gate = Promise.withResolvers<Address>();
+  client.readContract.mockReturnValue(gate.promise);
+  page.rerender({ ...initial, read: target });
+  expect(client.readContract).toHaveBeenCalledTimes(3);
+  page.unmount();
+  await act(async () => gate.resolve(old));
+  expect(vi.getTimerCount()).toBe(0);
+  expect(readPending(slot)?.hash).toBe(hash);
+});
+
+it.each([1, 2])(
+  "finds a mined claim when wait %i for its receipt times out",
+  async (waits) => {
+    savePending(slot, claim);
+    const client = rpc();
+    client.waitForTransactionReceipt.mockRejectedValue(timedOut);
+    if (waits === 2)
+      client.getTransactionReceipt.mockRejectedValueOnce(
+        new TransactionReceiptNotFoundError({ hash })
+      );
+    client.getTransactionReceipt.mockResolvedValueOnce(receipt);
+    const { result } = flow(client);
+    await act(() => result.current.run("ethereum", "claim", target, vi.fn()));
+    expect(client.waitForTransactionReceipt).toHaveBeenCalledTimes(waits);
+    expect(readPending(slot)).toBeNull();
+    expect(claimReceipt(slot)).toMatchObject({ hash, names: target });
+    expect(toast.error).not.toHaveBeenCalled();
+  }
+);
+
+it("keeps a late nonce answer for a claim let go of off the claim sent after it", async () => {
+  vi.useFakeTimers();
+  savePending(slot, claim);
+  const client = rpc();
+  for (let miss = 0; miss < 3; miss++)
+    client.getTransaction.mockRejectedValueOnce(
+      new TransactionNotFoundError({ hash })
+    );
+  client.getTransaction.mockImplementation(
+    async ({ hash: asked }: { hash: string }) => {
+      if (asked === hash) return { hash, from: account, to: mapping, nonce: 7 };
+      throw new TransactionNotFoundError({ hash: replacement });
+    }
+  );
+  client.waitForTransactionReceipt.mockReturnValue(new Promise(() => {}));
+  const page = flow(client, { ...initial, names: other });
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  act(() => page.result.current.states.ethereum!.forget!());
+  act(() => {
+    void page.result.current.run("ethereum", "claim", other, async () => ({
+      hash: replacement,
+      queued: false,
+    }));
+  });
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect(readPending(slot)).toMatchObject({
+    hash: replacement,
+    delegate: other,
+  });
+  expect(readPending(slot)).not.toHaveProperty("nonce");
 });

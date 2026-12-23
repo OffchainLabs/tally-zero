@@ -1,11 +1,13 @@
-import type {
-  Hex,
-  ReplacementReason,
-  ReplacementReturnType,
-  TransactionReceipt,
-  WaitForTransactionReceiptParameters,
+import {
+  type Hex,
+  type ReplacementReason,
+  type ReplacementReturnType,
+  type TransactionReceipt,
+  TransactionReceiptNotFoundError,
+  type WaitForTransactionReceiptParameters,
+  WaitForTransactionReceiptTimeoutError,
 } from "viem";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { waitForSentTx } from "./sent-tx";
 
@@ -54,4 +56,43 @@ describe("waitForSentTx", () => {
       "The transaction was replaced in your wallet by a different one."
     );
   });
+
+  const found = { transactionHash: SENT, blockNumber: BigInt(9) };
+  it.each([
+    ["finds it", async () => found],
+    [
+      "finds none",
+      () => Promise.reject(new TransactionReceiptNotFoundError({ hash: SENT })),
+    ],
+    ["fails", () => Promise.reject(new Error("offline"))],
+    [
+      "answers for another transaction",
+      async () => ({ ...found, transactionHash: MINED }),
+    ],
+  ])(
+    "asks for the receipt once more when the wait times out and %s",
+    async (end, lookup) => {
+      const timeout = new WaitForTransactionReceiptTimeoutError({ hash: SENT });
+      const getTransactionReceipt = vi.fn(lookup);
+      const onMined = vi.fn();
+      const wait = waitForSentTx(
+        {
+          waitForTransactionReceipt: () => Promise.reject(timeout),
+          getTransactionReceipt,
+        } as unknown as Parameters<typeof waitForSentTx>[0],
+        SENT,
+        onMined
+      );
+      if (end === "finds it") {
+        expect(await wait).toBe(found);
+        expect(onMined).toHaveBeenCalledExactlyOnceWith(found.blockNumber);
+      } else {
+        await expect(wait).rejects.toBe(timeout);
+        expect(onMined).not.toHaveBeenCalled();
+      }
+      expect(getTransactionReceipt).toHaveBeenCalledExactlyOnceWith({
+        hash: SENT,
+      });
+    }
+  );
 });

@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { SwitchChainError, UserRejectedRequestError } from "viem";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useEnsureChain, type EnsureChainResult } from "./use-ensure-chain";
@@ -105,22 +106,40 @@ describe("useEnsureChain", () => {
     expect(renderEnsureChain(1337).isSwitching).toBe(true);
   });
 
-  it("toasts and rethrows a failed switch", async () => {
-    const failure = new Error("Chain 1337 not configured");
+  // AppKit's WalletConnect connector and wagmi's own also report a failed switch as a refusal.
+  // The wallet's own answer is that error's cause.
+  const answer = (message: string, code: number) =>
+    Object.assign(new Error(message), { code });
+
+  it.each([
+    ["not configured", new Error("Chain 1337 not configured")],
+    [
+      "reported as a refusal",
+      new UserRejectedRequestError(answer("Request expired.", 8000)),
+    ],
+    [
+      "already pending",
+      new SwitchChainError(answer("Request already pending.", -32002)),
+    ],
+  ])("toasts and rethrows a failed switch (%s)", async (_, failure) => {
     mocks.switchChainAsync.mockRejectedValue(failure);
     const { ensure } = renderEnsureChain(1337);
 
     await expect(ensure()).rejects.toBe(failure);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    expect(mocks.toastError).toHaveBeenCalledWith("Chain 1337 not configured", {
-      id: "ensure-chain-1337",
-    });
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      "Your wallet didn't switch to this network. Switch it there, or reconnect and allow the network, then try again.",
+      { id: "ensure-chain-1337" }
+    );
   });
 
-  it("rethrows a refused switch without toasting", async () => {
-    const refusal = Object.assign(new Error("User rejected the request."), {
-      code: 4001,
-    });
+  it.each([
+    ["in a browser wallet", answer("User rejected the request.", 4001)],
+    [
+      "over WalletConnect",
+      new UserRejectedRequestError(answer("User rejected.", 5000)),
+    ],
+  ])("rethrows a switch refused %s without toasting", async (_, refusal) => {
     mocks.switchChainAsync.mockRejectedValue(refusal);
     const { ensure } = renderEnsureChain(1337);
 
