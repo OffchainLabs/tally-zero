@@ -8,7 +8,7 @@ overrides:
   "@types/react": 19.2.14
   "@types/react-dom": 19.2.3
   lodash: ">=4.18.0"
-  axios: ">=1.20.0"
+  axios: ">=1.21.0"
   defu: ">=6.1.5"
   hono: ">=4.13.16"
   semver: ">=7.8.6"
@@ -44,9 +44,13 @@ overrides:
   zod@4: ">=4.6.6"
   source-map-js: ">=1.2.2"
   "@coinbase/cdp-sdk": ">=1.46.0 <2"
-  postcss-selector-parser: ">=7.1.6 <8"
+  postcss-selector-parser: ">=7.1.8 <8"
   minimatch@10: ">=11.0.8"
   "@walletconnect/ethereum-provider": 2.23.0
+  parse5: ">=8.1.1 <9"
+  hast-util-raw: ">=9.2.2 <10"
+  hast-util-from-html: ">=2.1.0 <3"
+  es-toolkit: ">=1.53.1 <2"
 
 importers:
   .:
@@ -4141,6 +4145,7 @@ packages:
       {
         integrity: sha512-WmoN8qaIAo7WTYWbAZuG8PYEhn5fkz7dZrqTBZ7dtt//lL2Gwms1IcnQ5yHqjDfX8Ft5j4YzDM23f87zBfDe9g==,
       }
+    deprecated: Potential CWE-502 - Update to 1.3.1 or higher
 
   "@unrs/resolver-binding-android-arm-eabi@1.11.1":
     resolution:
@@ -4978,12 +4983,12 @@ packages:
         integrity: sha512-aR99oXhpEDGo0UuAlYcn2iGRds30k366Zfa05XWScR9QaQD4JYiP3/1Qt1u7YlefUOK+cn0CcwoL1oefavQUlQ==,
       }
     peerDependencies:
-      axios: ">=1.20.0"
+      axios: ">=1.21.0"
 
-  axios@1.20.0:
+  axios@1.22.0:
     resolution:
       {
-        integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==,
+        integrity: sha512-lVasoE0YvI6ep7jo1dAsukB7lV6VO7uqQZv03ylIc4g7Y2Vamnl0Fim+EBPgp24gUPgqbDXRAMvynAW4KK119g==,
       }
 
   axobject-query@4.1.0:
@@ -5529,14 +5534,6 @@ packages:
       }
     engines: { node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0 }
 
-  cssesc@3.0.0:
-    resolution:
-      {
-        integrity: sha512-/Tb/JcjK111nNScGob5MNtsntNM1aCNUDipB/TkwZFhyDrrE47SOx/18wF2bbjgc3ZzCSKW1T5nt5EbFoAz/Vg==,
-      }
-    engines: { node: ">=4" }
-    hasBin: true
-
   csstype@3.2.3:
     resolution:
       {
@@ -5923,17 +5920,10 @@ packages:
       }
     engines: { node: ">=10.0.0" }
 
-  entities@6.0.1:
+  entities@9.0.0:
     resolution:
       {
-        integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==,
-      }
-    engines: { node: ">=0.12" }
-
-  entities@8.0.0:
-    resolution:
-      {
-        integrity: sha512-zwfzJecQ/Uej6tusMqwAqU/6KL2XaB2VZ2Jg54Je6ahNBGNH6Ek6g3jjNCF0fG9EWQKGZNddNjU5F1ZQn/sBnA==,
+        integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==,
       }
     engines: { node: ">=20.19.0" }
 
@@ -6006,16 +5996,10 @@ packages:
       }
     engines: { node: ">= 0.4" }
 
-  es-toolkit@1.39.3:
+  es-toolkit@1.54.0:
     resolution:
       {
-        integrity: sha512-Qb/TCFCldgOy8lZ5uC7nLGdqJwSabkQiYQShmw4jyiPk1pZzaYWTwaYKYP7EgLccWYgZocMrtItrwh683voaww==,
-      }
-
-  es-toolkit@1.44.0:
-    resolution:
-      {
-        integrity: sha512-6penXeZalaV88MM3cGkFZZfOoLGWshWWfdy0tWw/RlVVyhvMaWSBTOvXNeiW3e5FwdS5ePW0LGEu17zT139ktg==,
+        integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==,
       }
 
   esbuild@0.25.12:
@@ -6738,10 +6722,10 @@ packages:
       }
     engines: { node: ">= 0.4" }
 
-  hast-util-from-html@2.0.3:
+  hast-util-from-html@2.1.0:
     resolution:
       {
-        integrity: sha512-CUSRHXyKjzHov8yKsQjGOElXy/3EKpyX56ELnkHH34vDVw1N1XSQ1ZcAvTyAPtGqLTuKP/uxM+aLkSPqF/EtMw==,
+        integrity: sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==,
       }
 
   hast-util-from-parse5@8.0.3:
@@ -6774,10 +6758,10 @@ packages:
         integrity: sha512-wkQCkSYoOGCRKERFWcxMVMOcYE2K1AaNLU8DXS9arxnLOUEWbOXKXiJUNzEpqZ3JOKpnha3jkFrumEjVliDe7A==,
       }
 
-  hast-util-raw@9.1.0:
+  hast-util-raw@9.2.2:
     resolution:
       {
-        integrity: sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==,
+        integrity: sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==,
       }
 
   hast-util-sanitize@5.0.2:
@@ -8477,16 +8461,10 @@ packages:
         integrity: sha512-twN+njEipszzlMJd4ONUYgSfZPDxgHhT9Ahed5uTigpQn90FggW4SA/AIPq/6a149fTbE9qBEcSwE3FAEp6wQQ==,
       }
 
-  parse5@7.3.0:
+  parse5@8.1.1:
     resolution:
       {
-        integrity: sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==,
-      }
-
-  parse5@8.0.1:
-    resolution:
-      {
-        integrity: sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw==,
+        integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==,
       }
 
   patch-console@1.0.0:
@@ -8723,10 +8701,10 @@ packages:
     peerDependencies:
       postcss: ">=8.5.18"
 
-  postcss-selector-parser@7.1.6:
+  postcss-selector-parser@7.2.1:
     resolution:
       {
-        integrity: sha512-7qASPzhKF2l2KLboRZux8CCTRMdGiV08vWmyKzPz22qZ7ZjQBOeY7rNzNoCLSUiftJ7HUq0GERHmxw/t0dCdMw==,
+        integrity: sha512-GwxlMgTTXwIom+ebC7an3k6RaJDwklRQQnfiXsLPGicu8FYV/k/+1/9YY2OU2+r938H2t4X0TDxoif+HP2rjzQ==,
       }
     engines: { node: ">=4" }
 
@@ -8841,13 +8819,6 @@ packages:
       {
         integrity: sha512-V9plBAt3qjMlS1+nC8771KNf6oJ12gExvaxnNzN/9yVRLdTv/lc+oJlnSzrdYDAvBfTStPCoiaCOTmTs0adv7Q==,
       }
-
-  proxy-from-env@2.1.0:
-    resolution:
-      {
-        integrity: sha512-cJ+oHTW1VAEa8cJslgmUZrc+sjRKgAKl3Zyse6+PV38hZe/V6Z14TbCuXcan9F9ghlz4QrFr2c92TNF82UkYHA==,
-      }
-    engines: { node: ">=10" }
 
   pump@3.0.4:
     resolution:
@@ -11091,8 +11062,8 @@ snapshots:
       "@solana-program/token": 0.9.0(@solana/kit@5.5.1(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10))
       "@solana/kit": 5.5.1(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)
       abitype: 1.0.6(typescript@5.9.3)(zod@3.25.76)
-      axios: 1.20.0(debug@4.4.3)
-      axios-retry: 4.5.0(axios@1.20.0(debug@4.4.3))
+      axios: 1.22.0(debug@4.4.3)
+      axios-retry: 4.5.0(axios@1.22.0(debug@4.4.3))
       bs58: 6.0.0
       jose: 6.2.2
       md5: 2.3.0
@@ -13899,7 +13870,7 @@ snapshots:
 
   "@tailwindcss/typography@0.5.19(tailwindcss@3.4.19(tsx@4.21.0)(yaml@2.8.3))":
     dependencies:
-      postcss-selector-parser: 7.1.6
+      postcss-selector-parser: 7.2.1
       tailwindcss: 3.4.19(tsx@4.21.0)(yaml@2.8.3)
 
   "@tanstack/query-core@5.91.2": {}
@@ -14416,7 +14387,7 @@ snapshots:
       "@walletconnect/types": 2.22.4(@vercel/blob@2.6.1)
       "@walletconnect/utils": 2.22.4(@vercel/blob@2.6.1)(typescript@5.9.3)(zod@4.6.7)
       "@walletconnect/window-getters": 1.0.1
-      es-toolkit: 1.39.3
+      es-toolkit: 1.54.0
       events: 3.3.0
       uint8arrays: 3.1.1
     transitivePeerDependencies:
@@ -14460,7 +14431,7 @@ snapshots:
       "@walletconnect/types": 2.23.0(@vercel/blob@2.6.1)
       "@walletconnect/utils": 2.23.0(@vercel/blob@2.6.1)(typescript@5.9.3)(zod@4.6.7)
       "@walletconnect/window-getters": 1.0.1
-      es-toolkit: 1.39.3
+      es-toolkit: 1.54.0
       events: 3.3.0
       uint8arrays: 3.1.1
     transitivePeerDependencies:
@@ -14773,7 +14744,7 @@ snapshots:
       "@walletconnect/sign-client": 2.22.4(@vercel/blob@2.6.1)(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
       "@walletconnect/types": 2.22.4(@vercel/blob@2.6.1)
       "@walletconnect/utils": 2.22.4(@vercel/blob@2.6.1)(typescript@5.9.3)(zod@4.6.7)
-      es-toolkit: 1.39.3
+      es-toolkit: 1.54.0
       events: 3.3.0
     transitivePeerDependencies:
       - "@azure/app-configuration"
@@ -14813,7 +14784,7 @@ snapshots:
       "@walletconnect/sign-client": 2.23.0(@vercel/blob@2.6.1)(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
       "@walletconnect/types": 2.23.0(@vercel/blob@2.6.1)
       "@walletconnect/utils": 2.23.0(@vercel/blob@2.6.1)(typescript@5.9.3)(zod@4.6.7)
-      es-toolkit: 1.39.3
+      es-toolkit: 1.54.0
       events: 3.3.0
     transitivePeerDependencies:
       - "@azure/app-configuration"
@@ -15156,17 +15127,16 @@ snapshots:
 
   axe-core@4.11.1: {}
 
-  axios-retry@4.5.0(axios@1.20.0(debug@4.4.3)):
+  axios-retry@4.5.0(axios@1.22.0(debug@4.4.3)):
     dependencies:
-      axios: 1.20.0(debug@4.4.3)
+      axios: 1.22.0(debug@4.4.3)
       is-retry-allowed: 2.2.0
 
-  axios@1.20.0(debug@4.4.3):
+  axios@1.22.0(debug@4.4.3):
     dependencies:
       follow-redirects: 1.16.2(debug@4.4.3)
       form-data: 4.0.6
       https-proxy-agent: 5.0.1
-      proxy-from-env: 2.1.0
     transitivePeerDependencies:
       - debug
       - supports-color
@@ -15445,8 +15415,6 @@ snapshots:
       mdn-data: 2.27.1
       source-map-js: 1.2.2
 
-  cssesc@3.0.0: {}
-
   csstype@3.2.3: {}
 
   d3-array@3.2.4:
@@ -15648,9 +15616,7 @@ snapshots:
 
   engine.io-parser@5.2.3: {}
 
-  entities@6.0.1: {}
-
-  entities@8.0.0: {}
+  entities@9.0.0: {}
 
   environment@1.1.0: {}
 
@@ -15758,9 +15724,7 @@ snapshots:
       is-date-object: 1.1.0
       is-symbol: 1.1.1
 
-  es-toolkit@1.39.3: {}
-
-  es-toolkit@1.44.0: {}
+  es-toolkit@1.54.0: {}
 
   esbuild@0.25.12:
     optionalDependencies:
@@ -16376,12 +16340,12 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hast-util-from-html@2.0.3:
+  hast-util-from-html@2.1.0:
     dependencies:
       "@types/hast": 3.0.4
       devlop: 1.1.0
       hast-util-from-parse5: 8.0.3
-      parse5: 7.3.0
+      parse5: 8.1.1
       vfile: 6.0.3
       vfile-message: 4.0.3
 
@@ -16412,7 +16376,7 @@ snapshots:
     dependencies:
       "@types/hast": 3.0.4
 
-  hast-util-raw@9.1.0:
+  hast-util-raw@9.2.2:
     dependencies:
       "@types/hast": 3.0.4
       "@types/unist": 3.0.3
@@ -16421,7 +16385,7 @@ snapshots:
       hast-util-to-parse5: 8.0.1
       html-void-elements: 3.0.0
       mdast-util-to-hast: 13.2.1
-      parse5: 7.3.0
+      parse5: 8.1.1
       unist-util-position: 5.0.0
       unist-util-visit: 5.1.0
       vfile: 6.0.3
@@ -16833,7 +16797,7 @@ snapshots:
       html-encoding-sniffer: 6.0.0(@noble/hashes@1.8.0)
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.2
-      parse5: 8.0.1
+      parse5: 8.1.1
       saxes: 6.0.0
       symbol-tree: 3.2.4
       tough-cookie: 6.0.2
@@ -17706,13 +17670,9 @@ snapshots:
 
   parse-numeric-range@1.3.0: {}
 
-  parse5@7.3.0:
+  parse5@8.1.1:
     dependencies:
-      entities: 6.0.1
-
-  parse5@8.0.1:
-    dependencies:
-      entities: 8.0.0
+      entities: 9.0.0
 
   patch-console@1.0.0:
     optional: true
@@ -17844,11 +17804,10 @@ snapshots:
   postcss-nested@6.2.0(postcss@8.5.24):
     dependencies:
       postcss: 8.5.24
-      postcss-selector-parser: 7.1.6
+      postcss-selector-parser: 7.2.1
 
-  postcss-selector-parser@7.1.6:
+  postcss-selector-parser@7.2.1:
     dependencies:
-      cssesc: 3.0.0
       util-deprecate: 1.0.2
 
   postcss-value-parser@4.2.0: {}
@@ -17909,8 +17868,6 @@ snapshots:
   property-information@7.1.0: {}
 
   proxy-compare@3.0.1: {}
-
-  proxy-from-env@2.1.0: {}
 
   pump@3.0.4:
     dependencies:
@@ -18081,7 +18038,7 @@ snapshots:
       "@reduxjs/toolkit": 2.11.2(react-redux@9.2.0(@types/react@19.2.14)(react@19.2.4)(redux@5.0.1))(react@19.2.4)
       clsx: 2.1.1
       decimal.js-light: 2.5.1
-      es-toolkit: 1.44.0
+      es-toolkit: 1.54.0
       eventemitter3: 5.0.4
       immer: 10.2.0
       react: 19.2.4
@@ -18152,7 +18109,7 @@ snapshots:
   rehype-parse@9.0.1:
     dependencies:
       "@types/hast": 3.0.4
-      hast-util-from-html: 2.0.3
+      hast-util-from-html: 2.1.0
       unified: 11.0.5
 
   rehype-prism-plus@2.0.2:
@@ -18167,7 +18124,7 @@ snapshots:
   rehype-raw@7.0.0:
     dependencies:
       "@types/hast": 3.0.4
-      hast-util-raw: 9.1.0
+      hast-util-raw: 9.2.2
       vfile: 6.0.3
 
   rehype-rewrite@4.0.4:
@@ -18707,7 +18664,7 @@ snapshots:
       postcss-js: 4.1.0(postcss@8.5.24)
       postcss-load-config: 6.0.1(jiti@1.21.7)(postcss@8.5.24)(tsx@4.21.0)(yaml@2.8.3)
       postcss-nested: 6.2.0(postcss@8.5.24)
-      postcss-selector-parser: 7.1.6
+      postcss-selector-parser: 7.2.1
       resolve: 1.22.11
       sucrase: 3.35.1
     transitivePeerDependencies:
