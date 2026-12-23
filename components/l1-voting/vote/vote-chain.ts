@@ -189,7 +189,8 @@ export function createVoteChain(run: VoteRun) {
     else settle(entry);
     run.assertCurrent();
     if (!success) {
-      if (entry.kind === "vote" && (await alreadyVoted()))
+      // If this read fails too, still say that the transaction failed.
+      if (entry.kind === "vote" && (await alreadyVoted().catch(() => false)))
         throw new VoteBlockedError(
           "This address had already voted on this proposal, so this vote failed. The earlier vote is the one that counts."
         );

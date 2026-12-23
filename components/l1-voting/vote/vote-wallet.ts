@@ -1,11 +1,17 @@
 import { useRef } from "react";
 import {
   BaseError,
+  compactSignatureToSignature,
   concatHex,
   type Hex,
   isAddressEqual,
   keccak256,
+  numberToHex,
+  parseCompactSignature,
+  parseSignature,
   recoverTypedDataAddress,
+  serializeSignature,
+  size,
 } from "viem";
 import {
   useAccount,
@@ -20,8 +26,8 @@ import { useEnsureChain } from "@/hooks/use-ensure-chain";
 import { shortenAddress } from "@/lib/format-utils";
 import * as ballot from "@/lib/l1-voting/later-vote";
 
-import type { PendingStep } from "./pending-step";
 import * as steps from "./pending-step";
+import { type PendingStep, promptBusy } from "./pending-step";
 import type { VoteRun } from "./run-vote";
 import {
   missingStep,
@@ -31,8 +37,23 @@ import {
 } from "./vote-chain";
 import type { ReadyVote } from "./VoteSteps";
 
-const promptBusy =
-  "Another wallet request is in progress. Check it before continuing.";
+const CURVE_ORDER = BigInt(
+  "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+);
+
+/** A wallet's signature in the one form the mirror takes: 65 bytes, a low s, 27 or 28 at the end. */
+function mirrorSignature(value: Hex) {
+  const { r, s, yParity } =
+    size(value) === 64
+      ? compactSignatureToSignature(parseCompactSignature(value))
+      : parseSignature(value);
+  const high = BigInt(s) > CURVE_ORDER / BigInt(2);
+  return serializeSignature({
+    r,
+    s: high ? numberToHex(CURVE_ORDER - BigInt(s), { size: 32 }) : s,
+    yParity: high ? 1 - yParity! : yParity!,
+  });
+}
 
 export function useVoteWallet(chainId: number) {
   const { connector, isConnected } = useAccount();
@@ -212,17 +233,19 @@ export function createVoteWallet(run: VoteRun, chain: VoteChain) {
       () => signer.signTypedData({ ...claim, account: address })
     );
     if (!value) throw new VoteBlockedError(promptBusy);
-    const recovered = await recoverTypedDataAddress({
-      ...claim,
-      signature: value,
-    }).catch(() => null);
+    // Check the bytes that are sent, not the wallet's own form of them.
+    const checked = await (async () => {
+      const signature = mirrorSignature(value);
+      const recovered = await recoverTypedDataAddress({ ...claim, signature });
+      return isAddressEqual(recovered, address) ? signature : null;
+    })().catch(() => null);
     run.assertCurrent();
-    if (!recovered || !isAddressEqual(recovered, address))
+    if (!checked)
       throw new VoteBlockedError(
         "This signature isn't from this address's own key, so Ethereum would reject it. A smart wallet has to pair on Arbitrum One instead, which applies to later proposals, not this one."
       );
     run.setRow("sign", "done");
-    return { assertionHash, value };
+    return { assertionHash, value: checked };
   }
 
   async function sendOnce(

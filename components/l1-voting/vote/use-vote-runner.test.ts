@@ -29,7 +29,7 @@ vi.mock("wagmi/actions", async (importOriginal) => ({
   getWalletClient: () => walletClient(),
 }));
 vi.mock("@/hooks/use-ensure-chain", () => ({
-  useEnsureChain: () => ({ ensure: vi.fn() }),
+  useEnsureChain: () => ({ ensure }),
 }));
 
 type Options = Parameters<typeof useVoteRunner>[0];
@@ -57,6 +57,7 @@ const vote = vi.fn<
 const sign = vi.fn(signer.signTypedData);
 const walletClient = vi.fn(async () => ({ signTypedData: sign }));
 const consent = vi.fn(async () => true);
+const ensure = vi.fn();
 const [lookup, refreshClaim, read, wait] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
 const rpc = { waitForTransactionReceipt: wait, getTransactionReceipt: lookup };
 const client = () => ({ ...rpc }) as unknown as Options["l1"];
@@ -146,10 +147,12 @@ it.each(["consent", "sign"])("rechecks after %s", async (step) => {
   const p = panel({ authorizing: true, address: first });
   const finish = await p.pause(step === "consent" ? consent : sign);
   read.mockResolvedValue(counted);
-  await panel().run();
+  // The same account, so only the newer block can stop the first run.
+  await panel({ address: first }).run();
   await finish();
   expect(sign).toHaveBeenCalledTimes(step === "consent" ? 0 : 1);
   expect(send).not.toHaveBeenCalled();
+  expect(vi.mocked(toast.error).mock.lastCall?.[0]).toContain("newer");
 });
 
 it.each(["vote", "proofs", "claim"])(
