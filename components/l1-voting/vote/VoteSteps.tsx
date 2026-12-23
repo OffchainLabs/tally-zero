@@ -100,8 +100,8 @@ function actionCopy(
     case "address":
       return {
         text: isAddressEqual(ctx.delegate, ctx.voter)
-          ? "Prove that this address votes with its own votes"
-          : `Prove that ${voter} votes for ${delegate}`,
+          ? "Prove that this address votes with its own voting power"
+          : `Prove that ${voter} can vote with ${delegate}'s voting power`,
         cost: plan?.signer
           ? (together
               ? "Sign a free message, then sent with step 1"
