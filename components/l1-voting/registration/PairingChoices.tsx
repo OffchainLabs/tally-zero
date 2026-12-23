@@ -28,6 +28,22 @@ import {
 } from "./use-pairing-draft";
 import type { Registration } from "./use-registration";
 
+/**
+ * Why a typed address can't be used, or null when it can, or when nothing is typed. The zero
+ * address is a choice only for the Ethereum side of a pair, where it removes the address named.
+ */
+export function addressProblem(value: string, zeroAllowed: boolean) {
+  if (value === "") return null;
+  if (!isAddress(value))
+    // 40 hex characters whose mixed case fails the checksum: a typo, or a letter in the wrong case.
+    return isAddress(value, { strict: false })
+      ? "This address doesn't match its checksum. Check it for a typo."
+      : "Enter a full address.";
+  return value === zeroAddress && !zeroAllowed
+    ? "Enter a valid, nonzero address."
+    : null;
+}
+
 export function PairingChoices({
   registration,
 }: {
@@ -60,10 +76,11 @@ export function PairingChoices({
     side === "arbitrum" ? "l1-reg-delegate" : "l1-reg-l1-voter";
   const chooser = (side: Side) => {
     const value = draft.typed.trim();
-    const invalid = value !== "" && !isAddress(value);
+    const problem = addressProblem(value, side === "ethereum");
+    const usable = value !== "" && !problem;
     const submit = () => {
       // While a wallet prompt is open the pair stays the one it was opened for.
-      if (!isAddress(value) || actions.busy) return;
+      if (!usable || actions.busy) return;
       draft.edit({ ...pair, [side]: getAddress(value) });
       draft.closeChoice();
     };
@@ -87,7 +104,7 @@ export function PairingChoices({
             type="text"
             placeholder="0x..."
             value={draft.typed}
-            aria-invalid={invalid}
+            aria-invalid={!!problem}
             onChange={(e) => draft.setTyped(e.target.value)}
             className="min-w-0 flex-1 font-mono text-sm"
             autoFocus
@@ -96,7 +113,7 @@ export function PairingChoices({
             type="submit"
             size="sm"
             data-testid={`${testId}-continue`}
-            disabled={!isAddress(value) || actions.busy}
+            disabled={!usable || actions.busy}
           >
             Continue
           </Button>
@@ -111,15 +128,18 @@ export function PairingChoices({
             </Button>
           )}
         </div>
-        {invalid && (
-          <p className="text-xs text-destructive">Enter a full address.</p>
-        )}
-        {side === "ethereum" && arbitrumIsWallet && !!safe.owners?.length && (
-          <p className="text-xs text-muted-foreground">
-            To remove the Ethereum address this Safe names, enter{" "}
-            <code>{zeroAddress}</code>.
-          </p>
-        )}
+        {problem && <p className="text-xs text-destructive">{problem}</p>}
+        {/* For every contract on Arbitrum One, not only one whose owners were read as a Safe's. */}
+        {side === "ethereum" &&
+          arbitrumIsWallet &&
+          draft.ownArbitrumCode.isSuccess &&
+          !signsWithOwnKey(draft.ownArbitrumCode.data) && (
+            <p className="text-xs text-muted-foreground">
+              To remove the Ethereum address this{" "}
+              {safe.owners?.length ? "Safe" : "contract"} names, enter{" "}
+              <code>{zeroAddress}</code>.
+            </p>
+          )}
       </form>
     );
   };
@@ -260,19 +280,23 @@ export function PairingChoices({
     signsWithOwnKey(draft.ownArbitrumCode.data);
   if (mode === "holder" && arbitrum) {
     const currentVoter = claim.arbitrumNamesNow;
+    // A claim that isn't read yet is not a claim that names nobody.
+    const arbitrumRead =
+      draft.ownArbitrumSide.isSuccess && !claim.arbitrumClaimFailed;
     if (holderSigns)
       add(
         address,
         "This wallet itself",
-        (!currentVoter || isAddressEqual(currentVoter, address)) &&
-          !draft.ownNamesOtherOnEthereum &&
-          !claim.arbitrumClaimFailed
+        arbitrumRead &&
+          draft.ownEthereumSide.isSuccess &&
+          (!currentVoter || isAddressEqual(currentVoter, address)) &&
+          !draft.ownNamesOtherOnEthereum
           ? current
           : undefined,
         { sub: "It votes on Ethereum from itself." }
       );
     else if (!currentVoter && draft.ownArbitrumCode.isSuccess)
-      add(null, "None yet", claim.arbitrumClaimFailed ? undefined : current, {
+      add(null, "None yet", arbitrumRead ? current : undefined, {
         sub: "Its voting power isn't used on Ethereum.",
       });
     // A contract with code on Ethereum too can name its own address there.
@@ -366,16 +390,21 @@ export function PairingChoices({
               <span data-testid="l1-reg-l1-voter" data-value={ethereum!}>
                 {E}
               </span>
-              <button
-                type="button"
-                data-testid="l1-reg-l1-voter-change"
-                title="Let another Ethereum wallet vote with the voting power picked below"
-                className="ml-auto text-xs text-muted-foreground underline"
-                onClick={draft.changeVoter}
-                disabled={actions.busy}
-              >
-                Change
-              </button>
+              {/* A contract only on Ethereum has no voting power of its own for another wallet to
+                  vote with: it picks a source first. */}
+              {(arbitrum || !draft.ethereumOnly) && (
+                <button
+                  type="button"
+                  data-testid="l1-reg-l1-voter-change"
+                  aria-label="Change the Ethereum address"
+                  title="Let another Ethereum wallet vote with the voting power picked below"
+                  className="ml-auto text-xs text-muted-foreground underline"
+                  onClick={draft.changeVoter}
+                  disabled={actions.busy}
+                >
+                  Change
+                </button>
+              )}
             </div>
           </ChoiceRow>
           <ChoiceRow label="Voting power from">
@@ -463,6 +492,11 @@ export function PairingChoices({
                   <button
                     type="button"
                     data-testid={`${testId}-change`}
+                    aria-label={
+                      side === "arbitrum"
+                        ? "Change the Arbitrum One address"
+                        : "Change the Ethereum address"
+                    }
                     className={cn(
                       side === "ethereum" && "ml-auto",
                       "text-xs text-muted-foreground underline"
