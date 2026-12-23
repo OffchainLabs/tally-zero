@@ -46,12 +46,12 @@ export function useVoteRunner(options: VoteRunOptions) {
   const [rows, setRows] = useState<RunRow[]>(() => queuedRows(pending));
   // Shared proofs and claims carry their choice only on the original proposal.
   const storedChoice = (entry: PendingStep | null) =>
-    entry &&
-    !otherClaim(entry) &&
-    (entry.kind === "vote" || entry.proposal === proposal?.toString())
+    entry && (entry.kind === "vote" || entry.proposal === proposal?.toString())
       ? entry.support
       : null;
   const [support, setSupport] = useState(() => storedChoice(pending) ?? 1);
+  // A choice made on this page wins over the one an earlier proof or claim was sent with.
+  const [picked, setPicked] = useState(false);
   const [queuedPlan, setQueuedPlan] = useState<ReadyVote | null>(null);
   const queuedChoice = storedChoice(pending) ?? support;
   const queuedStep =
@@ -130,8 +130,14 @@ export function useVoteRunner(options: VoteRunOptions) {
     const restored = recover();
     setPending(restored);
     const restoredChoice = storedChoice(restored);
-    if (voteKey !== panel.voteKey || restoredChoice !== null)
+    if (voteKey !== panel.voteKey) {
       setSupport(restoredChoice ?? 1);
+      setPicked(false);
+    } else if (
+      restoredChoice !== null &&
+      (!picked || restored?.kind === "vote")
+    )
+      setSupport(restoredChoice);
     setQueuedPlan(null);
     setRows(queuedRows(restored));
     setAuthorized(false);
@@ -240,7 +246,18 @@ export function useVoteRunner(options: VoteRunOptions) {
         : null,
     queued: !!queuedStep,
     support,
-    setSupport,
+    setSupport: (value: number) => {
+      setPicked(true);
+      setSupport(value);
+      // A reload restores the choice from this proposal's stored proof or
+      // claim, so the pick goes there too.
+      if (!pending || pending.kind === "vote" || storedChoice(pending) === null)
+        return;
+      for (const slot of slots(pending)) {
+        if (steps.readPending(slot)?.hash === pending.hash)
+          steps.savePending(slot, { ...pending, support: value });
+      }
+    },
     wrongContractNetwork: !!queues && !!isWrongNetwork,
     pending: !pending?.queued ? pending : null,
     forgetPending: () => {

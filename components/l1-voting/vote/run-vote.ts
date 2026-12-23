@@ -116,7 +116,12 @@ export async function executeVote(run: VoteRun) {
     }
 
     run.assertCurrent();
-    await run.wallet.ensure();
+    try {
+      await run.wallet.ensure();
+    } catch {
+      // useEnsureChain has said why, or the voter declined.
+      throw stopped;
+    }
     const initial = await chain.readFresh();
     if (prior?.kind === "vote" && hasVoted(initial)) {
       settle(prior);
@@ -204,8 +209,11 @@ async function recoverStep(
 ) {
   const { settle, pauseQueue, setRow } = run;
   const { readFresh, blocked, waitForStep } = chain;
-  const listed = async () => {
-    const v = await readFresh();
+  // If the read after a failed step fails too, report the step's own error.
+  const listed = async (failure?: unknown) => {
+    const v = await readFresh().catch((error: unknown) => {
+      throw failure ?? error;
+    });
     if (v.status === "blocked") throw blocked(v);
     if (ballot.voteSteps(v).includes(prior.kind)) return true;
     chain.confirmStep(prior, v.head);
@@ -216,7 +224,7 @@ async function recoverStep(
     setRow(prior.kind, "confirming", prior.hash);
     const receipt = await waitForStep(prior).catch(async (error: unknown) => {
       if (error === stopped || error instanceof TxCancelledError) throw error;
-      if (await listed()) throw error;
+      if (await listed(error)) throw error;
       return null;
     });
     if (receipt) return setRow(prior.kind, "done", receipt.transactionHash);
@@ -290,7 +298,10 @@ async function prepareVote(
         error instanceof VoteBlockedError
       )
         throw error;
-      const again = await readFresh();
+      // If this read fails too, report the failure that led to it.
+      const again = await readFresh().catch(() => {
+        throw error;
+      });
       rememberBlock(again.head);
       if (again.status === "blocked") return again;
       // After a definitive failure, someone else may have proved part of the bundle.
@@ -312,7 +323,7 @@ async function prepareVote(
     if (!authorizing && v.l1Claim?.replaces) {
       run.refreshClaim();
       throw new VoteBlockedError(
-        "The Ethereum voting power source changed. Review the updated pairing before voting. Change it on the registration page."
+        "The Ethereum voting power source changed. Review the updated pairing before voting."
       );
     }
     if (round >= MAX_ROUNDS) throw new VoteBlockedError(missingStep);
