@@ -17,6 +17,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { GovernorBadge } from "@/components/ui/GovernorBadge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
+import { l1VotingChainId } from "@/config/chains";
 import {
   L1_VOTING_GOVERNOR_NAME,
   registerL1VotingGovernor,
@@ -38,6 +39,7 @@ import {
   l1ProposalView,
   snapshotLockExplanation,
 } from "@/lib/l1-proposal";
+import { knownDeployment } from "@/lib/l1-voting/pins";
 import { ProposalNotFoundError } from "@/lib/l1-voting/proposal";
 import { readErrorText } from "@/lib/l1-voting/read-error";
 import {
@@ -100,7 +102,14 @@ export function L1ProposalPage({
         message={DEPLOYMENT_CHECK_FAILED}
       />
     );
-  if (deploymentError)
+  // The pin is a constant, so a link to its governor is known without a request: its page shows
+  // the indexer's text while the contracts are checked, and when they can't be read.
+  const pin = knownDeployment(l1VotingChainId());
+  const isPinned =
+    !!pin &&
+    chainId === pin.l1ChainId &&
+    addressesEqual(governorAddress, pin.governor);
+  if (deploymentError && !isPinned)
     return (
       <div className="space-y-3">
         <ProposalPageError
@@ -113,7 +122,7 @@ export function L1ProposalPage({
       </div>
     );
   // Only null means there is no pin. A paused initial read still has undefined data.
-  if (deployment === undefined) return <ProposalPageSkeleton />;
+  if (deployment === undefined && !isPinned) return <ProposalPageSkeleton />;
   if (
     deployment &&
     (chainId !== deployment.l1ChainId ||
@@ -132,6 +141,8 @@ export function L1ProposalPage({
       governorAddress={governorAddress}
       chainId={chainId}
       deployment={deployment}
+      deploymentError={deploymentError}
+      retryDeployment={() => void refetchDeployment()}
     />
   );
 }
@@ -141,11 +152,16 @@ function L1ProposalPageBody({
   governorAddress,
   chainId,
   deployment,
+  deploymentError,
+  retryDeployment,
 }: {
   proposalId: string;
   governorAddress: string;
   chainId: number;
-  deployment: PinnedDeployment | null;
+  /** Undefined until the pinned contracts are checked; voting waits for that, the text doesn't. */
+  deployment: PinnedDeployment | null | undefined;
+  deploymentError: Error | null;
+  retryDeployment: () => void;
 }) {
   // Address-only lookups downstream (badges, governor type) need to know it.
   registerL1VotingGovernor(governorAddress, chainId);
@@ -176,12 +192,16 @@ function L1ProposalPageBody({
     deployment,
     waitForHint ? undefined : (entry?.createdAtBlock ?? null)
   );
+  // The content check needs the contracts checked first, so a failure of either leaves the
+  // proposal unconfirmed, and Try again repeats the one that failed.
+  const checkError = deploymentError ?? verification.error;
+  const retryCheck = deploymentError
+    ? retryDeployment
+    : () => void verification.refetch();
   // No check runs without a pinned deployment.
-  const checking = !!deployment && verification.isPending;
+  const checking = deployment !== null && !checkError && verification.isPending;
   // The range advice below reads the full message; what the page prints is the short form.
-  const verifyError = verification.isError
-    ? readErrorText(verification.error)
-    : null;
+  const verifyError = checkError ? readErrorText(checkError) : null;
 
   // Without the indexer the page still stands on Ethereum alone (see l1ProposalView), and the
   // vote panel uses the indexer only to suggest delegates, so a delegate can vote while it is down.
@@ -197,17 +217,14 @@ function L1ProposalPageBody({
     if (waitForHint || checking) return <ProposalPageSkeleton />;
     // Only a scan that found no event means not found; a failed read can be tried again, also
     // while the indexer is down, since the page can stand on Ethereum alone.
-    if (
-      verification.isError &&
-      !(verification.error instanceof ProposalNotFoundError)
-    )
+    if (checkError && !(checkError instanceof ProposalNotFoundError))
       return (
         <div className="space-y-3">
           <ProposalPageError
             title="Failed to load proposal"
             message={`Couldn't read this proposal from Ethereum: ${verifyError}`}
           />
-          <Button variant="outline" onClick={() => void verification.refetch()}>
+          <Button variant="outline" onClick={retryCheck}>
             Try again
           </Button>
         </div>
@@ -284,9 +301,7 @@ function L1ProposalPageBody({
               className="text-sm text-amber-700 dark:text-amber-400"
             >
               The indexer is unreachable, so this proposal is shown from
-              Ethereum alone; tallies, voters and stages are unavailable. Voting
-              still works: the vote panel reads Ethereum and Arbitrum One
-              directly.
+              Ethereum alone; tallies, voters and stages are unavailable.
             </p>
           ) : !entry && !isLoading ? (
             <p
@@ -307,13 +322,15 @@ function L1ProposalPageBody({
               what a vote here is cast on.
             </p>
           ) : null}
-          {verification.isError ? (
+          {checkError ? (
             <p
               data-testid="l1-proposal-unverified"
               className="text-sm text-destructive"
             >
               Could not confirm this proposal on Ethereum: {verifyError}
-              {isDevMode && isLogRangeCap(verification.error) ? (
+              {isDevMode &&
+              verification.error &&
+              isLogRangeCap(verification.error) ? (
                 <span className="block text-muted-foreground">
                   If your Ethereum RPC limits log ranges, lower the L1 block
                   range in RPC settings.
@@ -322,11 +339,8 @@ function L1ProposalPageBody({
             </p>
           ) : null}
           {/* A failed check stays failed for the session, and voting with it, until checked again. */}
-          {verification.isError ? (
-            <Button
-              variant="outline"
-              onClick={() => void verification.refetch()}
-            >
+          {checkError ? (
+            <Button variant="outline" onClick={retryCheck}>
               Try again
             </Button>
           ) : null}
@@ -335,13 +349,16 @@ function L1ProposalPageBody({
 
       <div className="grid md:grid-cols-3 gap-6">
         <div className="space-y-6 min-w-0">
-          <L1VotingStatus
-            chainId={chainId}
-            snapshotBlock={view.snapshotBlock}
-            snapshotLocked={view.snapshotLocked}
-            deadlineBlock={onChain.deadlineBlock}
-            currentBlock={currentBlock}
-          />
+          {/* Canceled before a first vote, a proposal has no snapshot or deadline to describe. */}
+          {display.state === "Canceled" && !view.snapshotLocked ? null : (
+            <L1VotingStatus
+              chainId={chainId}
+              snapshotBlock={view.snapshotBlock}
+              snapshotLocked={view.snapshotLocked}
+              deadlineBlock={onChain.deadlineBlock}
+              currentBlock={currentBlock}
+            />
+          )}
           <L1Tallies voteSummary={voteSummary} quorum={view.quorum} />
           <L1VotePanel
             proposalId={proposalId}
@@ -437,7 +454,7 @@ function L1VotingStatus({
 }: {
   chainId: number;
   snapshotBlock: number;
-  snapshotLocked: boolean;
+  snapshotLocked: boolean | null;
   deadlineBlock: number | undefined;
   currentBlock: number | null;
 }) {
@@ -445,23 +462,33 @@ function L1VotingStatus({
     deadlineBlock !== undefined && deadlineBlock > 0 && currentBlock !== null
       ? getL1VotingDeadline(deadlineBlock, currentBlock, chainId)
       : null;
+  // The first vote locks the snapshot, so past the deadline it can't lock any more.
+  const neverLocked = snapshotLocked === false && !!deadline?.hasEnded;
 
   return (
     <div className="glass rounded-2xl border border-white/40 dark:border-white/10 p-4 space-y-3 text-sm">
       <div data-testid="l1-snapshot">
-        {snapshotLocked ? (
+        {snapshotLocked === null ? (
+          <p className="text-muted-foreground">Reading the snapshot...</p>
+        ) : snapshotLocked ? (
           <p className="font-medium">
             Snapshot locked at L1 block{" "}
             <BlockNumber block={snapshotBlock} chainId={chainId} />
           </p>
         ) : (
-          <p className="font-medium">Snapshot not locked yet</p>
+          <p className="font-medium">
+            {neverLocked ? "Snapshot never locked" : "Snapshot not locked yet"}
+          </p>
         )}
-        <p className="text-xs text-muted-foreground mt-1">
-          {snapshotLocked
-            ? snapshotLockExplanation(chainId)
-            : "Votes open once the snapshot is locked against a confirmed Arbitrum assertion."}
-        </p>
+        {snapshotLocked !== null && (
+          <p className="text-xs text-muted-foreground mt-1">
+            {snapshotLocked
+              ? snapshotLockExplanation(chainId)
+              : neverLocked
+                ? "Voting ended without a first vote, so no votes count."
+                : "Votes open once the snapshot is locked against a confirmed Arbitrum assertion."}
+          </p>
+        )}
       </div>
 
       <div data-testid="l1-deadline">

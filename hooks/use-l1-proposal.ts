@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { useBlockNumber, useReadContracts } from "wagmi";
 
 import { L1ArbitrumGovernorAbi } from "@/data/abis/L1ArbitrumGovernorAbi";
@@ -103,7 +103,17 @@ export function useL1Proposal({
         chainId,
       },
     ],
-    query: { enabled: id !== null, refetchInterval: REFRESH_INTERVAL_MS },
+    query: {
+      enabled: id !== null,
+      refetchInterval: REFRESH_INTERVAL_MS,
+      // The four reads travel as one request. When it fails, each comes back failed and the
+      // last answers stay, as they do for a read that throws.
+      structuralSharing: (before, after) =>
+        before !== undefined &&
+        (after as { status: string }[]).every((r) => r.status === "failure")
+          ? before
+          : replaceEqualDeep(before, after),
+    },
   });
 
   const { data: blockNumber } = useBlockNumber({
@@ -113,7 +123,7 @@ export function useL1Proposal({
 
   const onChain = useMemo<L1ProposalOnChain>(() => {
     const [state, snapshot, deadline, locked] = reads.data ?? [];
-    return {
+    const answers = {
       state: state?.status === "success" ? Number(state.result) : undefined,
       snapshotBlock:
         snapshot?.status === "success" ? Number(snapshot.result) : undefined,
@@ -122,16 +132,35 @@ export function useL1Proposal({
       snapshotLocked:
         locked?.status === "success" ? Boolean(locked.result) : undefined,
     };
-  }, [reads.data]);
+    // Kept answers can be older than the head block. Pending or Active past the deadline shows
+    // they are: voting may have ended or been extended since, and only a lock still holds.
+    const outOfDate =
+      (answers.state === 0 || answers.state === 1) &&
+      answers.deadlineBlock !== undefined &&
+      blockNumber !== undefined &&
+      Number(blockNumber) > answers.deadlineBlock;
+    if (!outOfDate) return answers;
+    return answers.snapshotLocked
+      ? { snapshotBlock: answers.snapshotBlock, snapshotLocked: true }
+      : {};
+  }, [reads.data, blockNumber]);
 
-  const error = entryQuery.error ?? summaryQuery.error;
+  // A request that never had an answer goes back to pending, without its error, each time it is
+  // asked again. Until the entry has an answer, its last failure stands.
+  const [lastFailure, setLastFailure] = useState<Error | null>(null);
+  if (entryQuery.error && entryQuery.error !== lastFailure)
+    setLastFailure(entryQuery.error);
+  const entryError =
+    entryQuery.error ?? (entryQuery.data === undefined ? lastFailure : null);
+  const error = entryError ?? summaryQuery.error;
 
   return {
     entry: entryQuery.data ?? null,
     voteSummary: summaryQuery.data ?? null,
     onChain,
     currentBlock: blockNumber === undefined ? null : Number(blockNumber),
-    isLoading: entryQuery.isPending,
+    // Asking again after a failure is not loading.
+    isLoading: entryQuery.isPending && !entryError,
     error: error ? getErrorMessage(error) : null,
   };
 }

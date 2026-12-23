@@ -62,6 +62,12 @@ export function useVerifiedProposal(
     createdBlockHint > 0
       ? createdBlockHint
       : null;
+  const verifiedBefore = () =>
+    queryClient
+      .getQueriesData<ProposalVerification>({
+        queryKey: ["l1-voting", "verified-proposal", chainId, proposalId],
+      })
+      .find(([, data]) => data !== undefined)?.[1];
   return useQuery({
     queryKey: [
       "l1-voting",
@@ -69,7 +75,9 @@ export function useVerifiedProposal(
       chainId,
       proposalId,
       l1ChunkSize,
-      hint,
+      // Waiting for the entry has its own key. Under "no block" it would leave an empty query
+      // that a verified proposal returns to, without its data, when the indexer loses the entry.
+      createdBlockHint === undefined ? "waiting" : hint,
     ],
     queryFn: async ({ signal, queryKey }): Promise<ProposalVerification> => {
       // The query records each failed attempt before it runs the next one.
@@ -90,12 +98,9 @@ export function useVerifiedProposal(
     },
     // A verified result holds whatever the hint or range, so a new hint or range for the same
     // proposal starts from it instead of checking again. The key prefix keeps proposals apart.
-    initialData: () =>
-      queryClient
-        .getQueriesData<ProposalVerification>({
-          queryKey: ["l1-voting", "verified-proposal", chainId, proposalId],
-        })
-        .find(([, data]) => data !== undefined)?.[1],
+    initialData: verifiedBefore,
+    // A query already left empty takes initialData only after a render: this covers that render.
+    placeholderData: verifiedBefore,
     enabled:
       !!l1 && !!deployment && isHydrated && createdBlockHint !== undefined,
     staleTime: Infinity,

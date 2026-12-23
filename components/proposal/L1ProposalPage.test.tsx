@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   verification: null as unknown,
   deployment: null as unknown,
   searchParams: new URLSearchParams(),
+  knownDeployment: vi.fn(),
   useL1Proposal: vi.fn(),
   useProposalById: vi.fn(),
   useQuery: vi.fn(),
@@ -61,6 +62,10 @@ vi.mock("@/components/l1-voting/L1VotePanel", () => ({
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: () => mocks.deployment,
   useVerifiedProposal: () => mocks.verification,
+}));
+vi.mock("@/lib/l1-voting/pins", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/l1-voting/pins")>()),
+  knownDeployment: mocks.knownDeployment,
 }));
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -116,6 +121,7 @@ function renderPage(govId = LOCAL_GOV_ID, params: Record<string, string> = {}) {
 describe("ProposalPage for an L1 voting proposal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.knownDeployment.mockReturnValue(undefined);
     mocks.useL1Proposal.mockReturnValue(l1Proposal());
     mocks.deployment = {
       data: { governor: L1_GOVERNOR, l1ChainId: 1337 },
@@ -175,6 +181,59 @@ describe("ProposalPage for an L1 voting proposal", () => {
     );
     const html = renderPage();
     expect(html).toContain("Snapshot not locked yet");
+  });
+
+  it("says the snapshot never locked once voting has ended without a first vote", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        onChain: { state: 3, snapshotLocked: false, deadlineBlock: 250 },
+      })
+    );
+    const html = renderPage();
+    expect(html).toContain("Snapshot never locked");
+    expect(html).toContain(
+      "Voting ended without a first vote, so no votes count."
+    );
+    expect(html).not.toContain("Votes open once");
+  });
+
+  it("shows no snapshot or deadline for a canceled proposal", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        onChain: { state: 2, snapshotLocked: false, deadlineBlock: 400 },
+      })
+    );
+    const html = renderPage();
+    expect(html).toContain('data-state="CANCELED"');
+    expect(html).not.toContain('data-testid="l1-snapshot"');
+    expect(html).not.toContain('data-testid="l1-deadline"');
+  });
+
+  it("keeps the snapshot and the deadline of a proposal canceled after its vote", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({
+        onChain: {
+          state: 2,
+          snapshotBlock: 150,
+          snapshotLocked: true,
+          deadlineBlock: 250,
+        },
+      })
+    );
+    const html = renderPage();
+    expect(html).toContain('data-state="CANCELED"');
+    expect(html).toContain("Snapshot locked at L1 block");
+    expect(html).toContain("Voting ended at L1 block");
+  });
+
+  it("says it is reading the snapshot until the governor or the indexer says whether it is locked", () => {
+    mocks.useL1Proposal.mockReturnValue(
+      l1Proposal({ entry: null, onChain: {} })
+    );
+    const html = renderPage();
+    expect(html).toContain("Reading the snapshot...");
+    expect(html).not.toContain("not locked yet");
+    expect(html).not.toContain("Votes open once");
   });
 
   it("gives the deadline in L1 blocks with 1s blocks locally", () => {

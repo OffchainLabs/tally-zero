@@ -148,4 +148,25 @@ describe("l1ProposalView", () => {
   it("is nothing when neither source knows the proposal", () => {
     expect(view({ entry: null, verified: undefined })).toBeNull();
   });
+
+  it.each([
+    ["unknown without an entry", null, undefined, null],
+    [
+      "unknown with an entry that has no value",
+      { ...entry, snapshotLocked: null },
+      undefined,
+      null,
+    ],
+    [
+      "the indexer's until the read arrives",
+      { ...entry, snapshotLocked: false },
+      undefined,
+      false,
+    ],
+    ["the governor's once it is read", entry, false, false],
+  ])("the snapshot lock is %s", (_, entry, read, snapshotLocked) => {
+    expect(
+      view({ entry, onChain: { snapshotLocked: read } })!.snapshotLocked
+    ).toBe(snapshotLocked);
+  });
 });
