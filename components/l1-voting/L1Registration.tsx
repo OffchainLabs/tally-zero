@@ -78,7 +78,9 @@ export function L1Registration() {
     );
   }
 
-  if (!isConnected)
+  // While another wallet is asked to connect, wagmi reports isConnected false and keeps the
+  // address: the page stays on that wallet, with the pair it has.
+  if (!isConnected && !address)
     return (
       <Card variant="glass">
         <CardHeader className="pb-3">
@@ -170,6 +172,13 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
   const { bySignature } = draft.plan;
 
   const { removed, rows, left, nothingToDo } = registrationSteps(registration);
+  // A wallet going back to its own voting power has a row only for a side it still has to send. A
+  // side that already names the wallet itself is a step done, though it has no row.
+  const ownStepDone =
+    draft.plan.sameWallet &&
+    [pairing?.arbitrumNames, pairing?.ethereumNames].some(
+      (named) => !!named && isAddressEqual(named, draft.address)
+    );
   // In holder mode a failed Arbitrum One claim read is also the pairing's error: say it once.
   const arbitrumClaimError = mode === "holder" && claim.arbitrumClaimFailed;
   // A failed read of the wallet's own claims or code replaces the pairing panel. Under the
@@ -215,6 +224,16 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             )}
             <AddressFormatToggle className="only:ml-auto" />
           </div>
+          {draft.linkUnreadable && (
+            <p
+              role="alert"
+              className="text-sm text-destructive"
+              data-testid="l1-reg-link-unreadable"
+            >
+              This link has an address that could not be read, so it was not
+              used. Ask for the link again.
+            </p>
+          )}
           {showLinked && (
             <div
               data-testid="l1-reg-from-link"
@@ -334,7 +353,10 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               !removed && (
                 <StatusBadge
                   status={badgeStatus}
-                  notStarted={left === 2 || (bySignature && left > 0)}
+                  notStarted={
+                    (left === rows.length && !ownStepDone) ||
+                    (bySignature && left > 0)
+                  }
                 />
               )
             )}
@@ -363,21 +385,20 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
               <p className="text-xs text-muted-foreground">
                 {pairing?.arbitrumNames && !pairing.arbitrumSideOk && (
                   <>
-                    Arbitrum One currently names{" "}
+                    On Arbitrum One, {A} names{" "}
                     <AddressName
                       address={pairing.arbitrumNames}
                       on="ethereum"
                       full
-                    />
-                    . This signature counts only if it is recorded on Ethereum
-                    first.{" "}
+                    />{" "}
+                    today, so the signature counts only if it is recorded on
+                    Ethereum first.{" "}
                   </>
                 )}
-                Only the first authorization recorded on Ethereum for a snapshot
-                counts. A signature recorded on Ethereum lets {E} vote on every
-                proposal that uses the same Arbitrum One snapshot. Anyone can
-                submit the signature. It has no expiry, and the voting wallet
-                cannot be changed for that snapshot once it is recorded.
+                The signature lets {E} vote on every proposal that uses the same
+                Arbitrum One snapshot. Anyone can submit it. It has no expiry,
+                and the voting wallet cannot be changed for that snapshot once
+                it is recorded.
               </p>
             </div>
           )}
@@ -510,8 +531,9 @@ export function PairingFlow({ deployment }: { deployment: PinnedDeployment }) {
             One.
           </li>
           <li>
-            It doesn&apos;t matter which network your wallet is on now. Each
-            step switches it when needed.
+            A personal wallet can be on either network: each step switches it
+            when needed. A Safe or other contract wallet connects on the network
+            of each step.
           </li>
         </ul>
       </details>

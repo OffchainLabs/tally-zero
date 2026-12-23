@@ -1,6 +1,6 @@
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { getAddress, isAddress, isAddressEqual, zeroAddress } from "viem";
+import { getAddress, isAddressEqual, zeroAddress } from "viem";
 
 import { chainName } from "@/components/l1-voting/ChainLogo";
 import { Button } from "@/components/ui/Button";
@@ -9,7 +9,7 @@ import { useAddressFormat } from "@/lib/address-format";
 import { signsWithOwnKey } from "@/lib/l1-voting/pairing";
 import { cn } from "@/lib/utils";
 
-import { PairingChoices } from "./PairingChoices";
+import { addressProblem, PairingChoices } from "./PairingChoices";
 import { PairingSummary } from "./PairingSummary";
 import { registrationPowerSummary } from "./PowerSummary";
 import { SafeRegistrationTiming } from "./StepInfo";
@@ -71,6 +71,9 @@ export function PairingPanel({ registration }: { registration: Registration }) {
   const open =
     !!draft.choosing ||
     (expanded ?? (!guided && (!checking || registration.mode === "other")));
+  // Once open, it stays open while a newly picked pair is read: closing it would take the picked
+  // row, and the keyboard focus on it, off the page.
+  if (open && expanded === null) setExpanded(true);
   const { current, afterThis } = registrationPowerSummary(registration, format);
 
   return (
@@ -233,8 +236,8 @@ function SafeAddress({
   const { draft, pair, actions } = registration;
   const [input, setInput] = useState("");
   const value = input.trim();
-  const candidate =
-    isAddress(value) && value !== zeroAddress ? getAddress(value) : null;
+  const problem = addressProblem(value, false);
+  const candidate = value && !problem ? getAddress(value) : null;
   const owners = useSafeOwners(
     side === "ethereum" ? draft.l1 : draft.l2,
     side,
@@ -250,8 +253,8 @@ function SafeAddress({
         <SafeRegistrationTiming />
         <p className="mt-1 text-sm text-muted-foreground">
           {side === "arbitrum"
-            ? "Choose the Arbitrum One Safe whose voting power this Ethereum Safe will use. Its signers must approve the pairing on Arbitrum One."
-            : "This Arbitrum One Safe supplies the voting power. Choose the Ethereum Safe that will cast the votes."}
+            ? "Choose the Arbitrum One Safe whose voting power this Ethereum Safe will use. Its signers must approve the pairing on Arbitrum One. For any other Arbitrum One address, open Advanced."
+            : "Choose the Ethereum Safe that casts this Safe's votes. For any other Ethereum wallet, open Advanced."}
         </p>
         <p className="mt-2 break-all font-mono text-xs">
           {side === "ethereum" ? "Arbitrum One" : "Ethereum"} Safe ·{" "}
@@ -288,8 +291,8 @@ function SafeAddress({
           />
         </label>
         <div className="text-xs text-muted-foreground" role="status">
-          {value && !candidate ? (
-            "Enter a valid, nonzero address."
+          {problem ? (
+            problem
           ) : owners.isLoading ? (
             "Checking the Safe…"
           ) : owners.isError ? (
