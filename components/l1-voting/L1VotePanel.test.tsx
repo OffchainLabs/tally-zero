@@ -3300,18 +3300,33 @@ describe("a contract wallet (Safe) on Ethereum", () => {
     expect(sends()).toHaveLength(0);
   });
 
-  it("can't sign for itself, so it's sent to pair on Arbitrum One", async () => {
+  it("can't sign or pair itself, so it's sent to choose a voting power source", async () => {
+    ethereumContract(VOTER);
     renderPanel();
     const notice = await findVoteElement("contract-cant-sign");
-    expect(notice.textContent).toMatch(/contract on Ethereum/);
-    expect(voteText("power")).toBe("1K ARB");
-    expect(notice.textContent).toMatch(
-      /A pairing takes about 7 days to count on Ethereum, so it applies to later proposals, not this one\./
+    expect(notice.textContent).toBe(
+      "This address can't sign for itselfIt's a contract that exists only on Ethereum, so it can't sign and can't pair itself on Arbitrum One. To vote, choose another voting power source. A personal wallet can sign for this address on this proposal, unless another Ethereum address is already recorded for that wallet's voting power. A Safe or other contract has to name this address on Arbitrum One, which counts for this proposal only if Ethereum confirmed it before the first vote. A pairing made now takes about 7 days to count on Ethereum, so it applies to later proposals.Choose a voting power source"
     );
+    expect(voteText("power")).toBe("1K ARB");
+    // No pair in the link: the registration page refuses this address on the Arbitrum One side.
     expect(
-      within(notice).getByText("Pair on Arbitrum One").getAttribute("href")
-    ).toBe(`/delegates/l1-registration?arbitrum=${VOTER}&ethereum=${VOTER}`);
+      within(notice)
+        .getByText("Choose a voting power source")
+        .getAttribute("href")
+    ).toBe("/delegates/l1-registration");
     expect(queryVoteElement("submit")).toBeNull();
+  });
+
+  it("can't sign for the wallet in a signing link, so it gets no signing steps and no tick box", async () => {
+    ethereumContract(VOTER);
+    openSigningLink(OTHER_ACCOUNT, VOTER);
+    renderPanel();
+    expect(await findVoteText("contract-cant-sign")).toBe(
+      "This address can't sign for 0x0000...00b2It's a contract that exists only on Ethereum, so it can't sign and can't pair itself on Arbitrum One. To vote, 0x0000...00b2 has to choose another voting power source."
+    );
+    for (const id of ["signing-steps", "authorize-confirm", "submit"])
+      expect(queryVoteElement(id)).toBeNull();
+    expect(voteElement("authorize-cancel")).toBeTruthy();
   });
 
   it("says it can't sign for itself before asking it to connect on Ethereum", async () => {
@@ -3433,13 +3448,13 @@ describe("an EIP-7702 account, delegated code on both chains", () => {
     mocks.l2Code.mockResolvedValue(DELEGATED);
   });
 
-  it("says before the first vote that it signs when it votes", async () => {
+  it("says before the first vote what it will sign and send", async () => {
     chain.blocker = { code: "NOT_STARTED", snapshotBlock: BigInt(200) };
     renderPanel();
     const readiness = await findVoteElement("readiness");
     expect(readiness.getAttribute("data-tone")).toBe("ok");
     expect(readiness.textContent).toBe(
-      "Ready: this address signs a free message when you vote. Nothing to do before then."
+      "Ready. When voting opens, this address signs a free message and sends up to 3 Ethereum transactions, so keep some ETH on Ethereum."
     );
   });
 
@@ -3606,7 +3621,7 @@ describe("reviewing a vote before wallet prompts", () => {
     await waitFor(() =>
       expect(voteText("readiness")).toMatch(/Choose a voting power source/)
     );
-    expect(voteText("readiness")).not.toMatch(/Ready:/);
+    expect(voteText("readiness")).not.toMatch(/Ready\./);
   });
 
   it("reconnects a contract on Ethereum instead of requesting a chain switch", async () => {
