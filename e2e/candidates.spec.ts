@@ -1,83 +1,94 @@
+import type { CandidateProfileVersion } from "@/lib/siwe/types";
+
 import { expect, test } from "./fixtures/test";
 import { DEV_WALLETS } from "./fixtures/wallets";
 
-// Covers GET /api/elections, GET/PUT /api/me/candidate-profile/:electionId, and
-// the public GET /api/elections/:id/candidate-profiles/:address.
-//
-// Candidate profiles are per-election, so every write needs an election that has
-// actually been indexed. The testnode bakes no election fixture (the indexer only
-// ever writes phase CONTENDER_SUBMISSION, so a synthetic completed election would
-// misreport itself; see the plan's dropped items), which means these tests skip
-// on a bare stack rather than passing vacuously. Writes are also refused unless
-// the address is a contender during Contender Submission, so the save test skips
-// when the editor reports a write block.
 const EDITOR_PATH = "/security-council/candidate";
 
 test.describe("candidate profiles", () => {
   test("shows the empty state when no election is indexed", async ({
     signedInPage,
   }) => {
-    const page = await signedInPage("candidates", EDITOR_PATH);
-    const res = await page.request.get("/api/governance-indexer/api/elections");
-    const { elections } = (await res.json()) as { elections: unknown[] };
-
-    test.skip(
-      elections.length > 0,
-      "an election is indexed, so the empty state is not the case under test"
+    // The testnode already has an election. Override only the list for this UI case.
+    const page = await signedInPage("candidates", "about:blank");
+    await page.route("/api/governance-indexer/api/elections", (route) =>
+      route.fulfill({ json: { elections: [] } })
     );
+    await page.goto(EDITOR_PATH);
 
     await expect(
       page.getByText(/No elections have been indexed yet/)
     ).toBeVisible();
+    await expect(page.getByTestId("candidate-save")).toHaveCount(0);
   });
 
-  test.describe("with an indexed election", () => {
-    test("saves a version and publishes it to the contender page", async ({
-      signedInPage,
-    }) => {
-      const page = await signedInPage("candidates", EDITOR_PATH);
-      const res = await page.request.get(
-        "/api/governance-indexer/api/elections"
-      );
-      const { elections } = (await res.json()) as { elections: unknown[] };
+  test("keeps a non-contender's profile read-only", async ({
+    signedInPage,
+  }) => {
+    const page = await signedInPage("noVotingPower", EDITOR_PATH);
+    await expect(page.getByTestId("candidate-blocked")).toContainText(
+      "This address is not a contender in this election."
+    );
+    await expect(page.getByTestId("candidate-name")).toBeDisabled();
+    await expect(page.getByTestId("candidate-save")).toBeDisabled();
+  });
 
-      test.skip(
-        elections.length === 0,
-        "needs an election indexed on the local stack"
-      );
+  test("a late nominee can save a version that anonymous readers can see", async ({
+    signedInPage,
+    page,
+  }) => {
+    // The fixture adds a late nominee, who can write after submission closes.
+    const editor = await signedInPage("candidates", EDITOR_PATH);
+    const nameInput = editor.getByTestId("candidate-name");
+    await expect(
+      nameInput,
+      "Seed the test election with e2e/fixtures/late-nominee.sql before running"
+    ).toBeEditable();
+    const name = `E2E Candidate ${Date.now()}`;
+    await nameInput.fill(name);
+    await editor.getByTestId("candidate-country").fill("Portugal");
+    await editor.getByTestId("candidate-twitter").fill("e2e_candidate");
+    await editor
+      .getByTestId("candidate-skills")
+      .fill("Solidity, Incident response");
+    await editor.getByTestId("candidate-motivation").fill("Motivated by e2e.");
 
-      await expect(page.getByTestId("candidate-name")).toBeVisible();
-      test.skip(
-        await page.getByTestId("candidate-blocked").isVisible(),
-        "the signed-in address cannot write a profile for the indexed election"
-      );
-
-      const name = `E2E Candidate ${Date.now()}`;
-      await page.getByTestId("candidate-name").fill(name);
-      await page.getByTestId("candidate-country").fill("Portugal");
-      // Stored as a bare handle; the contender page turns it into a URL.
-      await page.getByTestId("candidate-twitter").fill("e2e_candidate");
-      await page
-        .getByTestId("candidate-skills")
-        .fill("Solidity, Incident response");
-      await page.getByTestId("candidate-motivation").fill("Motivated by e2e.");
-
-      await page.getByTestId("candidate-save").click();
-      // Writes are append-only, so the toast names the version it minted.
-      await expect(page.getByText(/Saved as version \d+/)).toBeVisible();
-
-      // A reload re-reads it from the indexer rather than local state.
-      await page.reload();
-      await expect(page.getByTestId("candidate-name")).toHaveValue(name);
-
-      // And it reaches the public contender page, where it is labelled as
-      // self-published because this address is not in the candidate registry.
-      await page.goto(
-        `/security-council/contender/${DEV_WALLETS.candidates.address}`
-      );
-      await expect(page.getByTestId("candidate-unverified")).toBeVisible();
-      await expect(page.getByText(name)).toBeVisible();
-      await expect(page.getByText("Incident response")).toBeVisible();
+    await expect(editor.getByTestId("candidate-save")).toBeEnabled();
+    const [response] = await Promise.all([
+      editor.waitForResponse(
+        (res) =>
+          res.request().method() === "PUT" &&
+          res
+            .url()
+            .includes("/api/governance-indexer/api/me/candidate-profile/")
+      ),
+      editor.getByTestId("candidate-save").click(),
+    ]);
+    expect(response.status()).toBe(200);
+    const saved = (await response.json()) as CandidateProfileVersion;
+    expect(saved).toMatchObject({
+      name,
+      twitter: "e2e_candidate",
+      skills: ["Solidity", "Incident response"],
     });
+    expect(saved.version).toBeGreaterThan(0);
+    await expect(
+      editor.getByText(`Saved as version ${saved.version}.`)
+    ).toBeVisible();
+
+    await editor.reload();
+    await expect(nameInput).toHaveValue(name);
+
+    // The plain page fixture has no author session. The nominee is absent
+    // from the separate Tally registry, so their profile is self-published.
+    await page.goto(
+      `/security-council/contender/${DEV_WALLETS.candidates.address}`
+    );
+    await expect(page.getByTestId("candidate-unverified")).toBeVisible();
+    await expect(page.getByText(name, { exact: true })).toBeVisible();
+    await expect(page.getByText("Incident response")).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Twitter", exact: true })
+    ).toHaveAttribute("href", "https://x.com/e2e_candidate");
   });
 });
