@@ -7,8 +7,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { zeroAddress } from "viem";
+import { encodeFunctionData, encodeFunctionResult, zeroAddress } from "viem";
 import { describe, expect, it } from "vitest";
+
+import { SAFE_ABI } from "@/lib/l1-voting/safe";
 
 import {
   addr,
@@ -44,6 +46,57 @@ import {
 } from "./L1Registration.fixtures";
 
 describe("pairing states", () => {
+  it.each([
+    [
+      "Arbitrum One",
+      "Ethereum wallet",
+      SAFE,
+      "Choose the Ethereum Safe that casts this Safe's votes. For any other Ethereum wallet, open Advanced.",
+    ],
+    [
+      "Ethereum",
+      "Arbitrum One address",
+      OTHER,
+      "Choose the Arbitrum One Safe whose voting power this Ethereum Safe will use. Its signers must approve the pairing on Arbitrum One. For any other Arbitrum One address, open Advanced.",
+    ],
+  ])(
+    "tells a Safe on %s that Advanced takes any other %s",
+    async (_, __, safe, text) => {
+      chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+      chain.ethereumCode.set(OTHER.toLowerCase(), "0x6080");
+      chain.owners.set(OTHER.toLowerCase(), [BOB]);
+      connect(safe);
+      renderPage();
+      const form = await findRegElement("safe-setup");
+      expect(within(form).getByText(text)).toBeTruthy();
+    }
+  );
+
+  it.each([
+    ["a partial address", "0x1234", "Enter a full address."],
+    [
+      "a full address with one letter in the wrong case",
+      SAFE.replace("5A", "5a"),
+      "This address doesn't match its checksum. Check it for a typo.",
+    ],
+    ["the zero address", zeroAddress, "Enter a valid, nonzero address."],
+  ])("tells a Safe's form what is wrong with %s", async (_, typed, problem) => {
+    chain.ethereumCode.set(SAFE.toLowerCase(), "0x");
+    connect(SAFE);
+    renderPage();
+    const form = await findRegElement("safe-setup");
+    fireEvent.change(
+      within(form).getByRole("textbox", { name: "Ethereum Safe address" }),
+      { target: { value: typed } }
+    );
+    expect(within(form).getByText(problem)).toBeTruthy();
+    expect(
+      within(form)
+        .getByRole("button", { name: "Review pairing" })
+        .hasAttribute("disabled")
+    ).toBe(true);
+  });
+
   it.each(["Ethereum", "Arbitrum One"])(
     "keeps a contract only on %s in its deployed role",
     async (network) => {
@@ -108,7 +161,7 @@ describe("pairing states", () => {
     renderPage();
     expect(await status()).toBe("same");
     expect(regText("nothing")).toBe(
-      "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim. The claim is also required before proposing."
+      "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim."
     );
     expect(queryRegElement("step-arbitrum")).toBeNull();
     expect(queryRegElement("step-ethereum")).toBeNull();
@@ -132,9 +185,28 @@ describe("pairing states", () => {
     ]);
     expect(queryRegElement("power-bar")).toBeNull();
     expect(regText("how")).toMatch(
-      /It doesn't matter which network your wallet is on now\. Each step switches it when needed\./
+      /A personal wallet can be on either network: each step switches it when needed\. A Safe or other contract wallet connects on the network of each step\./
     );
   });
+
+  it.each([
+    ["finished", ALICE, VOTER, ALICE, "paired"],
+    ["half done", ALICE, VOTER, zeroAddress, "half"],
+    ["half done, from a Safe", SAFE, VOTER, zeroAddress, "half"],
+    ["with itself", ALICE, ALICE, zeroAddress, "same"],
+  ] as const)(
+    "opens a wallet that also names itself on Ethereum on its Arbitrum One pairing (%s)",
+    async (_, wallet, voter, voterNames, expected) => {
+      connect(wallet);
+      chain.l1.set(voter.toLowerCase(), voterNames);
+      chain.l1.set(wallet.toLowerCase(), wallet);
+      chain.l2.set(wallet.toLowerCase(), voter);
+      renderPage();
+      expect(await status()).toBe(expected);
+      await openAdvanced();
+      expectPair(wallet, voter);
+    }
+  );
 
   it("lets the connected EOA open Advanced on the registration card and return to the same pair", async () => {
     renderPage();
@@ -253,7 +325,7 @@ describe("pairing states", () => {
     chain.l2.set(SAFE.toLowerCase(), OTHER);
     renderPage();
     expect(await status()).toBe("paired");
-    expect(regText("pairing-summary")).not.toMatch(/\byour\b/i);
+    expect(await findRegText("pairing-summary")).not.toMatch(/\byour\b/i);
 
     cleanup();
     sessionStorage.clear();
@@ -325,7 +397,7 @@ describe("pairing states", () => {
     expectPair(ALICE, ALICE);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(regText("nothing")).toBe(
-      "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim. The claim is also required before proposing."
+      "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim."
     );
     expect(queryRegElement("steps")).toBeNull();
     // Nothing on the page names the Safe: no row, link or step for it.
@@ -376,9 +448,10 @@ describe("pairing states", () => {
     fireEvent.click(screen.getByText("Try again"));
     expect(await status()).toBe("paired");
     // Paired, the fields are read-only explorer links, each on its own chain.
-    expect(
-      regElement("delegate").querySelector("a")?.getAttribute("href")
-    ).toBe(`https://arbiscan.io/address/${SAFE}`);
+    const delegate = await findRegElement("delegate");
+    expect(delegate.querySelector("a")?.getAttribute("href")).toBe(
+      `https://arbiscan.io/address/${SAFE}`
+    );
     expect(
       regElement("l1-voter").querySelector("a")?.getAttribute("href")
     ).toBe(`https://etherscan.io/address/${VOTER}`);
@@ -397,7 +470,9 @@ describe("pairing states", () => {
   });
 
   /** A voter picks a contract on Arbitrum One with no owners entry, read through real viem. */
-  async function pickContractSource(answer: () => Promise<unknown>) {
+  async function pickContractSource(
+    answer: NonNullable<typeof mocks.ownersCall>
+  ) {
     const contract = addr(0xc0de);
     chain.code.set(contract.toLowerCase(), "0x6080");
     mocks.ownersCall = answer;
@@ -427,12 +502,26 @@ describe("pairing states", () => {
     ],
     ["returns no data", () => Promise.resolve("0x")],
   ])(
-    "tells a contract that isn't a Safe (getOwners %s) to send its claim itself",
+    "tells a contract that isn't a Safe (getOwners or getThreshold %s) to send its claim itself",
     async (_, answer) => {
       await pickContractSource(answer);
       expect(
         await screen.findByText(/is a contract this page can't drive/)
       ).toBeTruthy();
+      expect(queryRegElement("safe-owners-error")).toBeNull();
+
+      // Another wallet type can have getOwners too. Only a Safe has a threshold with it.
+      cleanup();
+      const getOwners = { abi: SAFE_ABI, functionName: "getOwners" } as const;
+      await pickContractSource(async (request) =>
+        request.params?.[0]?.data === encodeFunctionData(getOwners)
+          ? encodeFunctionResult({ ...getOwners, result: [BOB] })
+          : answer()
+      );
+      expect(
+        await screen.findByText(/is a contract this page can't drive/)
+      ).toBeTruthy();
+      expect(queryRegElement("safe-handoff")).toBeNull();
       expect(queryRegElement("safe-owners-error")).toBeNull();
     }
   );
