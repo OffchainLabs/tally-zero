@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
+import { L2StateMirrorAbi } from "@/data/abis/L2StateMirrorAbi";
 import { act, renderHook } from "@testing-library/react";
 import { toast } from "sonner";
 import {
+  decodeFunctionData,
+  type Hex,
+  parseSignature,
+  serializeCompactSignature,
+  signatureToCompactSignature,
   toHex,
   TransactionReceiptNotFoundError,
   zeroAddress as voter,
@@ -10,7 +16,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useTxActions } from "../registration/tx";
-import { claimReceipt } from "./claim-receipt";
+import { claimReceipt, saveClaimReceipt } from "./claim-receipt";
 import { claimKey } from "./pending-step";
 import { useVoteRunner } from "./use-vote-runner";
 
@@ -142,6 +148,13 @@ it.each(changes)("stops on %s", async (field, value) => {
   p.change({});
   await finish();
   expect(vote).not.toHaveBeenCalled();
+});
+it("says nothing more when the wallet doesn't switch to Ethereum", async () => {
+  // The chain hook has said why, or the voter declined.
+  ensure.mockRejectedValueOnce(offline);
+  await panel().run();
+  expect(read).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalled();
 });
 it("keeps the head of a read that finishes after a client switch", async () => {
   vi.useFakeTimers();
@@ -389,6 +402,36 @@ it.each([true, false])("locks signing until rejection=%s", async (reject) => {
   expect(sign).toHaveBeenCalledTimes(2);
   expect(vote).toHaveBeenCalledOnce();
 });
+// The mirror takes 65 bytes with a low s that end in 27 or 28. Wallets also answer in other forms.
+const order = BigInt(
+  "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+);
+const forms: Record<string, (own: Hex) => Hex> = {
+  "0 or 1 at the end": (own) => `0x${own.slice(2, -2)}0${+own.endsWith("1c")}`,
+  "a high s": (own) => {
+    const { r, s, yParity } = parseSignature(own);
+    const high = toHex(order - BigInt(s), { size: 32 }).slice(2);
+    return `${r}${high}${yParity ? "1b" : "1c"}`;
+  },
+  "64 bytes": (own) =>
+    serializeCompactSignature(signatureToCompactSignature(parseSignature(own))),
+};
+it.each(Object.entries(forms))(
+  "sends a signature with %s in the form the contract takes",
+  async (_, form) => {
+    let own!: Hex;
+    sign.mockImplementationOnce(async (typed) => {
+      own = await signer.signTypedData(typed);
+      return form(own);
+    });
+    read.mockResolvedValueOnce(signing).mockResolvedValue(ready);
+    await panel({ address: first, voter: first }).run();
+    expect(toast.error).not.toHaveBeenCalled();
+    const { data } = send.mock.calls[0][0];
+    const call = decodeFunctionData({ abi: L2StateMirrorAbi, data: data! });
+    expect(call.args?.[3]).toBe(own);
+  }
+);
 const wallets = it.each([false, true]);
 wallets(
   "shares proof prompts and hashes for one assertion (Safe=%s)",
@@ -503,6 +546,43 @@ wallets("locks claims across delegates (Safe=%s)", async (safe) => {
   expect(send).toHaveBeenCalledOnce();
   expect(vote).not.toHaveBeenCalled();
 });
+it.each(["proofs", "claim", "vote"] as const)(
+  "keeps a choice picked after sending the %s, unless the vote itself is sent",
+  async (kind) => {
+    read.mockResolvedValue({ proofs: proof, claim, vote: ready }[kind]);
+    wait.mockRejectedValue(offline);
+    const p = panel();
+    await p.run();
+    // Picked while the panel shows another voting power source.
+    p.change({ forDelegate: other });
+    p.against();
+    p.change({});
+    expect(p.state().support).toBe(kind === "vote" ? 1 : 0);
+    // Picked next to the sent step, then the page loads again.
+    act(() => p.state().setSupport(2));
+    p.unmount();
+    expect(panel().state().support).toBe(kind === "vote" ? 1 : 2);
+  }
+);
+it("restores the choice sent with a claim for another delegate", async () => {
+  read.mockResolvedValue(claim);
+  wait.mockRejectedValue(offline);
+  const sent = panel({ forDelegate: other });
+  sent.against();
+  await sent.run();
+  sent.unmount();
+  // After a reload the delegate is unknown at first, and one picked in the panel is forgotten.
+  const p = panel({ forDelegate: null });
+  p.change({ forDelegate: first });
+  expect(p.state().support).toBe(0);
+  // A pick goes with its ballot, and into the stored step of that proposal only.
+  act(() => p.state().setSupport(2));
+  p.change({ proposalId: "8", forDelegate: first });
+  p.against();
+  p.change({});
+  p.change({ forDelegate: first });
+  expect(p.state().support).toBe(2);
+});
 function replace(reason: string) {
   wait.mockImplementationOnce(async ({ onReplaced }) => {
     if (reason === "reverted") return { ...receipt, status: reason };
@@ -546,6 +626,16 @@ it.each(cases)("stale block %#", async (...[safe, step, seen, reason]) => {
   expect(send).toHaveBeenCalledTimes(step ? 1 : 0);
   expect(vote).not.toHaveBeenCalled();
   expect(vi.mocked(toast.error).mock.lastCall?.[0]).toContain("behind");
+});
+it("waits to claim again while the read is no newer than a mined claim", async () => {
+  const slot = claimKey(chainId, other, voter);
+  saveClaimReceipt(slot, { hash, names: first, block: head, at: Date.now() });
+  read.mockResolvedValue(claim);
+  await panel().run();
+  expect(send).not.toHaveBeenCalled();
+  expect(vi.mocked(toast.error).mock.lastCall?.[0]).toContain(
+    "A claim just mined"
+  );
 });
 const outcomes = ["cancelled", "repriced", "stuck", "offline"];
 it.each(outcomes)("handles %s proofs", async (reason) => {
@@ -688,6 +778,38 @@ it.each(failed)("unlocks a %s vote", async (reason) => {
   await p.run();
   expect(vote).toHaveBeenCalledTimes(2);
 });
+it.each([
+  ["proofs", "sent"],
+  ["claim", "sent"],
+  ["vote", "sent"],
+  ["proofs", "checked again"],
+  ["claim", "checked again"],
+] as const)(
+  "names a failed %s when the read after it fails too (%s)",
+  async (kind, when) => {
+    vi.useFakeTimers();
+    const plan = { proofs: proof, claim, vote: ready }[kind];
+    const p = panel();
+    const press = () =>
+      act(async () => {
+        await Promise.all([p.click(), vi.runAllTimersAsync()]);
+      });
+    if (when === "checked again") {
+      // A failed receipt lookup leaves the step pending for a second press.
+      read.mockResolvedValueOnce(plan);
+      wait.mockRejectedValueOnce(offline);
+      await press();
+      expect(p.state().pending?.hash).toBe(hash);
+    }
+    read.mockResolvedValueOnce(plan).mockRejectedValue(offline);
+    replace("reverted");
+    await press();
+    expect(toast.error).toHaveBeenLastCalledWith(
+      "The transaction failed on Ethereum.",
+      expect.anything()
+    );
+  }
+);
 const storage = Object.getPrototypeOf(sessionStorage);
 it.each(["late", "original", "repriced"])("keeps %s vote", async (kind) => {
   const p = kind === "late" ? panel() : await recover(true);
