@@ -4,7 +4,7 @@ import { useCallback } from "react";
 import { toast } from "sonner";
 import { useAccount, useChainId, useSwitchChain } from "wagmi";
 
-import { getErrorMessage, isUserRejectedError } from "@/lib/error-utils";
+import { isUserRejectedError } from "@/lib/error-utils";
 
 export interface EnsureChainResult {
   /** A wallet is connected, and on some other chain */
@@ -13,8 +13,9 @@ export interface EnsureChainResult {
   isSwitching: boolean;
   /**
    * Resolves once the wallet is on `chainId`, asking it to switch first if it
-   * is not. Rejects when the switch fails or is refused; a refusal is not
-   * toasted, since the user already knows they declined.
+   * is not. Rejects when the switch fails or is refused. A failure is toasted
+   * here, so callers add no message of their own; a refusal is not toasted,
+   * since the user already knows they declined.
    */
   ensure: () => Promise<void>;
 }
@@ -41,10 +42,14 @@ export function useEnsureChain(chainId: number): EnsureChainResult {
     try {
       await switchChainAsync({ chainId });
     } catch (error) {
-      if (!isUserRejectedError(error)) {
-        toast.error(getErrorMessage(error, "switch network"), {
-          id: `ensure-chain-${chainId}`,
-        });
+      // AppKit's WalletConnect connector and wagmi's own also report a failed
+      // switch as a refusal. What the wallet itself answered is the cause.
+      const answer = (error as { cause?: unknown } | null)?.cause ?? error;
+      if (!isUserRejectedError(answer)) {
+        toast.error(
+          "Your wallet didn't switch to this network. Switch it there, or reconnect and allow the network, then try again.",
+          { id: `ensure-chain-${chainId}` }
+        );
       }
       throw error;
     }

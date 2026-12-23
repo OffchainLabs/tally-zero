@@ -17,9 +17,11 @@ import {
 } from "viem";
 
 import { type Chain, chainName } from "@/components/l1-voting/ChainLogo";
+import { DroppedTx } from "@/components/l1-voting/DroppedTx";
 import { TxLink } from "@/components/l1-voting/TxLink";
 import {
   claimKey,
+  promptBusy,
   promptOnce,
   readPending,
   savePending,
@@ -47,6 +49,8 @@ import {
 interface TxState {
   phase: "wallet" | "confirming" | "done" | "queued" | "check" | "held";
   dismiss?: () => void;
+  /** Lets go of a sent claim that never landed. The button can still check it. */
+  forget?: () => void;
   mapping?: Address;
   chainName: string;
   chainId: number;
@@ -57,6 +61,8 @@ interface TxState {
 
 type Claims = Partial<Record<Chain, TxState>>;
 const SIDES = ["arbitrum", "ethereum"] as const;
+/** As often as the page reads the pairing. */
+const RECHECK_MS = 15_000;
 
 type ClaimChain = {
   chainId: number;
@@ -109,12 +115,17 @@ function usePendingClaim(
     // The query cache can predate this send. A Safe reference is not a chain
     // hash, so confirm it with a new mapping read instead of a receipt.
     let current = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const verify = async () => {
       if (queued) {
-        if (
-          !isAddressEqual(await readClaim(client, mapping, account), delegate)
-        )
+        // The read can fail or reach a node that is behind. Nothing else asks again.
+        const names = await readClaim(client, mapping, account).catch(
+          () => null
+        );
+        if (!names || !isAddressEqual(names, delegate)) {
+          if (current) retry = setTimeout(() => void verify(), RECHECK_MS);
           return;
+        }
       } else {
         const receipt = await waitForSentTx(client, hash);
         if (
@@ -136,6 +147,7 @@ function usePendingClaim(
     void verify().catch(() => {}); // Keep unresolved claims available for a manual check.
     return () => {
       current = false;
+      clearTimeout(retry);
     };
   }, [
     slot,
@@ -262,6 +274,9 @@ export function useTxActions(
       chainName: chainName(side),
       names: prior.delegate,
     };
+    const release = () => {
+      if (readPending(slot)?.hash === prior.hash) savePending(slot, null);
+    };
     // A queue received from voting, or for a different target, needs an
     // explicit rejection acknowledgement before the form can send again.
     states[side] = prior.queued
@@ -271,13 +286,10 @@ export function useTxActions(
           walletHash: prior.hash,
           dismiss:
             prior.proposal !== undefined || !forPair(prior.delegate)
-              ? () => {
-                  if (readPending(slot)?.hash === prior.hash)
-                    savePending(slot, null);
-                }
+              ? release
               : undefined,
         }
-      : { ...chain, phase: "check", hash: prior.hash };
+      : { ...chain, phase: "check", hash: prior.hash, forget: release };
   }
 
   async function run(
@@ -331,6 +343,7 @@ export function useTxActions(
           }
           return result;
         });
+        if (sent === null) toast.error(promptBusy, { id: "l1-registration" });
         if (!sent || sent.queued) return set(side);
         hash = sent.hash;
       }
@@ -370,8 +383,9 @@ export function useTxActions(
               });
               toast.success("Claim confirmed on chain.");
             } else {
-              toast.success(
-                "The transaction was replaced. Review the updated pairing."
+              toast.error(
+                "The earlier transaction did not go through. Check the pairing below and send it again if you still need it.",
+                { id: "l1-registration" }
               );
             }
             return set(side);
@@ -396,6 +410,12 @@ export function useTxActions(
         if (readPending(slot)?.hash !== hash) return set(side);
         saveClaimReceipt(slot, confirmed);
         set(side);
+      } catch (error) {
+        // The user can let go of a claim and send another while a page they left
+        // still waits for it. Its end must not read as the newer claim's.
+        const stored = readPending(slot)?.hash;
+        if (stored ? stored !== hash : !mined) return set(side);
+        throw error;
       } finally {
         if (mined && readPending(slot)?.hash === hash) savePending(slot, null);
       }
@@ -487,9 +507,10 @@ export function TxButton({
         state?.phase === "check" ||
         state?.phase === "held") && (
         <div className="break-all text-xs text-muted-foreground">
-          Earlier claim on {state.chainName} for {state.names}.
-          {state.phase === "check" &&
-            " Checking is read-only. If the original transaction cannot be verified, it stays pending."}
+          {state.names === zeroAddress
+            ? `Earlier removal on ${state.chainName}. `
+            : `Earlier claim on ${state.chainName} for ${state.names}. `}
+          {state.phase === "check" && "Checking only reads the chain."}
           {state.dismiss && (
             <Button
               type="button"
@@ -507,9 +528,9 @@ export function TxButton({
           {queueHref ? (
             <>
               In the Safe&apos;s queue. Its signers check and sign it in{" "}
-              {SAFE_WALLET}, then one of them executes it. This step shows as
-              done once it runs on {state.chainName}.
-              {!state.dismiss && " If they rejected it, send it again."}
+              {SAFE_WALLET}, then one of them executes it.
+              {!state.dismiss &&
+                ` This step shows as done once it runs on ${state.chainName}. If they rejected it, send it again.`}
             </>
           ) : (
             <>
@@ -538,6 +559,11 @@ export function TxButton({
         </p>
       )}
       {state?.hash && <TxLink hash={state.hash} chainId={state.chainId} />}
+      {state?.forget && (
+        <div className="text-xs text-muted-foreground">
+          <DroppedTx onForget={state.forget} />
+        </div>
+      )}
     </div>
   );
 }
