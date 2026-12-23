@@ -68,6 +68,8 @@ export function ChoiceList({
   });
   // Arrow keys move to the next or previous row and pick it.
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // With a modifier the arrows belong to the browser (Back and Forward).
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const step = ARROW_STEP[e.key];
     const radios = radiosOf(e.currentTarget).filter((r) => !r.disabled);
     const at = radios.indexOf(e.target as HTMLButtonElement);
@@ -235,7 +237,7 @@ export function Tile({
     >
       <ChainLogo chain={chain} size={20} />
       <div className="min-w-0">
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
           {chainName(chain)} · {who}
         </p>
         <p className="text-sm font-semibold">{value}</p>
@@ -295,11 +297,14 @@ export function PowerBar({
           <li
             key={p.part}
             data-part={p.part}
-            className="flex items-center gap-1.5"
+            className="flex items-center gap-1.5 [overflow-wrap:anywhere]"
           >
             <span
               aria-hidden
-              className={cn("h-2 w-3 rounded-full", PART_CLASS[p.part])}
+              className={cn(
+                "h-2 w-3 shrink-0 rounded-full",
+                PART_CLASS[p.part]
+              )}
             />
             {p.part === "unused" ? "Not used on Ethereum" : p.label}
           </li>
