@@ -160,12 +160,16 @@ export function fakeRpc(facts: ChainFacts, side: Side) {
           });
     }
     const owners = hasCode(to) ? facts.owners[to] : undefined;
-    if (owners)
-      return encodeFunctionResult({
-        abi: SAFE_ABI,
-        functionName: "getOwners",
-        result: owners,
-      });
+    if (owners) {
+      const { functionName } = decodeFunctionData({ abi: SAFE_ABI, data });
+      return functionName === "getOwners"
+        ? encodeFunctionResult({ abi: SAFE_ABI, functionName, result: owners })
+        : encodeFunctionResult({
+            abi: SAFE_ABI,
+            functionName,
+            result: BigInt(1),
+          });
+    }
     // A contract without the function reverts; an address with no code returns nothing.
     if (hasCode(to)) throw reverted();
     return "0x";
