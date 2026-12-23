@@ -7,13 +7,14 @@ import { isAddressEqual } from "viem";
 import { useAccount } from "wagmi";
 
 import { AddressFormatToggle } from "@/components/l1-voting/AddressFormatToggle";
+import { DroppedTx } from "@/components/l1-voting/DroppedTx";
 import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button } from "@/components/ui/Button";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { useSettingsSheet } from "@/context/SettingsSheetContext";
 import { formatVotingPower } from "@/lib/format-utils";
 import { voteSteps } from "@/lib/l1-voting/later-vote";
-import { registrationHref } from "@/lib/l1-voting/pairing";
+import { REGISTRATION_PATH, signsWithOwnKey } from "@/lib/l1-voting/pairing";
 import { readErrorText } from "@/lib/l1-voting/read-error";
 import { ReadFailure } from "./ReadFailure";
 
@@ -81,6 +82,7 @@ function VotePanel(props: L1VotePanelProps) {
     dismissSignLink,
     claim,
     forDelegate,
+    delegateFromLink,
     voter,
     pairingQuery,
     voterChecked,
@@ -185,6 +187,11 @@ function VotePanel(props: L1VotePanelProps) {
     voter: voter ?? address,
     connected: address,
     namesNow: pairing?.arbitrumNames,
+    // No code on Arbitrum One, and still no key to sign with: its code is on Ethereum.
+    delegateOnEthereumOnly:
+      !!pairing &&
+      !pairing.arbitrumSigns &&
+      signsWithOwnKey(pairingQuery.arbitrumCode),
   };
   const pairingNow: PairingNow | null = pairing
     ? {
@@ -199,21 +206,25 @@ function VotePanel(props: L1VotePanelProps) {
   // The queued step is still to run, as the chain reads now.
   const queuedWaiting =
     !!queuedStep && !!ready_ && voteSteps(ready_).includes(queuedStep.kind);
-  // The delegate's part of a signing link is on chain: this run did it, or the read says so.
-  const authorizeDone =
-    !!authorizeFor &&
-    (authorized || (!!ready_?.votesProven && ready_.addressProven));
-  // The link's voter has voted: every step of the link is behind it.
+  // The link's voter has voted, which doesn't say with whose voting power: no steps, ticked or not.
   const linkVoted =
     !!authorizeFor &&
     vote?.status === "blocked" &&
     vote.blocker.code === "ALREADY_VOTED";
-  // The delegate's Ethereum address for this proposal is on chain and isn't the link's: nothing on
-  // the link can be done, so no steps or tick box, only the blocker that says so.
-  const linkTaken =
+  // Nothing on the link can be done while the read is blocked (voting has closed, no first vote
+  // yet, the delegate's Ethereum address for this proposal is another wallet): no steps or tick
+  // box, only the blocker that says so. A failed read of Arbitrum One can pass, so its steps stay.
+  const linkBlocked =
     !!authorizeFor &&
     vote?.status === "blocked" &&
-    vote.blocker.code === "OTHER_L1_ADDRESS";
+    vote.blocker.code !== "ALREADY_VOTED" &&
+    vote.blocker.code !== "L2_UNREADABLE";
+  // The delegate's part of a signing link is on chain: this run did it, or the read says so. A
+  // read that says the voter has voted or voting has closed wins over this tab's memory of the run.
+  const authorizeDone =
+    !!authorizeFor &&
+    ((authorized && !linkVoted && !linkBlocked) ||
+      (!!ready_?.votesProven && ready_.addressProven));
   // Before the delegate signs: the Ethereum address it names on Arbitrum One now, when that isn't
   // the link's. Unknown (read pending or failed) shows nothing.
   const signingOverrides =
@@ -241,13 +252,11 @@ function VotePanel(props: L1VotePanelProps) {
     !!ready_?.signer &&
     isAddressEqual(ready_.signer, address) &&
     !!voterIsContract;
+  const linkSignable = !linkBlocked && !linkVoted && !contractCantSign;
   // Power is shown until the vote is sent (or, signing for another address, until that's done).
-  const showPower =
-    !!forDelegate &&
-    !stopReason &&
-    !voteTx &&
-    !authorizeDone &&
-    claimStatus !== "error";
+  const showPower = !!forDelegate && !stopReason && !voteTx && !authorizeDone;
+  // A failed poll keeps the claim read before it. Only a claim never read leaves no delegate.
+  const claimFailed = claimStatus === "error" && !forDelegate;
   const shownPower = showPower ? power : null;
   // Who votes with what, and with how much. A delegate signing for another address sees only the
   // power line: the votes are its own.
@@ -258,6 +267,12 @@ function VotePanel(props: L1VotePanelProps) {
     !arbitrumContractSelf &&
     !arbitrumContractUnknown &&
     !(ownVotes && pairingLoading);
+  // The card says what a contract with no code on Ethereum can do: no blocker that asks it to
+  // name itself, and no vote steps for an address it can't send from.
+  const contractCardOnly =
+    vote?.status === "ready"
+      ? arbitrumContractSelf
+      : vote?.blocker.code === "NEEDS_L2_CLAIM" && maybeArbitrumOnly;
   const codeReadError = codeStatus === "error" && (
     <ReadFailure
       testId="l1-vote-code-error"
@@ -286,9 +301,7 @@ function VotePanel(props: L1VotePanelProps) {
           : stopReason
             ? "stopped"
             : (vote?.status ??
-              (readError || chain.isError || claimStatus === "error"
-                ? "error"
-                : "loading"))
+              (readError || chain.isError || claimFailed ? "error" : "loading"))
       }
       className="rounded-lg border p-4 space-y-4"
     >
@@ -303,20 +316,20 @@ function VotePanel(props: L1VotePanelProps) {
             Let <Addr value={authorizeFor} on="ethereum" full /> vote with your
             voting power{powerNote} on this proposal
           </p>
-          {!linkTaken && (
+          {linkSignable && (
             <SigningLinkSteps
               me="delegate"
               delegate={address}
               voter={authorizeFor}
-              at={linkVoted ? 4 : authorizeDone ? 3 : 2}
-              namesNow={linkVoted ? null : signingOverrides}
+              at={authorizeDone ? 3 : 2}
+              namesNow={signingOverrides}
               paired={
                 !!pairing?.arbitrumNames &&
                 isAddressEqual(pairing.arbitrumNames, authorizeFor)
               }
             />
           )}
-          {!authorizeDone && !linkVoted && !linkTaken && (
+          {!authorizeDone && linkSignable && (
             <div
               data-testid="l1-vote-authorize-check"
               className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2"
@@ -352,7 +365,7 @@ function VotePanel(props: L1VotePanelProps) {
                 cancelAuthorization();
               }}
             >
-              Cancel
+              Close
             </button>
           )}
         </div>
@@ -366,15 +379,17 @@ function VotePanel(props: L1VotePanelProps) {
             // Not read yet, or locked but Arbitrum One couldn't be read: the wallet it named at
             // the snapshot may not be the one it names now.
             !vote ||
+            !pairing ||
             (vote.status === "blocked" && vote.blocker.code === "L2_UNREADABLE")
               ? "unknown"
-              : vote.status === "blocked" &&
-                  vote.blocker.code === "NEEDS_L2_CLAIM"
-                ? { claimed: vote.blocker.claimed }
-                : vote.status === "blocked" &&
-                    vote.blocker.code === "OTHER_L1_ADDRESS"
-                  ? { claimed: vote.blocker.registered }
-                  : null
+              : vote.status === "ready"
+                ? // Only a contract that named its own address at the snapshot reads ready.
+                  { claimed: forDelegate }
+                : vote.blocker.code === "NEEDS_L2_CLAIM"
+                  ? { claimed: vote.blocker.claimed }
+                  : vote.blocker.code === "OTHER_L1_ADDRESS"
+                    ? { claimed: vote.blocker.registered }
+                    : null
           }
           noVote={
             vote?.status === "blocked" &&
@@ -399,15 +414,47 @@ function VotePanel(props: L1VotePanelProps) {
             </>
           ) : (
             <>
-              This link asks{" "}
-              <Addr value={activeSignLink.delegate} on="arbitrum" /> to let{" "}
-              <Addr value={activeSignLink.voter} on="ethereum" /> vote with its
-              votes on this proposal. Connect{" "}
+              This link lets <Addr value={activeSignLink.voter} on="ethereum" />{" "}
+              vote with the voting power of{" "}
+              <Addr value={activeSignLink.delegate} on="arbitrum" /> on this
+              proposal. Connect{" "}
               <Addr value={activeSignLink.delegate} on="arbitrum" /> to sign.
+              Once it has signed, connect{" "}
+              <Addr value={activeSignLink.voter} on="ethereum" /> to vote.
             </>
           )}
         </p>
       )}
+
+      {delegateFromLink &&
+        forDelegate &&
+        hideOwnLinkNote &&
+        !stopReason &&
+        !voteTx &&
+        vote &&
+        !(
+          vote.status === "blocked" &&
+          (vote.blocker.code === "ALREADY_VOTED" ||
+            vote.blocker.code === "CLOSED")
+        ) && (
+          <div
+            data-testid="l1-vote-from-link"
+            className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+          >
+            <p>
+              This link chose <Addr value={forDelegate} on="arbitrum" full /> as
+              your voting power source. Check the address before you vote.
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={picker.disabled}
+              onClick={() => picker.onPick(address)}
+            >
+              Use this address&apos;s own votes instead
+            </Button>
+          </div>
+        )}
 
       {showsHeader && forDelegate && (
         <VotingAs
@@ -467,7 +514,7 @@ function VotePanel(props: L1VotePanelProps) {
           </p>
           <TxLink hash={voteTx} chainId={chainId} />
         </div>
-      ) : claimStatus === "error" ? (
+      ) : claimFailed ? (
         <ReadFailure
           testId="l1-vote-claim-error"
           error={claimError}
@@ -489,11 +536,13 @@ function VotePanel(props: L1VotePanelProps) {
         </p>
       ) : (authorizeFor &&
           vote.status === "ready" &&
+          !running &&
           (!pairing || pairingError)) ||
         (needsOtherSigner && (!pairing || pairingError)) ||
-        (vote.status === "blocked" &&
-          vote.blocker.code === "NEEDS_L2_CLAIM" &&
-          ownPairingUnknown) ? (
+        (ownPairingUnknown &&
+          (vote.status === "ready"
+            ? arbitrumContractSelf
+            : vote.blocker.code === "NEEDS_L2_CLAIM")) ? (
         pairingReadError || (
           <p
             data-testid="l1-vote-pairing-loading"
@@ -503,13 +552,20 @@ function VotePanel(props: L1VotePanelProps) {
             on the chains…
           </p>
         )
-      ) : arbitrumContractUnknown && codeReadError && !running ? (
-        // Until the read settles, this contract may not exist on Ethereum: no blocker, which would
-        // ask it to pair with itself.
-        codeReadError
-      ) : vote.status === "blocked" &&
-        vote.blocker.code === "NEEDS_L2_CLAIM" &&
-        maybeArbitrumOnly ? null : vote.status === "blocked" && !running ? (
+      ) : arbitrumContractUnknown && !running ? (
+        // Until the read settles, this contract may not exist on Ethereum, or may name another
+        // delegate there: no steps for its own voting power, and no blocker, which would ask it to
+        // pair with itself.
+        codeReadError || (
+          <p
+            data-testid="l1-vote-code-loading"
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+          >
+            <Loader2 className="h-4 w-4 animate-spin" /> Checking whether this
+            address is a contract on Ethereum…
+          </p>
+        )
+      ) : contractCardOnly ? null : vote.status === "blocked" && !running ? (
         <>
           <Blocked
             blocker={vote.blocker}
@@ -532,6 +588,15 @@ function VotePanel(props: L1VotePanelProps) {
               isDevMode ? () => openSettings("rpc") : undefined
             }
           />
+          {linkVoted && (
+            <p
+              data-testid="l1-vote-link-voted"
+              className="text-sm text-muted-foreground"
+            >
+              There is nothing left to sign on this link. Close it to see if you
+              can still vote with your own voting power.
+            </p>
+          )}
           {vote.blocker.code === "ALREADY_VOTED" &&
             pending?.kind === "vote" && (
               <Button variant="outline" onClick={() => void refetch()}>
@@ -540,8 +605,8 @@ function VotePanel(props: L1VotePanelProps) {
             )}
         </>
       ) : needsOtherSigner && pairing?.arbitrumSigns === false && !running ? (
-        // No code on Arbitrum One, but a contract on Ethereum: no key to sign with, so like any
-        // contract delegate it has to name this address on Arbitrum One.
+        // No code on Arbitrum One, but a contract on Ethereum: no key to sign with, and no way to
+        // name this address on Arbitrum One. The copy reads ctx.delegateOnEthereumOnly.
         <Blocked
           blocker={{
             code: "NEEDS_L2_CLAIM",
@@ -575,23 +640,42 @@ function VotePanel(props: L1VotePanelProps) {
           data-testid="l1-vote-contract-cant-sign"
           className="space-y-2 text-sm"
         >
-          <p className="font-medium">This address can&apos;t sign for itself</p>
-          <p className="text-muted-foreground">
-            It&apos;s a contract on Ethereum, and the signature has to come from
-            a private key. Pair it on Arbitrum One instead. A pairing takes{" "}
-            {PAIRING_WAIT} to count on Ethereum, so it applies to later
-            proposals, not this one.
+          <p className="font-medium">
+            {authorizeFor ? (
+              <>
+                This address can&apos;t sign for{" "}
+                <Addr value={authorizeFor} on="ethereum" />
+              </>
+            ) : (
+              <>This address can&apos;t sign for itself</>
+            )}
           </p>
-          <Button asChild size="sm" variant="outline">
-            <Link
-              href={registrationHref({
-                arbitrum: ctx.delegate,
-                ethereum: ctx.voter,
-              })}
-            >
-              Pair on Arbitrum One
-            </Link>
-          </Button>
+          <p className="text-muted-foreground">
+            It&apos;s a contract that exists only on Ethereum, so it can&apos;t
+            sign and can&apos;t pair itself on Arbitrum One.{" "}
+            {authorizeFor ? (
+              <>
+                To vote, <Addr value={authorizeFor} on="ethereum" /> has to
+                choose another voting power source.
+              </>
+            ) : (
+              <>
+                To vote, choose another voting power source. A personal wallet
+                can sign for this address on this proposal, unless another
+                Ethereum address is already recorded for that wallet&apos;s
+                voting power. A Safe or other contract has to name this address
+                on Arbitrum One, which counts for this proposal only if Ethereum
+                confirmed it before the first vote. A pairing made now takes{" "}
+                {PAIRING_WAIT} to count on Ethereum, so it applies to later
+                proposals.
+              </>
+            )}
+          </p>
+          {!authorizeFor && (
+            <Button asChild size="sm" variant="outline">
+              <Link href={REGISTRATION_PATH}>Choose a voting power source</Link>
+            </Button>
+          )}
         </div>
       ) : wrongContractNetwork && !running ? (
         <div
@@ -608,6 +692,11 @@ function VotePanel(props: L1VotePanelProps) {
         </div>
       ) : (
         <>
+          {/* Its signing step warns when it names another wallet: say when that was never read. */}
+          {ownPairingUnknown &&
+            !!ready_?.signer &&
+            !running &&
+            pairingReadError}
           {previousClaim && !running && (
             <p
               role="status"
@@ -643,18 +732,7 @@ function VotePanel(props: L1VotePanelProps) {
                 on Ethereum. Continuing checks the existing transaction.
               </p>
               <TxLink hash={pending.hash} chainId={chainId} />
-              <details>
-                <summary className="cursor-pointer">
-                  Cancelled or dropped?
-                </summary>
-                <p>
-                  Check the transaction in your wallet first. If it is still
-                  pending, sending again could create a duplicate.
-                </p>
-                <Button variant="outline" onClick={forgetPending}>
-                  I verified it was cancelled or dropped
-                </Button>
-              </details>
+              <DroppedTx onForget={forgetPending} />
             </div>
           )}
           <Ready

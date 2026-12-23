@@ -103,6 +103,8 @@ export type CopyCtx = {
    * reads went through the node this site uses.
    */
   rpcSettings?: boolean;
+  /** The delegate is a contract on Ethereum with no code on Arbitrum One: it can't sign or claim there. */
+  delegateOnEthereumOnly?: boolean;
 };
 
 export const short = (a: Address) => shortenAddress(a);
@@ -111,10 +113,15 @@ export const addressText = (a: Address, format: AddressFormat | undefined) =>
   format === "full" ? a : short(a);
 /** How long a pairing made on Arbitrum One takes to count on Ethereum. */
 export const PAIRING_WAIT = `about ${ARBITRUM_CONFIRMATION_DAYS} days`;
+/** When a claim on Arbitrum One counts for a proposal whose first vote is still to come. */
+const COUNTS_IF_CONFIRMED = `That counts for this proposal only if Ethereum confirms it before the first vote, usually ${ARBITRUM_CONFIRMATION_DAYS} days after the transaction and up to ${ARBITRUM_CONFIRMATION_WORST_DAYS}.`;
 export const named = (a: Address, ctx: CopyCtx) =>
   isAddressEqual(a, ctx.connected)
     ? "this address"
     : addressText(a, ctx.format);
+/** Why nobody can vote with the voting power of a delegate that is a contract on Ethereum only. */
+const ethereumOnlyDelegate = (ctx: CopyCtx) =>
+  `${addressText(ctx.delegate, ctx.format)} is a contract deployed only on Ethereum, so it can't sign or pair on Arbitrum One. To vote, choose another voting power source.`;
 
 /** One sentence for each proposal state that ends voting. */
 const CLOSED_BODY: Partial<Record<string, string>> = {
@@ -168,7 +175,7 @@ export function blockerCopy(
     }
     case "OTHER_L1_ADDRESS":
       return {
-        title: "Paired with another Ethereum address",
+        title: "Another Ethereum address votes with this voting power",
         // The connected delegate signing for another address: that address can't get these votes.
         body: isAddressEqual(ctx.voter, ctx.connected)
           ? `For this proposal, ${addressText(ctx.delegate, ctx.format)} votes from ${addressText(blocker.registered, ctx.format)}. Connect that wallet to vote.`
@@ -177,18 +184,35 @@ export function blockerCopy(
     case "NO_VOTING_POWER":
       return {
         title: "No voting power for this proposal",
-        body: `${addressText(ctx.delegate, ctx.format)} had no delegated ARB at the snapshot (Arbitrum One block ${blocker.l2Block.toLocaleString()}).`,
+        body: `${addressText(ctx.delegate, ctx.format)} had no delegated ARB at Arbitrum One block ${blocker.l2Block.toLocaleString()}, the block this proposal's snapshot uses.`,
       };
     case "NEEDS_L2_CLAIM": {
       const voter = named(ctx.voter, ctx);
-      const namedSince =
-        !!blocker.claimedNow &&
-        isAddressEqual(blocker.claimedNow, ctx.voter) &&
-        !(blocker.claimed && isAddressEqual(blocker.claimed, ctx.voter));
-      if (namedSince)
+      // A contract voting with its own voting power: the wallet it named in time votes with it,
+      // as it does once that wallet has proven so. Nothing is left to pair.
+      const own = isAddressEqual(ctx.delegate, ctx.voter);
+      if (own && blocker.claimed)
+        return blockerCopy(
+          { code: "OTHER_L1_ADDRESS", registered: blocker.claimed },
+          ctx
+        );
+      // The address it named too late: the voter, or any wallet for a contract's own voting power.
+      const since =
+        blocker.claimedNow &&
+        (own || isAddressEqual(blocker.claimedNow, ctx.voter)) &&
+        !(blocker.claimed && isAddressEqual(blocker.claimed, ctx.voter))
+          ? blocker.claimedNow
+          : null;
+      if (since)
         return {
-          title: "Paired after this proposal's snapshot",
-          body: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} named ${voter} as its Ethereum address after this proposal's snapshot. The pairing applies to later proposals, not this one.`,
+          title: "Paired too late for this proposal",
+          body: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} named ${named(since, ctx)} as its Ethereum address too late for this proposal. A pairing takes ${PAIRING_WAIT} to count on Ethereum, so it applies to later proposals.`,
+        };
+      if (ctx.delegateOnEthereumOnly)
+        return {
+          title: `${addressText(ctx.delegate, ctx.format)} can't sign for ${voter}`,
+          body: ethereumOnlyDelegate(ctx),
+          registration: true,
         };
       const why = `${addressText(ctx.delegate, ctx.format)} is a contract, so it can't sign for ${voter}. On Arbitrum One it has to name ${voter} as its Ethereum address.`;
       return {
@@ -238,8 +262,8 @@ export type PairingNow = {
 
 /**
  * Before the snapshot locks, what this delegate and voter will need when voting opens. A contract
- * delegate can't sign, so its Arbitrum One claim has to name the voter in time for the snapshot;
- * The first vote locks a checkpoint. Until then, advise allowing time for confirmation.
+ * delegate can't sign, so Ethereum has to confirm its Arbitrum One claim naming the voter before
+ * the first vote, which locks a checkpoint. A delegate with its own key can sign after that.
  */
 export function readinessCopy(
   pairing: PairingNow,
@@ -249,13 +273,9 @@ export function readinessCopy(
   const voter = named(ctx.voter, ctx);
   const beforeLock =
     "The first vote locks the snapshot. A new pairing may not be confirmed in time.";
-  // Read now, not at the snapshot: a claim made in the last few days may not count yet.
-  if (pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, ctx.voter))
-    return {
-      tone: "ok",
-      text: `On Arbitrum One, ${addressText(ctx.delegate, ctx.format)} names ${voter} as its Ethereum address now. The first vote locks the snapshot. A pairing usually takes ${PAIRING_WAIT} to count on Ethereum and must be included in that snapshot.`,
-    };
-  if (pairing.arbitrumSigns && pairing.arbitrumNames) {
+  const namesVoter =
+    !!pairing.arbitrumNames && isAddressEqual(pairing.arbitrumNames, ctx.voter);
+  if (pairing.arbitrumSigns && pairing.arbitrumNames && !namesVoter) {
     const other = addressText(pairing.arbitrumNames, ctx.format);
     const delegate = isAddressEqual(ctx.delegate, ctx.connected)
       ? "This address"
@@ -268,8 +288,21 @@ export function readinessCopy(
   if (pairing.arbitrumSigns && isAddressEqual(ctx.delegate, ctx.voter))
     return {
       tone: "ok",
-      text: "Ready: this address signs a free message when you vote. Nothing to do before then.",
+      text: "Ready. When voting opens, this address signs a free message and sends up to 3 Ethereum transactions, so keep some ETH on Ethereum.",
     };
+  // Read now, not at the snapshot: a claim made in the last few days may not count yet. Only a
+  // contract depends on that. A delegate with its own key can sign after the first vote instead.
+  if (namesVoter) {
+    const delegate = addressText(ctx.delegate, ctx.format);
+    return {
+      tone: "ok",
+      text: `On Arbitrum One, ${delegate} names ${voter} as its Ethereum address now. ${
+        pairing.arbitrumSigns
+          ? `If Ethereum doesn't confirm that before the first vote, ${delegate} can sign a free message for ${voter} instead.`
+          : COUNTS_IF_CONFIRMED
+      }`,
+    };
+  }
   if (pairing.arbitrumSigns)
     return {
       tone: "ok",
@@ -279,17 +312,24 @@ export function readinessCopy(
           : `Pairing the two addresses on Arbitrum One within ${PAIRING_WINDOW_DAYS} days of this proposal's creation leaves time for confirmation before the first vote.`
       }`,
     };
+  if (ctx.delegateOnEthereumOnly)
+    return { tone: "warn", text: ethereumOnlyDelegate(ctx) };
+  // A contract voting with its own voting power that names another wallet: that wallet votes, so
+  // nothing asks the contract to name itself.
+  if (pairing.arbitrumNames && isAddressEqual(ctx.delegate, ctx.voter)) {
+    const wallet = addressText(pairing.arbitrumNames, ctx.format);
+    return {
+      tone: "ok",
+      text: `On Arbitrum One, this address names ${wallet} as its Ethereum address now. ${COUNTS_IF_CONFIRMED} Connect ${wallet} to vote once voting opens.`,
+    };
+  }
   return {
     tone: "warn",
     text: `${addressText(ctx.delegate, ctx.format)} is a contract, so it can't sign. On Arbitrum One it has to name ${voter} as its Ethereum address${
       pairing.arbitrumNames
         ? ` (it names ${addressText(pairing.arbitrumNames, ctx.format)} now)`
         : ""
-    }. ${
-      code === "NOT_LOCKED"
-        ? beforeLock
-        : `A pairing takes ${PAIRING_WAIT} to count on Ethereum (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} if confirmation is delayed). Execute the Arbitrum One transaction within ${PAIRING_WINDOW_DAYS} days of this proposal's creation to allow time for confirmation.`
-    }`,
+    }. ${COUNTS_IF_CONFIRMED}`,
   };
 }
 
@@ -325,6 +365,9 @@ export function Blocked({
     contractOnEthereum &&
     pairing?.arbitrumSigns &&
     isAddressEqual(ctx.delegate, ctx.voter);
+  // A contract on Ethereum only can't pair on Arbitrum One, as the voter or as its delegate: the
+  // way on is another voting power source, so the page opens with no pair.
+  const chooseSource = ethereumOnly || ctx.delegateOnEthereumOnly;
   const readiness =
     early && pairing
       ? ethereumOnly
@@ -363,10 +406,12 @@ export function Blocked({
         >
           <p>{readiness.text}</p>
           {readiness.tone === "warn" &&
-            (blocker.code === "NOT_STARTED" || contractOnEthereum) && (
+            (blocker.code === "NOT_STARTED" ||
+              contractOnEthereum ||
+              chooseSource) && (
               <Button asChild size="sm" variant="outline">
-                <Link href={ethereumOnly ? REGISTRATION_PATH : pairHref}>
-                  {ethereumOnly
+                <Link href={chooseSource ? REGISTRATION_PATH : pairHref}>
+                  {chooseSource
                     ? "Choose a voting power source"
                     : "Pair on Arbitrum One"}
                 </Link>
@@ -377,7 +422,11 @@ export function Blocked({
       {early && readFailure}
       {copy.registration && (
         <Button asChild variant="outline">
-          <Link href={pairHref}>Finish pairing</Link>
+          {ctx.delegateOnEthereumOnly ? (
+            <Link href={REGISTRATION_PATH}>Choose a voting power source</Link>
+          ) : (
+            <Link href={pairHref}>Finish pairing</Link>
+          )}
         </Button>
       )}
       {copy.rpc && onOpenRpcSettings && (

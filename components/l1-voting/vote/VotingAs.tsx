@@ -206,16 +206,16 @@ export function VotingAs({
                 <Addr value={delegate} on="arbitrum" /> can sign to authorize
                 this address for a new snapshot. The signature counts only if it
                 is recorded on Ethereum first, and covers all proposals sharing
-                that snapshot.
+                that snapshot. A new pairing takes {PAIRING_WAIT} to count on
+                Ethereum.
               </>
             ) : (
               <>
-                Votes from this address won&apos;t count on new proposals until{" "}
-                <Addr value={delegate} on="arbitrum" /> names it on Arbitrum
-                One.
+                <Addr value={delegate} on="arbitrum" /> has to name this address
+                there, and a new pairing counts only on proposals whose first
+                vote comes after Ethereum confirms it, {PAIRING_WAIT} later.
               </>
-            )}{" "}
-            A new pairing takes {PAIRING_WAIT} to count on Ethereum.
+            )}
           </p>
           <Button asChild size="sm" variant="outline">
             <Link
@@ -273,8 +273,7 @@ export function VotingAs({
         >
           <label className="block space-y-1">
             <span className="text-muted-foreground">
-              An Arbitrum One address that named this wallet as its Ethereum
-              address, for example your Safe
+              The Arbitrum One address whose voting power to use
             </span>
             <input
               data-testid="l1-vote-delegate-input"
@@ -308,8 +307,9 @@ export function VotingAs({
             </button>
           )}
           <p className="text-muted-foreground">
-            Not paired yet? Pairing starts on Arbitrum One and takes{" "}
-            {PAIRING_WAIT} to count on Ethereum.{" "}
+            A personal wallet can sign for this address when you vote. A Safe or
+            other contract has to name this address on Arbitrum One first, which
+            takes {PAIRING_WAIT} to count on Ethereum.{" "}
             <Link
               href={REGISTRATION_PATH}
               data-testid="l1-vote-start-pairing"
