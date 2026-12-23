@@ -21,5 +21,17 @@ it("gives Safe signers the same execution window as the step details", async () 
     name: "How Ethereum reads Arbitrum One",
   });
   fireEvent.click(button);
-  expect((await screen.findByRole("dialog")).textContent).toContain(window);
+  const popover = (await screen.findByRole("dialog")).textContent;
+  expect(popover).toContain(window);
+  // The registration page builds no proof.
+  expect(popover).toContain(
+    "The vote panel builds that proof from Arbitrum One when you vote on Ethereum, so no one has to relay it."
+  );
+});
+
+it("tells Safe signers when a transaction after those days still counts", () => {
+  render(<SafeRegistrationTiming />);
+  expect(screen.getByTestId("l1-reg-safe-timing").textContent).toBe(
+    "Ask the Arbitrum One Safe’s signers to execute the transaction before a proposal is created or within 3 days of creation. Queuing it alone won’t count. A later transaction counts for that proposal only if Ethereum confirms it before the first vote. Confirmation usually takes 7 days and can take up to 14 days."
+  );
 });

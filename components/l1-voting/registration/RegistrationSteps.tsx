@@ -14,6 +14,7 @@ import {
 import { TxButton } from "@/components/l1-voting/registration/tx";
 import { TxLink } from "@/components/l1-voting/TxLink";
 import { Button } from "@/components/ui/Button";
+import { formatShortDate, SECONDS_PER_DAY } from "@/lib/date-utils";
 import { formatVotingPower } from "@/lib/format-utils";
 import { readErrorText } from "@/lib/l1-voting/read-error";
 import { SAFE_WALLET, safeAppHref } from "@/lib/l1-voting/safe";
@@ -32,6 +33,7 @@ export function registrationSteps(registration: Registration) {
     claim,
     safe,
     power,
+    mappings,
     status,
     arbitrumIsWallet,
     ethereumIsWallet,
@@ -64,10 +66,67 @@ export function registrationSteps(registration: Registration) {
   const sendsStep2 =
     ethereumIsWallet &&
     !(contractOnEthereum && actions.ensureL1.isWrongNetwork);
+  const sameAddress =
+    !!arbitrum && !!ethereum && isAddressEqual(arbitrum, ethereum);
+  // A Safe at the same address on both chains keeps a list of owners on each, and a change on one
+  // chain doesn't reach the other. Set once both lists are read and differ.
+  const { owners } = safe;
+  const ethereumOwners = safe.ethereumOwners.data;
+  const otherOwnersOnEthereum =
+    sameAddress &&
+    owners?.length &&
+    ethereumOwners?.length &&
+    (ethereumOwners.length !== owners.length ||
+      ethereumOwners.some(
+        (owner) => !owners.some((o) => isAddressEqual(o, owner))
+      ))
+      ? ethereumOwners
+      : null;
   const switchSession = (side: "arbitrum" | "ethereum") => {
     actions.pinCurrent();
     actions.open(side);
   };
+  // A Safe's queue in Safe{Wallet}, by the chain of the step that goes to it. The owners on
+  // Ethereum are the connected wallet's only when it is the Ethereum side.
+  const queueHref = {
+    arbitrum: safe.owners?.length
+      ? safeAppHref(draft.l2Id, arbitrum!, "queue")
+      : null,
+    ethereum:
+      ethereumIsWallet && safe.ethereumOwners.data?.length
+        ? safeAppHref(draft.l1Id, address, "queue")
+        : null,
+  };
+  // A claim in a Safe's queue waits for its signers, whichever network this session is on.
+  const inQueue = (side: "arbitrum" | "ethereum") => {
+    const state = actions.states[side];
+    const href = queueHref[side];
+    return state?.phase === "queued" && !state.dismiss && href ? (
+      <>
+        In the Safe&apos;s queue on {state.chainName}. Its signers still have to
+        sign and execute it.{" "}
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline underline-offset-2"
+        >
+          Open the queue in {SAFE_WALLET}
+        </a>
+      </>
+    ) : null;
+  };
+  // The contract a step calls, in full: a claim sent from outside this page needs its address.
+  const mappingLink = (side: "arbitrum" | "ethereum") => (
+    <a
+      href={addressExplorerHref(mappings[side], side)}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="break-all font-mono underline underline-offset-2"
+    >
+      {mappings[side]}
+    </a>
+  );
   // A done row links the transaction that did it: the one sent from this page, else the indexer's
   // record of the claim on screen.
   const sentTx = (id: "arbitrum" | "ethereum") =>
@@ -75,6 +134,13 @@ export function registrationSteps(registration: Registration) {
   const indexedTx = (claim: { txHash: Hex } | null | undefined) =>
     claim && isHash(claim.txHash) ? claim.txHash : undefined;
   const step1Tx = sentTx("arbitrum") ?? indexedTx(claim.indexedClaim);
+  // The second from which Ethereum can usually read step 1. claim.visibleBy holds the same moment
+  // as text, and is set only when the indexer's time for the claim can be used.
+  const visibleFrom =
+    claim.visibleBy && claim.indexedClaim
+      ? claim.indexedClaim.timestamp +
+        ARBITRUM_CONFIRMATION_DAYS * SECONDS_PER_DAY
+      : null;
   const step2Tx =
     sentTx("ethereum") ??
     indexedTx(
@@ -92,9 +158,16 @@ export function registrationSteps(registration: Registration) {
           className="text-xs text-muted-foreground"
           data-testid="l1-reg-claim-can-wait"
         >
-          This one-time claim is required before voting or proposing. To make it
-          later, {E} chooses {A} as the voting power source in the vote panel,
-          which asks it to confirm this claim before voting.{" "}
+          This one-time claim is required before voting or proposing.{" "}
+          {/* The vote panel starts from the address itself, so there is no source to choose. */}
+          {sameAddress ? (
+            "The vote panel asks for it before voting."
+          ) : (
+            <>
+              To make it later, {E} chooses {A} as the voting power source in
+              the vote panel, which asks it to confirm this claim before voting.
+            </>
+          )}{" "}
           <WhyEthereumClaimCanWait />
         </p>
       )}
@@ -107,31 +180,44 @@ export function registrationSteps(registration: Registration) {
         </p>
       ) : ethereumIsWallet ? (
         <>
+          {/* The Ethereum claim is read when a vote is cast, so the old source stops at once. Only a
+              contract's Arbitrum One claim has to be in the state a proposal's first vote locks. */}
           {pairing.ethereumNames && (
             <Notice testId="l1-reg-replaces">
-              This replaces your current pairing with{" "}
-              <AddressName address={pairing.ethereumNames} on="arbitrum" />
-              {power.todayVotes !== undefined && (
-                <>
-                  {" "}
-                  (its voting power: {formatVotingPower(power.todayVotes)} ARB
-                  now)
-                </>
-              )}
-              . On new proposals voted on Ethereum, its votes use{" "}
-              {sameWallet ? "its own" : <>{A}&apos;s</>} voting power
+              After this step, this wallet votes with{" "}
+              {arbitrumIsWallet ? "its own" : <>{A}&apos;s</>} voting power
               {power.votingPower !== undefined && (
                 <> ({formatVotingPower(power.votingPower)} ARB now)</>
-              )}{" "}
-              instead. For an open proposal, the new source must have voting
-              power and authorize this wallet in the Arbitrum One state that
-              proposal’s first vote locks. A new Arbitrum One registration
-              counts only if Ethereum confirms it before that first vote.{" "}
-              {bySignature && (
+              )}
+              {!pairing.arbitrumSigns ? (
                 <>
-                  You still need {A} to authorize this wallet for the snapshot.
+                  {" "}
+                  only on proposals whose first vote comes after Ethereum
+                  confirms {arbitrumIsWallet ? "its" : <>{A}&apos;s</>} Arbitrum
+                  One claim
+                </>
+              ) : bySignature ? (
+                <>, with a signature from {A}</>
+              ) : sameWallet ? null : (
+                <>
+                  , with a signature from {A} on proposals whose first vote
+                  comes before Ethereum confirms {A}&apos;s Arbitrum One claim
                 </>
               )}
+              . It then can&apos;t vote with{" "}
+              {isAddressEqual(pairing.ethereumNames, address) ? (
+                "its own"
+              ) : (
+                <>
+                  <AddressName address={pairing.ethereumNames} on="arbitrum" />
+                  &apos;s
+                </>
+              )}
+              {power.todayVotes !== undefined && (
+                <> ({formatVotingPower(power.todayVotes)} ARB now)</>
+              )}
+              , on open proposals either. If an open proposal lets it use that
+              voting power, vote there before this step.
             </Notice>
           )}
           {sendsStep2 ? (
@@ -144,22 +230,22 @@ export function registrationSteps(registration: Registration) {
                   : `Name ${arbitrum} as the voting power source`
               }
               note={
-                actions.ensureL1.isWrongNetwork
-                  ? "Ethereum transaction. Your wallet switches to Ethereum first."
-                  : "Ethereum transaction"
-              }
-              queueHref={
                 safe.ethereumOwners.data?.length
-                  ? safeAppHref(draft.l1Id, address, "queue")
-                  : null
+                  ? `Ethereum transaction, sent to the Safe's queue in ${SAFE_WALLET}`
+                  : actions.ensureL1.isWrongNetwork
+                    ? "Ethereum transaction. Your wallet switches to Ethereum first."
+                    : "Ethereum transaction"
               }
+              queueHref={queueHref.ethereum}
               disabled={actions.busy || draft.readsFailed}
               onClick={() => void actions.claimOn("ethereum")}
             />
           ) : (
             <SwitchWallet
               testId="l1-reg-switch-ethereum"
-              text="Next: connect this address on Ethereum."
+              text={
+                inQueue("ethereum") ?? "Next: connect this address on Ethereum."
+              }
               onSwitch={() => switchSession("ethereum")}
             />
           )}
@@ -207,8 +293,10 @@ export function registrationSteps(registration: Registration) {
             {claim.provable
               ? "Yes. Ethereum can read this step now."
               : claim.provable === false
-                ? `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${claim.visibleBy ? `, around ${claim.visibleBy}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
-                : "Unknown"}
+                ? visibleFrom !== null && visibleFrom < Date.now() / 1000
+                  ? `Not yet. Confirmation is taking longer than the usual ${ARBITRUM_CONFIRMATION_DAYS} days.`
+                  : `Not yet. Ethereum can read this step about ${ARBITRUM_CONFIRMATION_DAYS} days after it's made${visibleFrom !== null ? `, around ${formatShortDate(visibleFrom)}` : ""} (up to ${ARBITRUM_CONFIRMATION_WORST_DAYS} days if confirmation is delayed).`
+                : `Not known yet. It usually takes ${ARBITRUM_CONFIRMATION_DAYS} days after the transaction, up to ${ARBITRUM_CONFIRMATION_WORST_DAYS}.`}
           </span>
         </p>
       )}
@@ -226,28 +314,29 @@ export function registrationSteps(registration: Registration) {
                 {ARBITRUM_CONFIRMATION_WORST_DAYS} days if delayed.{" "}
                 <HowEthereumReads />
               </span>{" "}
-              {ethereum === zeroAddress && claim.arbitrumNamesNow ? (
-                <>
-                  Until then,{" "}
-                  <AddressName address={claim.arbitrumNamesNow} on="ethereum" />{" "}
-                  can still vote on Ethereum with {A}&apos;s voting power.
-                </>
-              ) : sameWallet &&
+              {/* What the address named today can still do is in the notice below. */}
+              {ethereum === zeroAddress ? null : sameWallet &&
                 pairing.arbitrumSigns &&
                 claim.arbitrumNamesNow ? (
-                // The wallet signs as itself; the address it names can vote too.
                 <>
-                  Until then, this wallet can sign for itself or{" "}
-                  <AddressName address={claim.arbitrumNamesNow} on="ethereum" />{" "}
-                  can use the existing registration. Once a voting wallet is
-                  recorded on Ethereum for a snapshot, only that wallet can use
-                  this voting power on every proposal that shares it.
+                  Until then, this wallet can sign for itself. Once a voting
+                  wallet is recorded on Ethereum for a snapshot, only that
+                  wallet can use this voting power on every proposal that shares
+                  it.
                 </>
               ) : pairing.arbitrumSigns && !sameWallet ? (
                 <>
-                  Until then, {A} can authorize {E} with a signing link from the
-                  vote panel. One signature covers every proposal that uses the
-                  same Arbitrum One snapshot.
+                  Until then,{" "}
+                  {sameAddress ? (
+                    <>{A} can sign for itself.</>
+                  ) : (
+                    <>
+                      {A} can authorize {E} with a signing link from the vote
+                      panel.
+                    </>
+                  )}{" "}
+                  One signature covers every proposal that uses the same
+                  Arbitrum One snapshot.
                   {/* The address it names today can be recorded for a snapshot instead. */}
                   {claim.arbitrumNamesNow && (
                     <>
@@ -271,9 +360,9 @@ export function registrationSteps(registration: Registration) {
                       Until then, {E} cannot use {A}’s voting power on Ethereum.
                     </>
                   )}{" "}
-                  Execute this step within {PAIRING_WINDOW_DAYS} days of
-                  proposal creation to allow time for confirmation before the
-                  snapshot.
+                  This step counts for a proposal only if Ethereum confirms it
+                  before the first vote. Within {PAIRING_WINDOW_DAYS} days of
+                  the proposal&apos;s creation is safe.
                 </>
               )}
             </span>
@@ -326,9 +415,9 @@ export function registrationSteps(registration: Registration) {
                     .
                   </>
                 )}{" "}
-                Votes from{" "}
                 <AddressName address={claim.arbitrumNamesNow!} on="ethereum" />{" "}
-                on Ethereum stop counting on new proposals, and switching back
+                can still vote with your voting power on proposals whose first
+                vote comes before Ethereum confirms the change. Switching back
                 takes about {ARBITRUM_CONFIRMATION_DAYS} days.
               </Notice>
               {sendsStep1 && !draft.confirmation.replace && (
@@ -371,12 +460,20 @@ export function registrationSteps(registration: Registration) {
                 {power.votingPower !== undefined && (
                   <> ({fmt(power.votingPower)} now)</>
                 )}{" "}
-                on every new proposal, until you name another Ethereum address.
-                Only continue if it&apos;s your own Ethereum wallet, or you
-                confirmed it with its owner yourself. Being sent a link or a
-                message about it, or seeing it name your address on Ethereum,
-                doesn&apos;t show who controls it.
+                until you change it. After a change, it can still vote on
+                proposals whose first vote comes before Ethereum confirms that
+                change. Being sent a link or a message about it, or seeing it
+                name your address on Ethereum, doesn&apos;t show who controls
+                it.
               </p>
+              {otherOwnersOnEthereum && (
+                <p className="pl-6" data-testid="l1-reg-handover-owners">
+                  The Safe at this address on Ethereum has different owners.{" "}
+                  <span className="block break-all font-mono">
+                    {otherOwnersOnEthereum.join(", ")}
+                  </span>
+                </p>
+              )}
               <label className="flex cursor-pointer items-start gap-2 pl-6">
                 <input
                   type="checkbox"
@@ -415,18 +512,22 @@ export function registrationSteps(registration: Registration) {
                     ? "Arbitrum One transaction. Your wallet switches to Arbitrum One first."
                     : "Arbitrum One transaction"
               }
-              queueHref={
-                safe.owners?.length
-                  ? safeAppHref(draft.l2Id, arbitrum!, "queue")
-                  : null
+              queueHref={queueHref.arbitrum}
+              // Checking an earlier claim only reads the chain, so it doesn't wait for consent.
+              disabled={
+                actions.busy ||
+                draft.readsFailed ||
+                (!consent && actions.states.arbitrum?.phase !== "check")
               }
-              disabled={actions.busy || draft.readsFailed || !consent}
               onClick={() => void actions.claimOn("arbitrum")}
             />
           ) : arbitrumIsWallet ? (
             <SwitchWallet
               testId="l1-reg-switch-arbitrum"
-              text="Next: connect this address on Arbitrum One."
+              text={
+                inQueue("arbitrum") ??
+                "Next: connect this address on Arbitrum One."
+              }
               onSwitch={() => switchSession("arbitrum")}
             />
           ) : pairing.arbitrumSigns ? (
@@ -476,7 +577,7 @@ export function registrationSteps(registration: Registration) {
               <code className="break-all text-xs">
                 DelegateMapping.claim({ethereum})
               </code>{" "}
-              on Arbitrum One.
+              at {mappingLink("arbitrum")} on Arbitrum One.
             </p>
           )}
         </>
@@ -507,8 +608,8 @@ export function registrationSteps(registration: Registration) {
           body: step1Body,
           call: (
             <>
-              <Call>claim({ethereum})</Call> on the delegate mapping on Arbitrum
-              One, sent by{" "}
+              <Call>claim({ethereum})</Call> on the delegate mapping at{" "}
+              {mappingLink("arbitrum")} on Arbitrum One, sent by{" "}
               {arbitrumIsWallet ? (
                 "this wallet"
               ) : (
@@ -577,7 +678,8 @@ export function registrationSteps(registration: Registration) {
           ),
           call: (
             <>
-              <Call>claim({arbitrum})</Call> on the delegate mapping on Ethereum
+              <Call>claim({arbitrum})</Call> on the delegate mapping at{" "}
+              {mappingLink("ethereum")} on Ethereum
             </>
           ),
         }
@@ -593,15 +695,15 @@ export function registrationSteps(registration: Registration) {
           ? "The Ethereum claim is complete. The vote panel will ask for a signature if the snapshot needs one."
           : mode === "other"
             ? "This address can sign for the snapshot and confirm its one-time Ethereum claim at its first vote."
-            : "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim. The claim is also required before proposing."
+            : "When you first vote, the vote panel will ask you to sign for the snapshot and confirm a one-time Ethereum claim."
         : bySignature
           ? null
           : removed
             ? "Nothing to do. On Arbitrum One, this address names no Ethereum address."
             : !ethereum || !arbitrum
               ? mode === "holder"
-                ? "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
-                : "Nothing to do yet. Choose both addresses above."
+                ? "Nothing to do yet. Pick a voting wallet above."
+                : `Nothing to do yet. Choose the ${arbitrum ? "Ethereum" : "Arbitrum One"} address above.`
               : "Nothing to do. This pairing is set up.";
 
   return { removed, rows, left, nothingToDo };
