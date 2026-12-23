@@ -10,9 +10,12 @@
  *                 wallet that rejects; a separate voting address; nothing left to prove;
  *                 already voted; no power; voting while the indexer is down (the panel never
  *                 uses it)
- *   Outcomes      defeated; short of quorum; cancelled in the timelock; executed
  *
- * Runs on the stack e2e/l1-voting/run-worst-case.sh boots (PERMUTATIONS=1).
+ * A proposal's outcomes (defeated, short of quorum, cancelled in the timelock, executed) are in
+ * proposals.spec.ts.
+ *
+ * Runs on the stack e2e/l1-voting/run-worst-case.sh boots:
+ *   SPECS=e2e/l1-voting/permutations.spec.ts e2e/l1-voting/run-worst-case.sh
  */
 import { expect, test, type Page } from "@playwright/test";
 import { zeroAddress } from "viem";
@@ -326,6 +329,6 @@ test("registration: a Safe revokes its voting address; a later claim misses a lo
   await chooseDelegate(voter, TEST_SAFE);
   await expectBlocker(voter, "NEEDS_L2_CLAIM");
   await expect(panelOf(voter).getByTestId("l1-vote-blocked")).toContainText(
-    "Paired after this proposal's snapshot"
+    "Paired too late for this proposal"
   );
 });
