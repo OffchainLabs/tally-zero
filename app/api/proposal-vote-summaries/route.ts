@@ -1,4 +1,8 @@
-import { indexerErrorResponse, indexerFetch } from "@/lib/indexer/server";
+import {
+  indexerErrorResponse,
+  indexerFetch,
+  IndexerProxyAuthenticationError,
+} from "@/lib/indexer/server";
 import type {
   TallyProposalIndexEntry,
   TallyProposalVoteSummary,
@@ -43,7 +47,10 @@ export async function GET(): Promise<Response> {
             `/api/tally/proposals/${encodeURIComponent(
               governorAddress
             )}/${encodeURIComponent(entry.proposalId)}/vote-summary`
-          ).catch(() => null);
+          ).catch((error: unknown) => {
+            if (error instanceof IndexerProxyAuthenticationError) throw error;
+            return null;
+          });
 
           return voteSummary
             ? { proposalId: entry.proposalId, governorAddress, voteSummary }

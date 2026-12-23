@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("server-only", () => ({}));
+
 import {
   getIndexerUrl,
   indexerErrorResponse,
@@ -26,6 +28,7 @@ describe("indexerFetch", () => {
 
   it("resolves the base, forwards cookie + accept, joins base/path", async () => {
     vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://idx.example");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", undefined);
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response("{}", { status: 200 }));
@@ -37,9 +40,10 @@ describe("indexerFetch", () => {
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe("https://idx.example/api/me/avatar-intent");
-    expect(init).toMatchObject({
-      method: "POST",
-      headers: { accept: "application/json", cookie: "siwe_session=tok" },
+    expect(init?.method).toBe("POST");
+    expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
+      accept: "application/json",
+      cookie: "siwe_session=tok",
     });
   });
 
@@ -51,7 +55,68 @@ describe("indexerFetch", () => {
 
     await indexerFetch("/api/tally/stats");
 
-    expect(fetchMock.mock.calls[0][1]!.headers).not.toHaveProperty("cookie");
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has("cookie")).toBe(
+      false
+    );
+  });
+
+  it("uses only the configured credential and rejects upstream redirects", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://idx.example");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "test-secret");
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({}));
+
+    await indexerFetch("/api/tally/stats", {
+      headers: { "X-Governance-Indexer-Secret": "caller-secret" },
+      redirect: "follow",
+    });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(new Headers(init?.headers).get("x-governance-indexer-secret")).toBe(
+      "test-secret"
+    );
+    expect(init?.redirect).toBe("error");
+  });
+
+  it("rejects insecure upstreams before sending the credential", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "http://idx.example");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "test-secret");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    await expect(indexerFetch("/api/tally/stats")).rejects.toBeInstanceOf(
+      IndexerUnconfiguredError
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed credentials without passing them to fetch", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://idx.example");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "fixture\ncredential");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    await expect(indexerFetch("/api/tally/stats")).rejects.toBeInstanceOf(
+      IndexerUnconfiguredError
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps local HTTP working without a configured credential", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "http://localhost:42069");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", undefined);
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({}));
+
+    await indexerFetch("/api/tally/stats", {
+      headers: { "x-governance-indexer-secret": "caller-secret" },
+    });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("http://localhost:42069/api/tally/stats");
+    expect(new Headers(init?.headers).has("x-governance-indexer-secret")).toBe(
+      false
+    );
   });
 
   it("throws IndexerUnconfiguredError when the base URL is unset", async () => {

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("server-only", () => ({}));
+
 import { GET } from "./route";
 
 const SUMMARY = {
@@ -115,5 +117,26 @@ describe("proposal vote summaries aggregation", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Indexer upstream error.",
     });
+  });
+
+  it("does not cache a partial result when a summary rejects the proxy credential", async () => {
+    vi.stubEnv("GOVERNANCE_INDEXER_URL", "https://indexer.example.test");
+    vi.stubEnv("GOVERNANCE_INDEXER_SHARED_SECRET", "test-secret");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json([indexEntry("1", "0xaaa")]))
+      .mockResolvedValueOnce(
+        Response.json(
+          {},
+          {
+            status: 401,
+            headers: { "www-authenticate": "IndexerProxy" },
+          }
+        )
+      );
+
+    const response = await GET();
+
+    expect(response.status).toBe(502);
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 });
