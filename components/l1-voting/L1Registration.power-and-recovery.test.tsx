@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -52,6 +54,244 @@ import {
 } from "./L1Registration.fixtures";
 
 describe("pairing states", () => {
+  it("lets a full address in an After this tile and in the bar's legend break inside its box", async () => {
+    renderPage({ arbitrum: SAFE, ethereum: ALICE });
+    await openAdvanced();
+    await findRegElement("power-bar");
+    // jsdom has no layout: this holds the rule, not the widths.
+    const boxes = [
+      regElement("after-ethereum").querySelector("p")!,
+      ...regElement("after").querySelectorAll("li[data-part]"),
+    ];
+    expect(boxes.length).toBeGreaterThan(1);
+    for (const box of boxes)
+      expect(box.className).toContain("[overflow-wrap:anywhere]");
+  });
+
+  it.each([
+    [
+      "Not started",
+      "removes the Ethereum address it names",
+      ALICE,
+      { l2: VOTER },
+      zeroAddress,
+      "1 left",
+    ],
+    [
+      "Not started",
+      "is a Safe and removes the Ethereum address it names",
+      SAFE,
+      { l2: VOTER },
+      zeroAddress,
+      "1 left",
+    ],
+    [
+      "Not started",
+      "goes back to its own voting power from a claim on Arbitrum One",
+      ALICE,
+      { l2: VOTER },
+      ALICE,
+      "1 left",
+    ],
+    [
+      "Not started",
+      "goes back to its own voting power from a claim on Ethereum",
+      ALICE,
+      { l1: SAFE },
+      ALICE,
+      "1 left",
+    ],
+    [
+      "Not started",
+      "goes back to its own voting power from claims on both chains",
+      ALICE,
+      { l2: VOTER, l1: SAFE },
+      ALICE,
+      "2 left",
+    ],
+    [
+      "Half done",
+      "has sent the first of its two steps back to its own voting power",
+      ALICE,
+      { l2: ALICE, l1: SAFE },
+      ALICE,
+      "1 left",
+    ],
+  ] as const)(
+    'says "%s" with nothing sent from this page for a wallet that %s',
+    async (badge, _, wallet, claims, ethereum, left) => {
+      connect(wallet);
+      if ("l2" in claims) chain.l2.set(wallet.toLowerCase(), claims.l2);
+      if ("l1" in claims) chain.l1.set(wallet.toLowerCase(), claims.l1);
+      renderPage({ arbitrum: wallet, ethereum });
+      expect(await status()).toBe("half");
+      expect(regText("status")).toBe(badge);
+      expect(regText("todo")).toContain(left);
+    }
+  );
+
+  it("calls what a source has beyond the wallet's own delegated ARB the rest of its voting power", async () => {
+    // The wallet holds 80M ARB, all delegated to the Safe, whose voting power is 85M ARB.
+    chain.votes.set(ALICE.toLowerCase(), BigInt(0));
+    chain.votes.set(SAFE.toLowerCase(), BigInt(85) * MILLION_ARB);
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * MILLION_ARB);
+    chain.delegatesTo.set(ALICE.toLowerCase(), SAFE);
+    renderPage({ arbitrum: SAFE, ethereum: ALICE });
+    await openAdvanced();
+    await waitFor(() =>
+      expect(barParts()).toEqual([
+        ["yours", "The ARB you hold: 80M ARB"],
+        ["theirs", `Rest of ${SAFE}'s voting power: 5M ARB`],
+      ])
+    );
+    expect(regElement("power-bar").getAttribute("aria-label")).toBe(
+      `The ARB you hold: 80M ARB; Rest of ${SAFE}'s voting power: 5M ARB`
+    );
+    expect(afterTiles()[1]).toBe("Ethereum · You vote with85M ARB");
+  });
+
+  it("doesn't say that nobody votes with a wallet's voting power while that wallet picks another voting wallet", async () => {
+    renderPage();
+    await openAdvanced();
+    fireEvent.click(await findRegElement("l1-voter-change"));
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        "TodayOn Arbitrum One, this wallet names no other Ethereum wallet: it votes on Ethereum from itself."
+      )
+    );
+    expect(queryRegElement("after")).toBeNull();
+    expect(document.body.textContent).not.toContain("Nobody votes with it");
+    // With a wallet picked, the page says again what follows.
+    fireEvent.change(regElement("l1-voter-input"), {
+      target: { value: OTHER },
+    });
+    fireEvent.click(regElement("l1-voter-continue"));
+    await waitFor(() =>
+      expect(afterTiles()).toEqual([
+        "Arbitrum One · This wallet votes with5M ARB",
+        `Ethereum · ${OTHER} votes with5M ARB`,
+      ])
+    );
+  });
+
+  it.each([
+    [
+      "no address",
+      zeroAddress,
+      "On Arbitrum One, this wallet names no other Ethereum wallet: it votes on Ethereum from itself.",
+      true,
+    ],
+    [
+      "another address",
+      OTHER,
+      `On Arbitrum One, this wallet names no other Ethereum wallet, but on Ethereum it names ${OTHER}, so its votes there don't use its own voting power.`,
+      false,
+    ],
+  ] as const)(
+    "waits for a wallet's own Ethereum claim, which names %s, before saying whether it votes on Ethereum from itself",
+    async (_, names, line, current) => {
+      const gate = Promise.withResolvers<typeof names>();
+      chain.l1.set(ALICE.toLowerCase(), gate.promise);
+      renderPage({ arbitrum: ALICE, ethereum: VOTER });
+      await openAdvanced();
+      // The pair is read. The wallet's own claim on Ethereum isn't.
+      await findRegElement("status");
+      const itself = () => voters().find((row) => row.ethereum === ALICE)!;
+      expect(itself().text).toMatch(/^This wallet itself/);
+      expect(queryRegElement("today")).toBeNull();
+      expect(itself().text).not.toContain("Current");
+      await act(async () => gate.resolve(names));
+      await waitFor(() => expect(todayText()).toBe(`Today${line}`));
+      expect(itself().text.includes("Current")).toBe(current);
+    }
+  );
+
+  it("doesn't mark a contract as naming no Ethereum address before its Arbitrum One claim is read", async () => {
+    connect(SAFE);
+    const gate = Promise.withResolvers<typeof OTHER>();
+    chain.l2.set(SAFE.toLowerCase(), gate.promise);
+    renderPage({ arbitrum: SAFE, ethereum: VOTER });
+    await openAdvanced();
+    const row = (ethereum: string) =>
+      voters().find((voter) => voter.ethereum === ethereum);
+    await waitFor(() => expect(row("")?.text).toMatch(/^None yet/));
+    expect(row("")!.text).not.toContain("Current");
+    await act(async () => gate.resolve(OTHER));
+    await waitFor(() => expect(row(OTHER)?.text).toContain("Current"));
+    expect(row("")).toBeUndefined();
+  });
+
+  it("says a full address with a typo doesn't match its checksum, where a partial one isn't full", async () => {
+    renderPage();
+    await openAdvanced();
+    fireEvent.click(await findRegElement("delegate-change"));
+    const input = regElement("delegate-input");
+    const next = regElement("delegate-continue") as HTMLButtonElement;
+    fireEvent.change(input, { target: { value: "0x5afe" } });
+    expect(screen.getByText("Enter a full address.")).toBeTruthy();
+    // All 42 characters, one letter in the wrong case.
+    fireEvent.change(input, { target: { value: SAFE.replace("5A", "5a") } });
+    expect(next.disabled).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(
+      screen.getByText(
+        "This address doesn't match its checksum. Check it for a typo."
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText("Enter a full address.")).toBeNull();
+  });
+
+  it("takes the zero address for the Ethereum side only: no voting power comes from it", async () => {
+    renderPage();
+    await openAdvanced();
+    fireEvent.click(await findRegElement("delegate-change"));
+    const input = regElement("delegate-input");
+    fireEvent.change(input, { target: { value: zeroAddress } });
+    expect(
+      (regElement("delegate-continue") as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText("Enter a valid, nonzero address.")).toBeTruthy();
+    // Enter in the box doesn't take it either: the box stays open, on the same pair.
+    fireEvent.submit(input.closest("form")!);
+    expect(regElement("delegate-input")).toBe(input);
+    expect(queryRegElement("steps")).toBeNull();
+    // On the Ethereum side the zero address is a choice: it removes the address named.
+    fireEvent.click(screen.getByText("Cancel"));
+    fireEvent.click(regElement("l1-voter-change"));
+    fireEvent.change(regElement("l1-voter-input"), {
+      target: { value: zeroAddress },
+    });
+    expect(
+      (regElement("l1-voter-continue") as HTMLButtonElement).disabled
+    ).toBe(false);
+    expect(screen.queryByText("Enter a valid, nonzero address.")).toBeNull();
+  });
+
+  it("says from which proposals a pairing counts, also while Ethereum can't read the source's claim yet", async () => {
+    // This wallet names the Safe on Ethereum, and the Safe's claim on Arbitrum One isn't confirmed.
+    chain.l1.set(ALICE.toLowerCase(), SAFE);
+    chain.l2.set(SAFE.toLowerCase(), ALICE);
+    mocks.registration.mockResolvedValue({
+      delegate: SAFE,
+      l2Claim: {
+        l2Delegate: SAFE,
+        l1Address: ALICE.toLowerCase(),
+        timestamp: 1_700_000_000,
+      },
+      l2ClaimProvable: false,
+      l1Claimers: [],
+    });
+    renderPage();
+    expect(await status()).toBe("paired");
+    expect(await findRegText("provable")).toMatch(/^Not yet\./);
+    await waitFor(() =>
+      expect(todayText()).toBe(
+        `TodayOn Arbitrum One, ${SAFE} names this wallet, so it votes on Ethereum with ${SAFE}'s voting power (5M ARB) only on proposals whose first vote comes after Ethereum confirms ${SAFE}'s Arbitrum One claim.`
+      )
+    );
+  });
+
   it.each(["pending", "another wallet"])(
     "withholds the removal forecast when the holder's Ethereum claim is unavailable (%s)",
     async (mode) => {
@@ -113,7 +353,10 @@ describe("pairing states", () => {
       true
     );
     expect(regText("tx-details")).toMatch(
-      /claim\(0x5afe.*\) on the delegate mapping on Ethereum$/i
+      new RegExp(
+        `claim\\(0x5afe.*\\) on the delegate mapping at ${L1_MAPPING} on Ethereum$`,
+        "i"
+      )
     );
 
     // Back to its own: nothing to do.
@@ -121,6 +364,32 @@ describe("pairing states", () => {
     await waitFor(async () => expect(await status()).toBe("same"));
     expect(queryRegElement("l1-submit")).toBeNull();
     expect(regElement("nothing")).toBeTruthy();
+  });
+
+  it("keeps what the wallet votes with today on screen while a picked source is read", async () => {
+    const today =
+      "TodayThis wallet votes on Ethereum with its own voting power: 5M ARB.";
+    const gate = Promise.withResolvers<typeof zeroAddress>();
+    chain.l2.set(SAFE.toLowerCase(), gate.promise);
+    renderPage();
+    await openAdvanced();
+    await waitFor(() => expect(todayText()).toBe(today));
+    await type("l1-reg-delegate", SAFE);
+    expect(shown("l1-reg-delegate")).toBe(SAFE);
+    expect(queryRegElement("status")).toBeNull();
+    expect(todayText()).toBe(today);
+    expect((await source(ALICE)).textContent).toContain("Current");
+    await act(async () => gate.resolve(zeroAddress));
+    expect(await status()).toBe("half");
+    expect(todayText()).toBe(today);
+  });
+
+  it("doesn't say it's checking today's source when the pair with that source can't be read", async () => {
+    chain.l1.set(ALICE.toLowerCase(), SAFE);
+    mocks.failClaimed = (who) => who === SAFE;
+    renderPage();
+    await findRegElement("pairing-error");
+    expect(queryRegElement("today")).toBeNull();
   });
 
   it("pairs with the typed Safe without moving any of the wallet’s own ARB", async () => {
@@ -168,7 +437,7 @@ describe("pairing states", () => {
     renderPage();
     await waitFor(() =>
       expect(todayText()).toMatch(
-        /^TodayOn Arbitrum One, 0x\S+ names this wallet, so it votes on Ethereum with 0x\S+'s voting power: 7M ARB\.$/
+        /^TodayOn Arbitrum One, 0x\S+ names this wallet, so it votes on Ethereum with 0x\S+'s voting power \(7M ARB\) on proposals whose first vote comes after Ethereum confirms 0x\S+'s Arbitrum One claim\.$/
       )
     );
     const today = await source(OTHER);
@@ -176,7 +445,7 @@ describe("pairing states", () => {
     expect(today.getAttribute("aria-checked")).toBe("false");
     expect((await source(SAFE)).getAttribute("aria-checked")).toBe("true");
     expect(await findRegText("replaces")).toMatch(
-      /replaces your current pairing with 0x.* \(its voting power: 7M ARB now\)\. On new proposals voted on Ethereum, its votes use 0x5afe.*'s voting power \(5M ARB now\) instead\./i
+      /^After this step, this wallet votes with 0x5afe\S+'s voting power \(5M ARB now\) only on proposals .* It then can't vote with 0x\S+'s \(7M ARB now\), on open proposals either\./i
     );
   });
 
@@ -245,6 +514,18 @@ describe("pairing states", () => {
     expect(regText("tx-details")).not.toMatch(/delegate\(/);
   });
 
+  it("doesn't call ARB that isn't delegated part of a removed source's voting power", async () => {
+    savePair(zeroAddress, ALICE);
+    chain.balances.set(ALICE.toLowerCase(), BigInt(80) * MILLION_ARB);
+    renderPage();
+    const own = await source(ALICE);
+    // The wallet's balance and its delegate, the zero address, are read.
+    await waitFor(() =>
+      expect(own.textContent).toContain("delegated to you by other holders")
+    );
+    expect(queryRegElement("existing-delegation")).toBeNull();
+  });
+
   it("says so when a connected Safe's claim can't be read, instead of saying it names nobody", async () => {
     connect(SAFE);
     chain.l2.set(SAFE.toLowerCase(), VOTER);
@@ -294,7 +575,7 @@ describe("pairing states", () => {
       );
       expect(queryRegElement("status")).toBeNull();
       expect(regText("nothing")).toBe(
-        "Nothing to do yet. Pick a voting wallet above to use this voting power on Ethereum."
+        "Nothing to do yet. Pick a voting wallet above."
       );
     });
 
@@ -422,24 +703,38 @@ describe("pairing states", () => {
     await waitFor(async () => expect(await status()).toBe("same"));
   });
 
-  it("says when a done step 1 isn't confirmed on Ethereum yet, and how long that takes", async () => {
-    connect(VOTER);
-    chain.l2.set(VOTER.toLowerCase(), OTHER);
-    mocks.registration.mockResolvedValue({
-      delegate: VOTER,
-      l2Claim: {
-        l2Delegate: VOTER,
-        l1Address: OTHER.toLowerCase(),
-        timestamp: 1_700_000_000,
-      },
-      l2ClaimProvable: false,
-      l1Claimers: [],
-    });
-    renderPage();
-    expect(await findRegText("provable")).toMatch(
-      /^Not yet\. Ethereum can read this step about 7 days after it's made.*\(up to 14 days if confirmation is delayed\)\.$/
-    );
-  });
+  it.each([
+    [
+      2,
+      (due: string) =>
+        `Not yet. Ethereum can read this step about 7 days after it's made, around ${due} (up to 14 days if confirmation is delayed).`,
+    ],
+    // A date that has passed is no longer given as what to expect.
+    [10, () => "Not yet. Confirmation is taking longer than the usual 7 days."],
+  ])(
+    "says when a done step 1 isn't confirmed on Ethereum yet, and how long that takes, %i days after it was made",
+    async (daysAgo, text) => {
+      const made = Math.floor(Date.now() / 1000) - daysAgo * 86_400;
+      connect(VOTER);
+      chain.l2.set(VOTER.toLowerCase(), OTHER);
+      mocks.registration.mockResolvedValue({
+        delegate: VOTER,
+        l2Claim: {
+          l2Delegate: VOTER,
+          l1Address: OTHER.toLowerCase(),
+          timestamp: made,
+        },
+        l2ClaimProvable: false,
+        l1Claimers: [],
+      });
+      renderPage();
+      const due = new Date((made + 7 * 86_400) * 1000).toLocaleDateString(
+        undefined,
+        { month: "short", day: "numeric", year: "numeric" }
+      );
+      await waitFor(() => expect(regText("provable")).toBe(text(due)));
+    }
+  );
 
   it.each([
     ["an older claim", SAFE, false, true],
@@ -467,7 +762,9 @@ describe("pairing states", () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       expect(mocks.registration).toHaveBeenCalled();
-      expect(provable.textContent).toBe("Unknown");
+      expect(provable.textContent).toBe(
+        "Not known yet. It usually takes 7 days after the transaction, up to 14."
+      );
     }
   );
 
@@ -506,7 +803,9 @@ describe("pairing states", () => {
       });
       expect(mocks.registration).toHaveBeenCalled();
       expect(screen.queryByText(/View transaction/)).toBeNull();
-      expect(regText("provable")).toBe("Unknown");
+      expect(regText("provable")).toBe(
+        "Not known yet. It usually takes 7 days after the transaction, up to 14."
+      );
       // With nothing to link, step 1's line under the title is hidden, not an empty gap.
       expect(regElement("l2-claim").hidden).toBe(true);
       expect(regElement("l2-claim").getAttribute("data-names")).toBe(VOTER);
@@ -631,6 +930,20 @@ describe("pairing states", () => {
     expect(regElement("delegate-change")).toBeTruthy();
     expect(screen.queryByText(/signers?$/)).toBeNull();
   });
+
+  it("doesn't tell a personal wallet that is picking a voting wallet that its voting power is unused", async () => {
+    connect(VOTER);
+    renderPage();
+    await openAdvanced();
+    expect(await status()).toBe("same");
+    // Until it picks one, it still votes on Ethereum from itself.
+    fireEvent.click(regElement("l1-voter-change"));
+    await waitFor(() =>
+      expect(regText("nothing")).toBe(
+        "Nothing to do yet. Pick a voting wallet above."
+      )
+    );
+  });
 });
 
 describe("Safe steps", () => {
@@ -686,6 +999,39 @@ describe("Safe steps", () => {
 });
 
 describe("registration recovery and wallet handoff", () => {
+  it("keeps a link's pair on the page while a second wallet is asked to connect and declines", async () => {
+    connect(OTHER);
+    const client = renderPage({ arbitrum: SAFE, ethereum: VOTER });
+    const notice = await findRegElement("from-link");
+    // The page has taken the link's query out of the URL by now.
+    mocks.params = new URLSearchParams();
+    // The page is imported here, after the fixtures have set up its mocks.
+    const { L1Registration } = await import("./L1Registration");
+    const container = notice.closest<HTMLElement>("body > div")!;
+    // Renders the mounted page again, as when wagmi reports the account anew.
+    const report = (isConnected: boolean) => {
+      mocks.account.isConnected = isConnected;
+      render(
+        <QueryClientProvider client={client}>
+          <L1Registration />
+        </QueryClientProvider>,
+        { container }
+      );
+    };
+    try {
+      // While the second wallet is asked, wagmi keeps the first wallet's address and reports
+      // isConnected false.
+      report(false);
+      expect(regElement("from-link")).toBe(notice);
+      report(true);
+      expect(regElement("from-link")).toBe(notice);
+      expect(shown("l1-reg-delegate")).toBe(SAFE);
+      expect(shown("l1-reg-l1-voter")).toBe(VOTER);
+    } finally {
+      mocks.account.isConnected = true;
+    }
+  });
+
   it("waits for both code checks before accepting a self-pairing link", async () => {
     mocks.ethereumDown = true;
     connect(SAFE);
@@ -711,6 +1057,25 @@ describe("registration recovery and wallet handoff", () => {
     await clickAction(await step1Control("l1-reg-l2-submit"));
     expect(mocks.ensure).toHaveBeenCalled();
     expect(mocks.writeContractAsync).not.toHaveBeenCalled();
+  });
+
+  it("doesn't pair a Safe with its own address when a later read of its code fails", async () => {
+    connect(SAFE);
+    const client = renderPage();
+    await findRegElement("safe-setup");
+    const failCode = vi.spyOn(chain.code, "get").mockImplementation(() => {
+      throw new Error("RPC rate limited");
+    });
+    try {
+      await act(() =>
+        client.refetchQueries({ queryKey: ["l1-voting", "l2-code"] })
+      );
+      expect(queryRegElement("steps")).toBeNull();
+      expect(sessionStorage.getItem(STORAGE_KEYS.L1_PAIRING_DRAFT)).toBeNull();
+      expect(regText("own-read-error")).toMatch(/rate limited/);
+    } finally {
+      failCode.mockRestore();
+    }
   });
 
   it("preserves the linked authorization method when a pairing read fails", async () => {
