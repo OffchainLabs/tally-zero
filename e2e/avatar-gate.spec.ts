@@ -1,49 +1,46 @@
+import type { MeResponse } from "@/lib/siwe/types";
+
 import { expect, test } from "./fixtures/test";
 
-// 1x1 transparent PNG — small enough to be well under the 2MB cap, and real PNG
-// bytes so it survives the server's content sniffing.
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-  "base64"
-);
+const avatar = {
+  name: "avatar.png",
+  mimeType: "image/png",
+  buffer: Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64"
+  ),
+};
 
-// Covers POST /api/me/avatar-intent's 401 and 403 branches, which the happy path
-// in profile.spec.ts cannot reach.
-//
-// The 429 branch is deliberately NOT covered. Reaching it means exhausting the
-// real per-address limiter with a key that *is* a delegate, which would leave
-// that key rate-limited for the rest of the run and make the suite's result
-// depend on test order. It stays covered by the indexer's own unit tests.
+// Leave 429 to the indexer tests so the suite never exhausts a delegate's quota.
 test.describe("avatar upload gate", () => {
   test("refuses an address with no delegated voting power (403)", async ({
     signedInPage,
   }) => {
-    // The `noVotingPower` key holds ARB but has delegated all of it away, so the
-    // indexer's delegatedVotesCount is 0. It is the only dev key that can take
-    // this branch — every other funded key is a delegate.
     const page = await signedInPage("noVotingPower");
+    // The form only refreshes its cached profile on success.
+    async function readPicture() {
+      const res = await page.request.get("/api/governance-indexer/api/me");
+      await expect(res).toBeOK();
+      const { profile } = (await res.json()) as MeResponse;
+      expect(profile).toHaveProperty("picture");
+      return profile.picture;
+    }
 
-    await page.getByTestId("profile-avatar-input").setInputFiles({
-      name: "avatar.png",
-      mimeType: "image/png",
-      buffer: PNG,
-    });
+    const before = await readPicture();
+    const [upload] = await Promise.all([
+      page.waitForResponse("**/api/profile/avatar"),
+      page.getByTestId("profile-avatar-input").setInputFiles(avatar),
+    ]);
 
+    expect(upload.status()).toBe(403);
     await expect(
       page.getByText(/Uploading an avatar requires at least 5,000 ARB/)
     ).toBeVisible();
-    // Rejected before storage, so nothing is attached to the profile.
-    await expect(page.getByTestId("profile-avatar-preview")).toHaveCount(0);
+    expect(await readPicture()).toBe(before);
   });
 
-  test("authorizes before inspecting the file at all", async ({
-    signedInPage,
-  }) => {
+  test("returns 403 even for an invalid image", async ({ signedInPage }) => {
     const page = await signedInPage("noVotingPower");
-
-    // A plain text file would be a 400 for a delegate. This key is not one, so
-    // the delegate check is what surfaces — proving the gate runs first and an
-    // unauthorized caller cannot make the server read its upload.
     const res = await page.request.post("/api/profile/avatar", {
       multipart: {
         file: {
@@ -57,17 +54,20 @@ test.describe("avatar upload gate", () => {
     expect(res.status()).toBe(403);
   });
 
-  test("requires a session (401)", async ({ browser }) => {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-
-    const res = await page.request.post("/api/profile/avatar", {
-      multipart: {
-        file: { name: "avatar.png", mimeType: "image/png", buffer: PNG },
-      },
+  test("rejects an upload without cookies (401)", async ({ request }) => {
+    const res = await request.post("/api/profile/avatar", {
+      multipart: { file: avatar },
     });
-
     expect(res.status()).toBe(401);
-    await context.close();
+  });
+
+  test("relays the indexer's 401 for a theme cookie", async ({ request }) => {
+    // An unrelated cookie gets past the route's early no-cookie check.
+    const res = await request.post("/api/profile/avatar", {
+      headers: { cookie: "theme=dark" },
+      multipart: { file: avatar },
+    });
+    expect(res.status()).toBe(401);
+    expect(await res.json()).toEqual({ error: "Not signed in." });
   });
 });
