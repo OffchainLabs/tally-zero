@@ -26,9 +26,12 @@ export class DeploymentCheckError extends Error {
   }
 }
 
-/** What a page says when the pin doesn't match the chain. */
+/**
+ * What a page says when the pin doesn't match the chain. Settings render only in dev mode, so it
+ * names the parameter, without a "?": a proposal's address already has one.
+ */
 export const DEPLOYMENT_CHECK_FAILED =
-  "L1 voting is paused on this site. The contract addresses it pins don't match what your Ethereum RPC reports. If you set a custom Ethereum RPC, check it in Settings.";
+  "L1 voting is paused on this site. The contract addresses it pins don't match what your Ethereum RPC reports. If you set a custom Ethereum RPC, add devmode=true to this page's address and check it in Settings.";
 
 /**
  * The deployment for this L1: the pinned one, once the chain agrees with it, or, on the local

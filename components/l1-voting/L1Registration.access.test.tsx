@@ -1,20 +1,22 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
 import { HttpRequestError } from "viem";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DeploymentCheckError } from "@/lib/l1-voting/trust";
 
 import { L1Registration } from "./L1Registration";
 
-const { deployment, refetch } = vi.hoisted(() => ({
+const { deployment, refetch, account, open } = vi.hoisted(() => ({
   deployment: vi.fn(),
   refetch: vi.fn(),
+  account: { isConnected: true },
+  open: vi.fn(),
 }));
 
 vi.mock("@/env", () => ({ env: {} }));
-vi.mock("wagmi", () => ({ useAccount: () => ({ isConnected: true }) }));
-vi.mock("@reown/appkit/react", () => ({ useAppKit: () => ({}) }));
+vi.mock("wagmi", () => ({ useAccount: () => account }));
+vi.mock("@reown/appkit/react", () => ({ useAppKit: () => ({ open }) }));
 vi.mock("@/hooks/use-l1-voting-trust", () => ({
   useL1VotingDeployment: deployment,
 }));
@@ -25,12 +27,19 @@ function renderUnavailable(error?: Error) {
   return screen.getByTestId("l1-registration-unavailable");
 }
 
+afterEach(() => {
+  account.isConnected = true;
+});
+
 describe("pairing states", () => {
   it("says L1 voting is paused when the pin doesn't match the chain", () => {
     const notice = renderUnavailable(
       new DeploymentCheckError(["rollup: A vs B"])
     );
     expect(notice.textContent).toMatch(/^L1 voting is paused on this site\./);
+    expect(notice.textContent).toContain(
+      "add devmode=true to this page's address and check it in Settings."
+    );
   });
 
   it("says L1 voting is not available while no deployment is pinned", () => {
@@ -59,5 +68,13 @@ describe("pairing states", () => {
     );
     fireEvent.click(screen.getByText("Try again"));
     expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("asks a visitor without a connected wallet to connect one", () => {
+    account.isConnected = false;
+    deployment.mockReturnValue({ data: {}, isPending: false, error: null });
+    render(<L1Registration />);
+    fireEvent.click(screen.getByRole("button", { name: "Connect Wallet" }));
+    expect(open).toHaveBeenCalledOnce();
   });
 });
