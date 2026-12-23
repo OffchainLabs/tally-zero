@@ -460,6 +460,8 @@ describe("ProposalPage for an L1 voting proposal", () => {
     expect(html).toContain('data-testid="l1-proposal-verified"');
     for (const id of ["l1-proposal-indexer-down", "l1-proposal-not-indexed"])
       expect(html.includes(`data-testid="${id}"`)).toBe(id === shown);
+    // Whether voting is open is the vote panel's to say: the proposal may be closed.
+    expect(html).not.toContain("Voting still works");
   });
 
   it("refuses a governor in the link that is not the pinned one, before reading or registering it", () => {
@@ -507,6 +509,10 @@ describe("ProposalPage for an L1 voting proposal", () => {
   );
 
   it("stops when the pinned deployment doesn't match the chain", () => {
+    mocks.knownDeployment.mockReturnValue({
+      governor: L1_GOVERNOR,
+      l1ChainId: 1337,
+    });
     mocks.deployment = {
       data: undefined,
       isLoading: false,
@@ -516,6 +522,10 @@ describe("ProposalPage for an L1 voting proposal", () => {
 
     expect(html).toContain("L1 voting is paused");
     expect(html).toContain("don&#x27;t match what your Ethereum RPC reports");
+    // Settings exist only in dev mode. No "?" before it: a proposal's address already has one.
+    expect(html).toContain(
+      "add devmode=true to this page&#x27;s address and check it in Settings."
+    );
     expect(html).not.toContain("Try again");
     expect(html).not.toContain('data-testid="l1-vote-panel"');
     expect(mocks.useL1Proposal).not.toHaveBeenCalled();
@@ -576,6 +586,69 @@ describe("ProposalPage for an L1 voting proposal", () => {
     const { queryByRole } = render(<ProposalPage proposalId="42" />);
     expect(queryByRole("tab", { name: "Description" })).not.toBeNull();
     expect(queryByRole("tab", { name: "Actions" })).toBeNull();
+  });
+
+  describe("with a pinned deployment, before its check of the contracts has passed", () => {
+    beforeEach(() => {
+      // A pin on every chain: only the one on this app's L1 (1337 here) counts.
+      mocks.knownDeployment.mockImplementation((l1ChainId: number) => ({
+        governor: L1_GOVERNOR,
+        l1ChainId,
+      }));
+      // The content check needs the checked deployment, so it has not started.
+      pendingVerification();
+    });
+
+    it("shows the pinned governor's proposal from the indexer while the check runs, with voting waiting", () => {
+      mocks.deployment = { data: undefined, error: null };
+      const html = renderPage();
+
+      expect(html).toContain("Recover the bridge");
+      expect(html).toContain("Move funds back.");
+      expect(html).toContain('data-testid="l1-proposal-checking"');
+      expect(html).toContain('data-blocked-pending="true"');
+      expect(html).toContain(
+        'data-blocked-reason="Checking the proposal&#x27;s content on Ethereum…"'
+      );
+      expect(mocks.useVerifiedProposal.mock.lastCall?.[1]).toBeUndefined();
+    });
+
+    it("shows it when the check can't read Ethereum, with voting off, and can check again", () => {
+      const refetch = vi.fn();
+      mocks.deployment = { data: undefined, error: logRequestError(), refetch };
+      const html = renderPage();
+
+      expect(html).toContain("Move funds back.");
+      expect(html).toContain(
+        "Could not confirm this proposal on Ethereum: HTTP request failed. Status 429 (rate limited)."
+      );
+      expect(html).not.toContain('data-testid="l1-proposal-checking"');
+      expect(html).toContain('data-blocked-pending="false"');
+      expect(html).toContain(
+        "(HTTP request failed. Status 429 (rate limited).), so voting is disabled."
+      );
+      expect(html).not.toContain("KEY123");
+
+      expectRetry(refetch);
+    });
+
+    it.each([
+      ["another governor", `eip155:1337:${FOREIGN_GOVERNOR}`],
+      [
+        "the pinned address on a chain that is not this app's L1",
+        `eip155:1:${L1_GOVERNOR}`,
+      ],
+    ])("reads nothing for %s until the check has passed", (_, govId) => {
+      for (const deployment of [
+        { data: undefined, error: null },
+        { data: undefined, error: new Error("RPC down"), refetch: vi.fn() },
+      ]) {
+        mocks.deployment = deployment;
+        const html = renderPage(govId);
+        expect(html).not.toContain('data-testid="l1-proposal-page"');
+        expect(mocks.useL1Proposal).not.toHaveBeenCalled();
+      }
+    });
   });
 
   describe("when the proposal could not be confirmed", () => {
