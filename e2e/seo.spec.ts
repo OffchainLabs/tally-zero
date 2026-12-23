@@ -141,6 +141,7 @@ test.describe("production HTML", () => {
       "/proposal/new",
       "/delegates/register",
       "/delegates/my-delegation",
+      "/delegates/l1-registration",
     ]) {
       await page.goto(path);
       await expect(page.locator('meta[name="robots"]')).toHaveAttribute(

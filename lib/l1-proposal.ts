@@ -87,7 +87,8 @@ export interface L1ProposalView {
   display: L1DisplayStatus;
   description: string;
   snapshotBlock: number;
-  snapshotLocked: boolean;
+  /** Null until the governor or the indexer has said. */
+  snapshotLocked: boolean | null;
   quorum: string | null;
   /** The indexer's request failed: shown from Ethereum alone, without tallies or stages. */
   fromChainOnly: boolean;
@@ -145,7 +146,7 @@ export function l1ProposalView({
       onChain.snapshotBlock ??
       entry?.snapshotBlock ??
       Number(verified?.startBlock ?? 0),
-    snapshotLocked: onChain.snapshotLocked ?? Boolean(entry?.snapshotLocked),
+    snapshotLocked: onChain.snapshotLocked ?? entry?.snapshotLocked ?? null,
     quorum: entry?.quorum ?? null,
     fromChainOnly: !entry && indexerError !== null,
     verified: !!verified && !mismatch,

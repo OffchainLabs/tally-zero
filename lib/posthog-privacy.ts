@@ -33,9 +33,18 @@ export const PRIVATE_PROPERTY_KEYS: readonly string[] = [
  * Query parameters masked out of `$current_url`, `$initial_current_url`, and
  * the session entry URL via `mask_personal_data_properties`. `rpc` is a
  * user-supplied RPC endpoint that can embed a provider API key; `draft` is a
- * server draft id bound to a signed-in wallet.
+ * server draft id bound to a signed-in wallet. `arbitrum` and `ethereum` (the
+ * L1 voting pairing link) and `l1SignFor` and `l1Delegate` (the signing link)
+ * are the two wallet addresses of a pairing, which may not be on chain yet.
  */
-export const MASKED_QUERY_PARAMS: readonly string[] = ["rpc", "draft"];
+export const MASKED_QUERY_PARAMS: readonly string[] = [
+  "rpc",
+  "draft",
+  "arbitrum",
+  "ethereum",
+  "l1SignFor",
+  "l1Delegate",
+];
 
 const PRIVATE_KEY_SET = new Set(PRIVATE_PROPERTY_KEYS);
 const PRIVATE_PREFIXES = [

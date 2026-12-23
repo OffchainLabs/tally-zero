@@ -54,15 +54,24 @@ function mount(
   })
 ) {
   const initialProps: Props = { h: hint, id };
-  return renderHook(
-    ({ h, id = "42" }: Props) => useVerifiedProposal(id, deployment, h),
-    {
-      initialProps,
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    }
-  );
+  // The data of every render, also of one that a later render replaces before a test can look.
+  const renders: unknown[] = [];
+  return {
+    renders,
+    ...renderHook(
+      ({ h, id = "42" }: Props) => {
+        const check = useVerifiedProposal(id, deployment, h);
+        renders.push(check.data);
+        return check;
+      },
+      {
+        initialProps,
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    ),
+  };
 }
 
 beforeEach(() => {
@@ -271,6 +280,34 @@ it("keeps a verified result when the indexer's creation block arrives later", as
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(result.current.data).toBe(verified);
   expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a verified result in every render when the indexer stops returning the entry it had", async () => {
+  const { result, rerender, renders } = mount(undefined);
+  rerender({ h: 70_000 });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  const verified = result.current.data;
+
+  renders.length = 0;
+  rerender({ h: null });
+  expect(renders).not.toHaveLength(0);
+  for (const data of renders) expect(data).toBe(verified);
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a verified result in every render when the entry goes away and the check without it never finished", async () => {
+  mocks.verifyProposal.mockReturnValueOnce(new Promise(() => {}));
+  const { result, rerender, renders } = mount(null);
+  await waitFor(() => expect(mocks.verifyProposal).toHaveBeenCalledTimes(1));
+  rerender({ h: 70_000 });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  const verified = result.current.data;
+
+  renders.length = 0;
+  rerender({ h: null });
+  expect(renders).not.toHaveLength(0);
+  for (const data of renders) expect(data).toBe(verified);
+  expect(mocks.verifyProposal).toHaveBeenCalledTimes(2);
 });
 
 it("never shows one proposal's verified result under another proposal's id", async () => {

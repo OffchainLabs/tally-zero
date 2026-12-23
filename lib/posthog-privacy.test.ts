@@ -67,7 +67,14 @@ describe("isPrivateProperty", () => {
 
 describe("MASKED_QUERY_PARAMS", () => {
   it("covers the params that can carry secrets or account-bound ids", () => {
-    expect(MASKED_QUERY_PARAMS).toEqual(["rpc", "draft"]);
+    expect(MASKED_QUERY_PARAMS).toEqual([
+      "rpc",
+      "draft",
+      "arbitrum",
+      "ethereum",
+      "l1SignFor",
+      "l1Delegate",
+    ]);
   });
 });
 
