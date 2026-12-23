@@ -381,7 +381,7 @@ beforeEach(() => {
       })
     )
   );
-  mocks.signTypedDataAsync.mockResolvedValue(`0x${"11".repeat(65)}`);
+  mocks.signTypedDataAsync.mockResolvedValue(`0x${"11".repeat(64)}1b`);
   mocks.waitForTransactionReceipt.mockImplementation(async ({ hash }) =>
     mine(hash)
   );
@@ -431,7 +431,7 @@ describe("ready to vote", () => {
         "address",
         "todo",
         expect.stringMatching(
-          /Prove that this address votes with its own votes.*Sign a free message, then sent with step 1/
+          /Prove that this address votes with its own voting power.*Sign a free message, then sent with step 1/
         ),
       ],
       [
@@ -466,6 +466,14 @@ describe("ready to vote", () => {
         "Sign a free message, then sent with step 1. This address names 0x0000...00b2 on Arbitrum One. The signature authorizes this address only if it is recorded on Ethereum first. Only the first authorization recorded on Ethereum for a snapshot counts."
       )
     );
+  });
+
+  it("says so when its own pairing on Arbitrum One can't be read, above the steps", async () => {
+    mocks.l2Claimed.mockRejectedValue(new Error("RPC unavailable"));
+    renderPanel();
+    expect(await findVoteText("pairing-error")).toMatch(/RPC unavailable/);
+    expect(voteElement("steps")).toBeTruthy();
+    expect(voteText("submit")).toBe("Vote For");
   });
 
   it("shows no contract-call details by default", async () => {
@@ -511,12 +519,14 @@ describe("ready to vote", () => {
       abi: multicall3Abi,
       data: proofs.data,
     });
-    const methods = args[0].map(
-      (c) =>
-        decodeFunctionData({ abi: L2StateMirrorAbi, data: c.callData })
-          .functionName
+    const calls = args[0].map((c) =>
+      decodeFunctionData({ abi: L2StateMirrorAbi, data: c.callData })
     );
+    const methods = calls.map((c) => c.functionName);
     expect(methods).toEqual(["proveVotes", "claimL1AddressBySig"]);
+    // The signature the wallet gave is the one sent, for this assertion, delegate and voter.
+    const signature = await mocks.signTypedDataAsync.mock.results[0]!.value;
+    expect(calls[1]!.args).toEqual([ASSERTION, VOTER, VOTER, signature]);
     for (const method of methods)
       expect(displayedProofs).toContain("L2StateMirror." + method);
     const claimCall = decodeFunctionData({
