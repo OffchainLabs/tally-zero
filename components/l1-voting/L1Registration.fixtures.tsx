@@ -60,13 +60,15 @@ export const REPRICED_HASH = `0x${"ef".repeat(32)}` as Hex;
 
 export const chain = {
   /** Arbitrum One DelegateMapping: Arbitrum address -> Ethereum address. */
-  l2: new Map<string, Address>(),
+  l2: new Map<string, Address | Promise<Address>>(),
   /** Ethereum DelegateMapping: Ethereum address -> Arbitrum address. */
   l1: new Map<string, Address | Promise<Address>>(),
   code: new Map<string, Hex>(),
   /** Account code on Ethereum, for an address whose code there isn't its code on Arbitrum One. */
   ethereumCode: new Map<string, Hex>(),
   owners: new Map<string, Address[]>(),
+  /** A Safe's owners on Ethereum, for a Safe whose owners there aren't its owners on Arbitrum One. */
+  ethereumOwners: new Map<string, Address[]>(),
   /** Voting power on Arbitrum One; 5M ARB for any address not set. */
   votes: new Map<string, bigint>(),
   /** ARB balances on Arbitrum One; none for any address not set. */
@@ -74,6 +76,8 @@ export const chain = {
   /** ARB delegate of each holder; nobody for any address not set. */
   delegatesTo: new Map<string, Address>(),
 };
+
+type EthCall = { params?: { data?: Hex }[] };
 
 const mocks = vi.hoisted(() => ({
   ethereumDown: false,
@@ -102,10 +106,10 @@ const mocks = vi.hoisted(() => ({
   /** How many receipt waits time out, as viem's do after 180 s, before one returns. */
   receiptTimeouts: 0,
   /**
-   * While set, getOwners on an address with no owners entry goes through a real viem client, whose
-   * eth_call answers with this, so the page sees viem's own errors.
+   * While set, a Safe's reads on an address with no owners entry go through a real viem client,
+   * whose eth_call answers with this, so the page sees viem's own errors.
    */
-  ownersCall: null as null | (() => Promise<unknown>),
+  ownersCall: null as null | ((request: EthCall) => Promise<unknown>),
   /** The chain the connected wallet is on. Unset, it's on whichever chain a step needs. */
   walletChainId: null as number | null,
 }));
@@ -201,17 +205,21 @@ vi.mock("wagmi", () => ({
               : chain.l2;
           return map.get(args![0]!.toLowerCase()) ?? zeroAddress;
         }
-        if (functionName === "getOwners") {
+        if (functionName === "getOwners" || functionName === "getThreshold") {
           const call = mocks.ownersCall;
-          if (call && !chain.owners.has(address.toLowerCase()))
+          const owners =
+            (chainId === 1
+              ? chain.ethereumOwners.get(address.toLowerCase())
+              : undefined) ?? chain.owners.get(address.toLowerCase());
+          if (call && !owners)
             return createPublicClient({
               transport: custom({ request: call }, { retryCount: 0 }),
             }).readContract({
               address: address as Address,
               abi: SAFE_ABI,
-              functionName: "getOwners",
+              functionName,
             });
-          return chain.owners.get(address.toLowerCase()) ?? [];
+          return functionName === "getOwners" ? (owners ?? []) : BigInt(1);
         }
         mocks.tokenRead(functionName, args![0]);
         if (functionName === "balanceOf")
@@ -331,6 +339,14 @@ export function renderPage(link?: Record<string, string>) {
   return client;
 }
 
+/** The page again in the same tab, without a link: after a reload, or with another wallet. */
+export function reopen(address?: Address) {
+  cleanup();
+  mocks.params = new URLSearchParams();
+  if (address) connect(address);
+  return renderPage();
+}
+
 /**
  * A step 1 control (the send button or the Safe panel's first button), once step 1's check that
  * the Ethereum address is the user's is ticked, where step 1 asks for it.
@@ -443,6 +459,7 @@ beforeEach(() => {
   chain.code.clear();
   chain.ethereumCode.clear();
   chain.owners.clear();
+  chain.ethereumOwners.clear();
   chain.votes.clear();
   chain.balances.clear();
   chain.delegatesTo.clear();
