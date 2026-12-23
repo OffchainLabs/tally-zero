@@ -45,7 +45,10 @@ const TOKEN_DELEGATION_ABI = parseAbi([
   "function delegates(address account) view returns (address)",
 ]);
 
-/** A nonempty getOwners result is a display hint, never proof of who controls a wallet. */
+/**
+ * A Safe's owners, or none for any other contract. A nonempty result is a display hint, never
+ * proof of who controls a wallet.
+ */
 export function useSafeOwners(
   client: PublicClient | undefined,
   side: Side,
@@ -54,26 +57,25 @@ export function useSafeOwners(
   return useQuery({
     queryKey: ["l1-voting", "safe-owners", side, client?.uid, address],
     queryFn: async () => {
-      const value = await client!
-        .readContract({
-          address: address!,
-          abi: SAFE_ABI,
-          functionName: "getOwners",
-        })
-        .catch((error: unknown) => {
-          // A contract without getOwners can revert or return no data. A failed
-          // network read stays an error so the user can retry it.
-          if (
-            error instanceof BaseError &&
-            error.walk(
-              (e) =>
-                e instanceof ExecutionRevertedError ||
-                e instanceof ContractFunctionZeroDataError
-            )
+      const safe = { address: address!, abi: SAFE_ABI } as const;
+      // Other wallet contracts have getOwners too, but not getThreshold.
+      const [value] = await Promise.all([
+        client!.readContract({ ...safe, functionName: "getOwners" }),
+        client!.readContract({ ...safe, functionName: "getThreshold" }),
+      ]).catch((error: unknown) => {
+        // A contract without one of them can revert or return no data. A failed
+        // network read stays an error so the user can retry it.
+        if (
+          error instanceof BaseError &&
+          error.walk(
+            (e) =>
+              e instanceof ExecutionRevertedError ||
+              e instanceof ContractFunctionZeroDataError
           )
-            return [];
-          throw error;
-        });
+        )
+          return [[]];
+        throw error;
+      });
       return Array.isArray(value) ? (value as Address[]) : [];
     },
     enabled: !!client && !!address,
@@ -90,11 +92,10 @@ export function useRegistration(deployment: PinnedDeployment) {
     l2Id,
     l1,
     l2,
-    userPair,
     namedByShown,
     choosing,
     pair,
-    pin,
+    pinCurrent,
     arbitrum,
     ethereum,
     pairKey,
@@ -105,6 +106,7 @@ export function useRegistration(deployment: PinnedDeployment) {
   const ethereumIsWallet = !!ethereum && isAddressEqual(ethereum, address);
   const app = useAppKit();
   const open = (side: Side) => {
+    pinCurrent();
     const wallet = side === "arbitrum" ? arbitrum : ethereum;
     if (draft.session) {
       if (wallet) draft.session.connect(wallet, side);
@@ -169,6 +171,11 @@ export function useRegistration(deployment: PinnedDeployment) {
 
   // The ARB token on Arbitrum One, from the pin (checked against Ethereum when the page loaded).
   const token = deployment.l2Token;
+  // The contract each step calls, by the chain it's on.
+  const mappings = {
+    arbitrum: deployment.l2DelegateMapping,
+    ethereum: deployment.l1DelegateMapping,
+  };
   const votesNow = (who: Address | null) => ({
     queryKey: ["l1-voting", "votes-now", token, who],
     queryFn: () =>
@@ -225,10 +232,10 @@ export function useRegistration(deployment: PinnedDeployment) {
   // What the pair's Ethereum side votes with on Ethereum today, before this pair: the Arbitrum One
   // address it names there, or itself when it names none (the vote panel falls back to the voter).
   // Another address counts only once it names the Ethereum side back on Arbitrum One, or signs for
-  // it for the snapshot.
+  // it for the snapshot. The wallet's own claim gives it, so it stays while a new pair is read.
   const namesToday =
-    pairing && ethereumIsWallet && ethereum !== zeroAddress
-      ? (pairing.ethereumNames ?? ethereum)
+    ethereumIsWallet && draft.ownEthereumNames !== undefined
+      ? (draft.ownEthereumNames ?? address)
       : null;
   const namesOther =
     !!namesToday && !!ethereum && !isAddressEqual(namesToday, ethereum);
@@ -269,18 +276,20 @@ export function useRegistration(deployment: PinnedDeployment) {
           !signsWithOwnKey(ownCode.arbitrum) &&
           !!draft.ownArbitrumNames &&
           isAddressEqual(draft.ownArbitrumNames, address);
-  const ethereumToday: EthereumToday | null = namesToday
-    ? {
-        source: namesToday,
-        own: !namesOther,
-        votes: todayVotes,
-        counts: !namesOther
-          ? ownCounts
-          : todayStatus === undefined
-            ? undefined
-            : todayStatus === "paired" || todayStatus === "signing",
-      }
-    : null;
+  // The pair on screen says so itself when its own read failed.
+  const ethereumToday: EthereumToday | null =
+    namesToday && !(namesPairSide && !pairing && draft.pairingError)
+      ? {
+          source: namesToday,
+          own: !namesOther,
+          votes: todayVotes,
+          counts: !namesOther
+            ? ownCounts
+            : todayStatus === undefined
+              ? undefined
+              : todayStatus === "paired" || todayStatus === "signing",
+        }
+      : null;
   const {
     delegates: namedBy,
     powers,
@@ -313,24 +322,19 @@ export function useRegistration(deployment: PinnedDeployment) {
     {
       arbitrum: {
         chainId: l2Id,
-        mapping: deployment.l2DelegateMapping,
+        mapping: mappings.arbitrum,
         client: l2,
         read: draft.ownArbitrumNames,
       },
       ethereum: {
         chainId: l1Id,
-        mapping: deployment.l1DelegateMapping,
+        mapping: mappings.ethereum,
         client: l1,
         read: draft.ownEthereumNames,
       },
     },
     !!draft.session
   );
-
-  // An action keeps the pair through the wallet switch that usually follows.
-  const pinCurrent = () => {
-    if (pair && !userPair) pin(pair);
-  };
 
   // Each chain's mapping names the address on the other chain.
   const claimOn = (side: Side) => {
@@ -354,8 +358,11 @@ export function useRegistration(deployment: PinnedDeployment) {
         : "name the voting power source on Ethereum",
       target,
       async () => {
-        await (onArbitrum ? ensureL2 : ensureL1).ensure();
-        if (reviewVersion.current !== reviewed) return;
+        try {
+          await (onArbitrum ? ensureL2 : ensureL1).ensure();
+        } catch {
+          return; // useEnsureChain has said why, or the user declined the switch.
+        }
         // A switch can finish before the next poll. Check the returned values
         // directly, without waiting for React to commit the refreshed queries.
         const [[arb, eth, code, otherCode], own, voterAvailable] =
@@ -378,15 +385,15 @@ export function useRegistration(deployment: PinnedDeployment) {
             pairing.arbitrumSigns ||
           signsWithOwnKey(own.data) === draft.contractOnEthereum
         )
-          return;
+          throw new Error(
+            "Nothing was sent: the pairing changed or could not be read again. Check it and try again."
+          );
         const queues = onArbitrum
           ? !pairing.arbitrumSigns
           : draft.contractOnEthereum;
         const hash = await writeContractAsync({
           account: address,
-          address: onArbitrum
-            ? deployment.l2DelegateMapping
-            : deployment.l1DelegateMapping,
+          address: mappings[side],
           abi: DelegateMappingAbi,
           functionName: "claim",
           args: [target],
@@ -476,9 +483,11 @@ export function useRegistration(deployment: PinnedDeployment) {
       ? undefined
       : ownVotes - selfDelegated;
   // Existing delegation is already included in the selected address's voting power.
+  // The zero address as a delegate means the ARB isn't delegated.
   const delegatedToArbitrum =
     ownDelegation &&
     arbitrum &&
+    arbitrum !== zeroAddress &&
     !arbitrumIsWallet &&
     isAddressEqual(ownDelegation.delegatesTo, arbitrum)
       ? ownDelegation.balance
@@ -489,6 +498,7 @@ export function useRegistration(deployment: PinnedDeployment) {
   return {
     draft,
     pair,
+    mappings,
     status,
     arbitrumIsWallet,
     ethereumIsWallet,

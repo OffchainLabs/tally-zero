@@ -6,6 +6,7 @@ import { type Address, parseAbi } from "viem";
 
 export const SAFE_ABI = parseAbi([
   "function getOwners() view returns (address[])",
+  "function getThreshold() view returns (uint256)",
 ]);
 
 /** Safe's own app, where a Safe's signers see and sign its transactions. */
