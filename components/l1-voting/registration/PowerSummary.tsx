@@ -84,8 +84,8 @@ export function registrationPowerSummary(
               <>
                 This contract names itself on Arbitrum One and on Ethereum. It
                 votes on Ethereum with its own voting power (
-                {fmt(todayInfo.ethereumToday.votes)}) on proposals whose first
-                vote comes after Ethereum confirms its Arbitrum One claim.
+                {fmt(todayInfo.ethereumToday.votes)}) only on proposals whose
+                first vote comes after Ethereum confirms its Arbitrum One claim.
               </>
             ),
           };
@@ -126,7 +126,12 @@ export function registrationPowerSummary(
       draft.arbitrumClaim.isPending ||
       claim.arbitrumClaimFailed ||
       // Naming nobody, an EOA votes from itself and a contract doesn't: unknown until the code read.
-      (!claim.arbitrumNamesNow && !draft.ownArbitrumCode.isSuccess)
+      // And the EOA only while it names no other address on Ethereum: unknown until that claim is
+      // read.
+      (!claim.arbitrumNamesNow &&
+        (!draft.ownArbitrumCode.isSuccess ||
+          (signsWithOwnKey(draft.ownArbitrumCode.data) &&
+            !draft.ownEthereumSide.isSuccess)))
     )
       return null;
     return {
@@ -199,7 +204,8 @@ export function registrationPowerSummary(
                     vp > delegation.delegatedToArbitrum!
                       ? vp - delegation.delegatedToArbitrum!
                       : BigInt(0),
-                  label: theirsLabel,
+                  // Not the whole of it: the part before this one is in it too.
+                  label: `Rest of ${theirsLabel}`,
                 },
                 {
                   part: "unused",
@@ -219,10 +225,11 @@ export function registrationPowerSummary(
       return (
         <div className="space-y-2.5">
           <div className="grid gap-2 sm:grid-cols-2">
+            {/* A contract only on Ethereum has no account to vote from on Arbitrum One. */}
             <Tile
               chain="arbitrum"
-              who="You vote with"
-              value={fmt(power.ownVotes)}
+              who={draft.ethereumOnly ? "This contract" : "You vote with"}
+              value={draft.ethereumOnly ? "Not deployed" : fmt(power.ownVotes)}
               testId="l1-reg-after-arbitrum"
             />
             <Tile
@@ -250,7 +257,8 @@ export function registrationPowerSummary(
         </div>
       );
     }
-    if (!arbitrum) return null;
+    // While the voting wallet is being picked, the empty side isn't a choice of nobody.
+    if (!arbitrum || (!ethereum && draft.choosing === "ethereum")) return null;
     const holder = arbitrumIsWallet ? "This wallet" : shown(arbitrum);
     let voter = ethereum ? shown(ethereum) : null;
     if (ethereum === zeroAddress) {
@@ -397,8 +405,7 @@ function EthereumTodayText({
     ) : (
       <>
         This wallet names {X} on Ethereum, but {X} doesn&apos;t name it back on
-        Arbitrum One, so its votes on Ethereum don&apos;t count on new
-        proposals.
+        Arbitrum One. It needs that to vote with {X}&apos;s voting power.
       </>
     );
   if (signing)
@@ -409,10 +416,14 @@ function EthereumTodayText({
         Arbitrum One.
       </>
     );
+  // The claim may be too new for Ethereum to read, and nothing here reads whether it is: the
+  // condition holds before and after the confirmation.
   return (
     <>
       On Arbitrum One, {X} names this wallet, so it votes on Ethereum with {X}
-      &apos;s voting power: {amount}.
+      &apos;s voting power ({amount}) {sourceSigns ? "" : "only "}on proposals
+      whose first vote comes after Ethereum confirms {X}&apos;s Arbitrum One
+      claim.
     </>
   );
 }
