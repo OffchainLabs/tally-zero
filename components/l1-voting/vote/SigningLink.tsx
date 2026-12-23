@@ -85,8 +85,7 @@ export function NeedsDelegateSignature({
           <>
             {delegate} names {addressText(namesOther, format)} on Arbitrum One.
             Its signature can authorize this address instead only if it is
-            recorded on Ethereum first. Only the first authorization recorded on
-            Ethereum for a snapshot counts.
+            recorded on Ethereum first.
           </>
         ) : (
           <>
@@ -94,6 +93,7 @@ export function NeedsDelegateSignature({
             authorize this address by signing a free message.
           </>
         )}{" "}
+        Only the first authorization recorded on Ethereum for a snapshot counts.
         The signature covers every proposal that uses this Arbitrum One
         snapshot.
       </p>
@@ -116,7 +116,7 @@ export function NeedsDelegateSignature({
 
 /**
  * The signing-link flow, the same three steps for both sides: the voter sends the link, the
- * delegate signs and submits, the voter pairs and votes. `at` is the step now due (4: all done).
+ * delegate signs and submits, the voter pairs and votes. `at` is the step now due.
  */
 export function SigningLinkSteps({
   me,
@@ -130,7 +130,7 @@ export function SigningLinkSteps({
   me: "voter" | "delegate";
   delegate: Address;
   voter: Address;
-  at: 1 | 2 | 3 | 4;
+  at: 1 | 2 | 3;
   copy?: ReactNode;
   /** The delegate's own side: another Ethereum address it names on Arbitrum One now. */
   namesNow?: Address | null;
